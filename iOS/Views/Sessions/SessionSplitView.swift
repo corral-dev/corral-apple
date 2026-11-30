@@ -20,10 +20,16 @@ struct SessionSplitRoot: View {
                     .id(host.hostID)
             } else {
                 NavigationStack { HostListView() }
+                    .onAppear { PushRegistrar.shared.updateAppIconBadge(0) }
             }
         }
         .sheet(isPresented: $showPairing) {
             PairingScannerView()
+        }
+        .onChange(of: PushRegistrar.shared.pendingOpen.ticket) { _, _ in
+            if PushRegistrar.shared.pendingOpen.request != nil {
+                showPairing = false
+            }
         }
         .focusedSceneValue(\.corralPairMachine, CorralCommandAction(id: "pair") { showPairing = true })
         .onAppear {
@@ -42,9 +48,10 @@ private struct SessionSplitView: View {
     /// The window's width class, read outside the columns (a sidebar column
     /// always reports compact). Compact means the split shows one stack.
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var appModel
     @State private var feed: HostSessionFeed
-    @State private var presentation = ConversationPresentation()
+    @State private var presentation: ConversationPresentation
     @State private var terminals = MobileTerminalSessions()
     @State private var selection: SessionRoute?
     /// A conversation opened by New Session (or copy/hand-off) focuses its composer once.
@@ -54,17 +61,46 @@ private struct SessionSplitView: View {
     @State private var showSettings = false
     @State private var showQuotas = false
     @State private var newSessionRequest = 0
+    @State private var notificationDismissNonce = 0
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    /// Explicit compact-column binding (iOS 17+): on iPhone, programmatic
+    /// `selection` mutations alone leave `NavigationSplitView` stuck on `.sidebar`
+    /// unless `preferredCompactColumn` is also driven to `.detail`.
+    @State private var preferredCompactColumn: NavigationSplitViewColumn
+    /// Guards against `NavigationSplitView` bouncing `preferredCompactColumn` back
+    /// to `.sidebar` during initial layout or foreground-resume sync right after a
+    /// programmatic navigation.
+    @State private var programmaticDetailUntil: ContinuousClock.Instant?
+    /// Uncached notification tap currently resolving in the detail column so the
+    /// user lands on the target route immediately without waiting for `sessions.list`.
+    @State private var pendingNotificationRequest: NotificationOpenRequest?
+    @State private var pendingLookupTicket: UInt64?
+    @State private var pendingLookupError: String?
+    @State private var missingNotificationKey: String?
     private let modeStore = SessionDetailModeStore.shared
 
     init(host: HostInfo, onPair: @escaping () -> Void) {
         self.host = host
         self.onPair = onPair
-        _feed = State(initialValue: HostSessionFeed(host: host))
+        let initialFeed = HostSessionFeed(host: host)
+        // Peek only (NEVER consume!) in init(): SwiftUI invokes View.init() on
+        // every parent re-render while discarding @State(initialValue:) for
+        // already-mounted views. Consuming the ticket here would destroy warm-start
+        // notification taps before resolvePendingNotification() runs.
+        let hasPendingTap = PushRegistrar.shared.pendingRequest(for: host.hostID) != nil
+        _feed = State(initialValue: initialFeed)
+        _presentation = State(initialValue: ConversationPresentation())
+        _selection = State(initialValue: nil)
+        _preferredCompactColumn = State(initialValue: hasPendingTap ? .detail : .sidebar)
+        _programmaticDetailUntil = State(initialValue: hasPendingTap ? ContinuousClock.now.advanced(by: .milliseconds(800)) : nil)
+        _pendingNotificationRequest = State(initialValue: nil)
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView(
+            columnVisibility: $columnVisibility,
+            preferredCompactColumn: $preferredCompactColumn
+        ) {
             SessionListView(
                 host: host,
                 feed: feed,
@@ -80,6 +116,7 @@ private struct SessionSplitView: View {
                     showPairing: onPair,
                     showQuotas: { showQuotas = true },
                     newSessionRequest: newSessionRequest,
+                    notificationDismissNonce: notificationDismissNonce,
                     isCollapsed: horizontalSizeClass != .regular
                 )
             )
@@ -90,10 +127,63 @@ private struct SessionSplitView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .environment(terminals)
+        .onChange(of: feed.listStore.appIconBadgeCount, initial: true) { _, _ in
+            syncAppIconBadge()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                syncAppIconBadge()
+                Task { await resolvePendingNotification() }
+            }
+        }
         .onChange(of: appModel.clientIdentity) { _, _ in
             prepareSelectedConversation()
         }
-        .onAppear { prepareSelectedConversation() }
+        .onChange(of: appModel.connectedHostID) { _, _ in
+            prepareSelectedConversation()
+            Task { await resolvePendingNotification() }
+        }
+        .onChange(of: PushRegistrar.shared.pendingOpen.ticket) { _, _ in
+            Task { await resolvePendingNotification() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .corralPendingNotificationOpen)) { _ in
+            Task { await resolvePendingNotification() }
+        }
+        .onChange(of: feed.listStore.metadataEpoch) { _, _ in
+            if pendingNotificationRequest != nil || PushRegistrar.shared.pendingRequest(for: host.hostID) != nil {
+                Task { await resolvePendingNotification() }
+            }
+        }
+        .onChange(of: preferredCompactColumn) { oldColumn, newColumn in
+            NotificationTapTrace.log(
+                "split.colChange old=\(oldColumn == .detail ? "detail" : "sidebar") new=\(newColumn == .detail ? "detail" : "sidebar") sel=\(selection?.key.prefix(16) ?? "nil")"
+            )
+            guard oldColumn == .detail, newColumn == .sidebar, horizontalSizeClass != .regular else { return }
+            if let guardUntil = programmaticDetailUntil, ContinuousClock.now < guardUntil, selection != nil {
+                NotificationTapTrace.log("split.colBounceReassert sel=\(selection?.key.prefix(16) ?? "nil")")
+                preferredCompactColumn = .detail
+                return
+            }
+            if pendingNotificationRequest != nil || missingNotificationKey != nil {
+                clearPendingNotificationState(cancelPendingOpen: true)
+            }
+            if selection != nil {
+                selection = nil
+                presentation.dismiss()
+            }
+        }
+        .onAppear {
+            prepareSelectedConversation()
+            if selection != nil {
+                driveCompactColumnToDetail(for: selection?.key)
+            }
+            // Cold launch straight into a conversation keeps SessionListView offscreen
+            // on compact widths, so kick host connection here if not already connected.
+            if selection != nil, !appModel.isConnected(to: host) {
+                Task { await appModel.connect(to: host) }
+            }
+            Task { await resolvePendingNotification() }
+        }
         .onDisappear {
             presentation.dismiss()
             terminals.reset()
@@ -122,12 +212,23 @@ private struct SessionSplitView: View {
         .focusedSceneValue(\.corralShowQuotas, CorralCommandAction(id: "quotas-\(host.hostID)") { showQuotas = true })
     }
 
+    private func syncAppIconBadge() {
+        guard appModel.selectedHost?.hostID == host.hostID else { return }
+        feed.loadCacheIfNeeded()
+        PushRegistrar.shared.updateAppIconBadge(feed.listStore.appIconBadgeCount)
+    }
+
     private func select(
         _ route: SessionRoute?,
         focusComposer: Bool,
         isCreated: Bool = false,
         initialMode: SessionDetailMode? = nil
     ) {
+        if let pending = pendingNotificationRequest, route?.key != pending.sessionKey {
+            clearPendingNotificationState(cancelPendingOpen: true)
+        } else if let missing = missingNotificationKey, route?.key != missing {
+            missingNotificationKey = nil
+        }
         var resolvedMode: SessionDetailMode = .chat
         if let initialMode, let route {
             recordMode(initialMode, for: route.key)
@@ -165,7 +266,180 @@ private struct SessionSplitView: View {
             ? route?.key
             : nil
         selection = route
+        if let targetKey = route?.key {
+            driveCompactColumnToDetail(for: targetKey)
+        } else {
+            programmaticDetailUntil = nil
+            preferredCompactColumn = .sidebar
+        }
         prepareSelectedConversation()
+    }
+
+    private func driveCompactColumnToDetail(for targetKey: String?) {
+        guard let targetKey else { return }
+        programmaticDetailUntil = ContinuousClock.now.advanced(by: .milliseconds(800))
+        preferredCompactColumn = .detail
+        Task { @MainActor in
+            if selection?.key == targetKey {
+                preferredCompactColumn = .detail
+            }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            if selection?.key == targetKey, preferredCompactColumn != .detail {
+                NotificationTapTrace.log("split.delayedReassert sel=\(targetKey.prefix(16))")
+                preferredCompactColumn = .detail
+            }
+        }
+    }
+
+    // MARK: - Notification deep-link routing
+
+    /// Always-mounted session leg for notification taps. Routes immediately even
+    /// while another conversation or modal sheet is open: cached sessions switch
+    /// without waiting for the network; uncached sessions navigate into an
+    /// in-place loading detail backed by a direct `session.get` upon connect.
+    private func resolvePendingNotification() async {
+        let registrar = PushRegistrar.shared
+        guard let request = registrar.pendingRequest(for: host.hostID) else {
+            if pendingNotificationRequest != nil {
+                pendingNotificationRequest = nil
+                pendingLookupTicket = nil
+                pendingLookupError = nil
+            }
+            return
+        }
+        let ticket = registrar.pendingOpen.ticket
+        // Dismiss any presented modals/sheets so the target conversation is immediately visible.
+        if showSettings { showSettings = false }
+        if showQuotas { showQuotas = false }
+        notificationDismissNonce &+= 1
+        feed.loadCacheIfNeeded()
+
+        if missingNotificationKey != nil, missingNotificationKey != request.sessionKey {
+            missingNotificationKey = nil
+        }
+
+        switch NotificationReply.resolveTap(found: feed.listStore.session(for: request.sessionKey) != nil) {
+        case .push:
+            let resolvedKey = feed.listStore.session(for: request.sessionKey)?.key ?? request.sessionKey
+            NotificationTapTrace.log("split.resolve.push ticket=\(ticket) key=\(resolvedKey.prefix(16))")
+            clearPendingNotificationState(cancelPendingOpen: false)
+            if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                select(SessionRoute(key: resolvedKey), focusComposer: false)
+                appModel.client?.refreshAfterNotification(hostID: host.hostID, sessionKey: resolvedKey)
+            }
+        case .wait:
+            NotificationTapTrace.log(
+                "split.resolve.wait ticket=\(ticket) key=\(request.sessionKey.prefix(16)) connected=\(appModel.isConnected(to: host))"
+            )
+            pendingNotificationRequest = request
+            if selection?.key != request.sessionKey {
+                selection = SessionRoute(key: request.sessionKey)
+                presentation.dismiss()
+            }
+            driveCompactColumnToDetail(for: request.sessionKey)
+            if !appModel.isConnected(to: host) {
+                Task { await appModel.connect(to: host) }
+                return
+            }
+            await lookupPendingNotificationSession(request: request, ticket: ticket)
+        case .unavailable:
+            break
+        }
+    }
+
+    /// Direct `session.get` lookup for an uncached notification target. Runs as
+    /// soon as the host connects (never blocked by `sessions.list`). One lookup
+    /// per ticket; every await rechecks host, client, and ticket ownership.
+    private func lookupPendingNotificationSession(request: NotificationOpenRequest, ticket: UInt64) async {
+        let registrar = PushRegistrar.shared
+        guard NotificationReply.shouldStartLookup(ticket: ticket, inflightTicket: pendingLookupTicket) else { return }
+        guard appModel.connectedHostID == host.hostID, let client = appModel.client else { return }
+        pendingLookupTicket = ticket
+        pendingLookupError = nil
+        do {
+            let summary = try await client.call(
+                WireProtocol.mSessionGet,
+                params: ["key": request.sessionKey],
+                as: SessionSummary.self
+            )
+            guard !Task.isCancelled,
+                  appModel.client === client,
+                  appModel.connectedHostID == host.hostID,
+                  registrar.pendingSessionKey(for: host.hostID) == request.sessionKey,
+                  registrar.pendingOpen.ticket == ticket else {
+                if pendingLookupTicket == ticket { pendingLookupTicket = nil }
+                return
+            }
+            guard ActiveRuntimeVisibility.isListVisible(summary) else {
+                if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                    pendingLookupTicket = nil
+                    pendingNotificationRequest = nil
+                    pendingLookupError = nil
+                    missingNotificationKey = request.sessionKey
+                } else if pendingLookupTicket == ticket {
+                    pendingLookupTicket = nil
+                }
+                return
+            }
+            if summary.key != request.sessionKey {
+                feed.listStore.migrateSession(from: request.sessionKey, to: summary.key)
+                SessionDetailModeStore.shared.promote(oldKey: request.sessionKey, to: summary.key, hostID: host.hostID)
+                terminals.migrate(from: request.sessionKey, to: summary.key)
+            }
+            feed.listStore.patchSession(summary)
+            feed.listStore.rememberOpened(summary)
+            clearPendingNotificationState(cancelPendingOpen: false)
+            if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                select(SessionRoute(key: summary.key), focusComposer: false)
+            }
+        } catch {
+            if pendingLookupTicket == ticket { pendingLookupTicket = nil }
+            guard !Task.isCancelled,
+                  appModel.client === client,
+                  appModel.connectedHostID == host.hostID,
+                  registrar.pendingSessionKey(for: host.hostID) == request.sessionKey,
+                  registrar.pendingOpen.ticket == ticket else { return }
+            switch NotificationReply.classifyLookupError(error) {
+            case .unavailable:
+                if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                    pendingNotificationRequest = nil
+                    pendingLookupError = nil
+                    missingNotificationKey = request.sessionKey
+                }
+            case .wait:
+                pendingLookupError = HostSessionFeed.remoteErrorMessage(error)
+            case .push:
+                break
+            }
+        }
+    }
+
+    private func retryPendingNotification() async {
+        pendingLookupError = nil
+        pendingLookupTicket = nil
+        if !appModel.isConnected(to: host) {
+            await appModel.connect(to: host)
+        }
+        guard !Task.isCancelled else { return }
+        await resolvePendingNotification()
+    }
+
+    private func clearPendingNotificationState(cancelPendingOpen: Bool) {
+        pendingNotificationRequest = nil
+        pendingLookupTicket = nil
+        pendingLookupError = nil
+        missingNotificationKey = nil
+        if cancelPendingOpen {
+            PushRegistrar.shared.clearPendingOpen(hostID: host.hostID)
+        }
+    }
+
+    private var pendingDetailErrorText: String? {
+        if let pendingLookupError { return pendingLookupError }
+        if case let .failed(message) = appModel.connectionState { return message }
+        return nil
     }
 
     private func canonicalSessionKey(for key: String) -> String {
@@ -229,6 +503,7 @@ private struct SessionSplitView: View {
                             }
                             if selection?.key == target.key {
                                 selection = nil
+                                preferredCompactColumn = .sidebar
                                 presentation.dismiss()
                             }
                         } catch {
@@ -245,6 +520,45 @@ private struct SessionSplitView: View {
                 feed.listStore.markReadLocally(key: session.key)
                 Task { await store.markRead() }
             }
+        } else if let route = selection, missingNotificationKey == route.key {
+            ContentUnavailableView {
+                Label("sessions.notification_missing.title", systemImage: "bell.slash")
+            } actions: {
+                Button("action.dismiss") {
+                    missingNotificationKey = nil
+                    selection = nil
+                    preferredCompactColumn = .sidebar
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Palette.accent)
+                .foregroundStyle(Palette.onAccent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
+            .navigationBarTitleDisplayMode(.inline)
+        } else if let route = selection,
+                  let pending = pendingNotificationRequest,
+                  pending.sessionKey == route.key {
+            Group {
+                if let errorText = pendingDetailErrorText {
+                    ContentUnavailableView {
+                        Label(errorText, systemImage: "exclamationmark.triangle")
+                    } actions: {
+                        Button("action.retry") {
+                            Task { await retryPendingNotification() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Palette.accent)
+                        .foregroundStyle(Palette.onAccent)
+                    }
+                } else {
+                    ProgressView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle(pending.title ?? "")
+            .navigationBarTitleDisplayMode(.inline)
         } else {
             ContentUnavailableView {
                 Label("mac.detail.empty.title", systemImage: "bubble.left.and.bubble.right")

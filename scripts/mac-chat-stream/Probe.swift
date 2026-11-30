@@ -94,6 +94,21 @@ private func bubbleRow(message: RichMessage, owner: NSObject,
     ))
 }
 
+@MainActor
+private func nativeDescriptor(for message: RichMessage) -> MacNativeMessageDescriptor? {
+    guard let body = message.chatBodyText, !body.allSatisfy(\.isWhitespace) else { return nil }
+    return MacNativeMessageDescriptor(
+        seq: message.seq,
+        isUser: message.role.lowercased() == "user",
+        copySource: body,
+        separatorLabel: nil,
+        separatorAccessibilityLabel: nil,
+        gap: 0,
+        isStreaming: message.isStreaming,
+        copyAlwaysVisible: false
+    )
+}
+
 /// Mirrors `ChatView`'s Mac branch: rows are rebuilt from the message list on
 /// every body evaluation, exactly as a streaming token does in production.
 /// Rows are the production bubble, except the plain-text control run, which
@@ -106,7 +121,8 @@ private struct StreamScreen: View {
     var body: some View {
         let rows = state.messages.map {
             MacConversationRow(id: "message-\($0.seq)",
-                               value: .timeline(.message($0), separator: nil, gap: 0))
+                               value: .timeline(.message($0), separator: nil, gap: 0),
+                               nativeMessage: plainText ? nil : nativeDescriptor(for: $0))
         }
         MacConversationTable(
             rows: rows,
@@ -147,7 +163,8 @@ private struct OpenScreen: View {
     var body: some View {
         let rows = state.messages.map {
             MacConversationRow(id: "message-\($0.seq)",
-                               value: .timeline(.message($0), separator: nil, gap: 0))
+                               value: .timeline(.message($0), separator: nil, gap: 0),
+                               nativeMessage: nativeDescriptor(for: $0))
         }
         MacConversationTable(
             rows: rows,
@@ -178,7 +195,8 @@ private struct ScaleScreen: View {
     var body: some View {
         let rows = state.messages.map {
             MacConversationRow(id: "message-\($0.seq)",
-                               value: .timeline(.message($0), separator: nil, gap: 0))
+                               value: .timeline(.message($0), separator: nil, gap: 0),
+                               nativeMessage: nativeDescriptor(for: $0))
         }
         MacConversationTable(rows: rows, renderKey: key,
             rowContent: { row in

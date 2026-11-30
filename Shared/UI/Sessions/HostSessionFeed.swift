@@ -140,6 +140,7 @@ final class HostSessionFeed {
         // after an async host switch moved appModel.client elsewhere.
         let client = watchClient
         watchClient = nil
+        client?.conversationTailWarmup.reset()
         if let readyHandlerID, let client {
             client.removeReadyHandler(readyHandlerID)
         }
@@ -249,6 +250,11 @@ final class HostSessionFeed {
         guard revision == refreshRevision, appModel.client === client,
               appModel.connectedHostID == host.hostID else { return }
         isLoading = false
+        await publishListChange(client)
+    }
+
+    private func publishListChange(_ client: RemoteClient) async {
+        client.warmRecentConversationTail(listStore.windowSessions)
         await onListChanged?()
     }
 
@@ -259,7 +265,7 @@ final class HostSessionFeed {
               let client = appModel.client,
               client.reconnectHost?.hostID == host.hostID else { return }
         watchClient = client
-        listStore.beginConnectionEpoch()
+        listStore.beginConnectionEpoch(preserveCachedVersion: !didWatch && !listStore.hasAcceptedServerRevision)
         let events = client.subscribe(channel: WireProtocol.chSessions)
         let hostID = host.hostID
 
@@ -274,18 +280,19 @@ final class HostSessionFeed {
                           self.appModel?.connectedHostID == hostID else { break }
                     switch decoded {
                     case let .notification(summary, kind):
+                        client.warmRecentConversationTail([summary])
                         await self.onNotification?(summary, kind)
                     case let .list(response):
                         self.listStore.applyListResponse(response)
                         self.loadError = nil
-                        await self.onListChanged?()
+                        await self.publishListChange(client)
                     case let .migrated(oldKey, newKey):
                         self.listStore.migrateSession(from: oldKey, to: newKey)
                         self.onSessionMigrated?(oldKey, newKey)
                         await self.onListChanged?()
                     case let .patch(summary, revision):
                         self.listStore.applySessionEvent(summary, revision: revision)
-                        await self.onListChanged?()
+                        await self.publishListChange(client)
                     case .ignored:
                         break
                     }
@@ -295,6 +302,7 @@ final class HostSessionFeed {
                     if let payload = event.data["notification"] as? [String: Any],
                        let kind = event.data["notification_kind"] as? String,
                        let summary = try? RemoteJSONDecoder.decode(SessionSummary.self, from: payload) {
+                        client.warmRecentConversationTail([summary])
                         await self.onNotification?(summary, kind)
                     }
                 } else if event.data["unchanged"] as? Bool == true || event.data["sessions"] != nil {
@@ -307,7 +315,7 @@ final class HostSessionFeed {
                        self.appModel?.connectedHostID == hostID {
                         self.listStore.applyListResponse(response)
                         self.loadError = nil
-                        await self.onListChanged?()
+                        await self.publishListChange(client)
                     }
                 } else if let oldKey = event.data["old_key"] as? String,
                           let newKey = event.data["new_key"] as? String {
@@ -316,7 +324,7 @@ final class HostSessionFeed {
                     await self.onListChanged?()
                 } else if let patch = SessionListStore.sessionPatch(from: event.data) {
                     self.listStore.applySessionEvent(patch.0, revision: patch.1)
-                    await self.onListChanged?()
+                    await self.publishListChange(client)
                 }
             }
         }

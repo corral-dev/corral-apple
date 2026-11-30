@@ -24,6 +24,15 @@ struct MacQuotasSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: Space.sm)
+                if let updatedAt = feed.updatedAt {
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        Text(QuotaTimestampFormatter.label(for: updatedAt, now: context.date))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .help(updatedAt.formatted(date: .abbreviated, time: .standard))
+                }
                 Button {
                     Task { await feed.manualRefresh() }
                 } label: {

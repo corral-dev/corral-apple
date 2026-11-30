@@ -19,6 +19,46 @@ struct MacSidebarFilters: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var activeState
 
+    /// Lightweight memo so repeated `MacSidebarFilters.init` evaluations during
+    /// body updates never re-scan all sessions and recompute path labels.
+    private final class InitialChoicesMemo {
+        static let shared = InitialChoicesMemo()
+        var lastCount = -1
+        var lastFirstKey: String?
+        var lastLastKey: String?
+        var lastChoices: [SessionProjectOption] = []
+
+        func initialChoices(for sessions: [SessionSummary]) -> [SessionProjectOption] {
+            let count = sessions.count
+            let firstKey = sessions.first?.key
+            let lastKey = sessions.last?.key
+            if count == lastCount && firstKey == lastFirstKey && lastKey == lastLastKey {
+                return lastChoices
+            }
+            let computed = SessionListFiltering.reconcileChoices(current: [], sessions: sessions)
+            lastCount = count
+            lastFirstKey = firstKey
+            lastLastKey = lastKey
+            lastChoices = computed
+            return computed
+        }
+    }
+
+    init(
+        sessions: [SessionSummary],
+        quickFilter: Binding<SessionQuickFilter>,
+        runtimes: Binding<Set<SessionRuntimeFilter>>,
+        projects: Binding<Set<SessionProjectFilter>>,
+        hostRuntimes: [RuntimeEntry] = []
+    ) {
+        self.sessions = sessions
+        self._quickFilter = quickFilter
+        self._runtimes = runtimes
+        self._projects = projects
+        self.hostRuntimes = hostRuntimes
+        self._choices = State(initialValue: InitialChoicesMemo.shared.initialChoices(for: sessions))
+    }
+
     var body: some View {
         let activeRuntimes = SessionListFiltering.visibleRuntimes(
             hostRuntimes: hostRuntimes,
@@ -27,47 +67,44 @@ struct MacSidebarFilters: View {
         )
         let quickCountText = quickFilter.count(sessions: sessions).formatted()
         VStack(alignment: .leading, spacing: 6 * interfaceScale) {
-            MacFilterScrollView { viewportWidth in
-                AdaptiveFilterRowLayout(
-                    viewportWidth: viewportWidth,
-                    dividerIndex: 1,
-                    dividerGap: 2.5 * interfaceScale,
-                    itemGap: 2.5 * interfaceScale,
-                    minItemWidth: 23 * interfaceScale,
-                    maxItemWidth: 42 * interfaceScale
-                ) {
-                    MacQuickFilterButton(selected: quickFilter != .all, sidebar: true) {
-                        Text(LocalizedStringKey(quickFilter.titleKey))
-                        Text(verbatim: quickCountText).monospacedDigit().opacity(0.75)
-                    } action: { advanceQuickFilter() }
-                    .fixedSize()
-                    .accessibilityLabel(Text(LocalizedStringKey(quickFilter.titleKey)))
-                    .accessibilityValue(Text(verbatim: quickCountText))
-                    .accessibilityIdentifier("corral.filter.attention")
-                    if !activeRuntimes.isEmpty {
-                        // HStack gives SwiftUI Divider its vertical-hairline orientation inside a custom Layout.
-                        HStack(spacing: 0) { Divider() }.interfaceFrame(width: 1, height: 16)
-                    }
-                    ForEach(activeRuntimes, id: \.self) { runtime in
-                        MacQuickFilterButton(selected: runtimes.contains(runtime), sidebar: true, flexibleWidth: true, labelWidth: 18) {
-                            if let logo = Palette.runtimeLogoName(runtime.rawValue) {
-                                Image(logo)
-                                    .resizable()
-                                    .renderingMode(.original)
-                                    .scaledToFit()
-                                    .interfaceFrame(width: 17, height: 17)
-                                    // All assistant logos ship as monochrome light/dark
-                                    // pairs; the flipped scheme picks the contrasting
-                                    // variant on the accent fill. No per-assistant cases.
-                                    .environment(\.colorScheme, logoScheme(selected: runtimes.contains(runtime)))
-                            }
-                        } action: {
-                            SessionListFiltering.toggle(runtime, all: .all, in: &runtimes)
+            MacAdaptiveFilterScrollView(
+                dividerIndex: 1,
+                dividerGap: 2.5 * interfaceScale,
+                itemGap: 2.5 * interfaceScale,
+                minItemWidth: 23 * interfaceScale,
+                maxItemWidth: 42 * interfaceScale
+            ) {
+                MacQuickFilterButton(selected: quickFilter != .all, sidebar: true) {
+                    Text(LocalizedStringKey(quickFilter.titleKey))
+                    Text(verbatim: quickCountText).monospacedDigit().opacity(0.75)
+                } action: { advanceQuickFilter() }
+                .fixedSize()
+                .accessibilityLabel(Text(LocalizedStringKey(quickFilter.titleKey)))
+                .accessibilityValue(Text(verbatim: quickCountText))
+                .accessibilityIdentifier("corral.filter.attention")
+                if !activeRuntimes.isEmpty {
+                    // HStack gives SwiftUI Divider its vertical-hairline orientation inside a custom Layout.
+                    HStack(spacing: 0) { Divider() }.interfaceFrame(width: 1, height: 16)
+                }
+                ForEach(activeRuntimes, id: \.self) { runtime in
+                    MacQuickFilterButton(selected: runtimes.contains(runtime), sidebar: true, flexibleWidth: true, labelWidth: 18) {
+                        if let logo = Palette.runtimeLogoName(runtime.rawValue) {
+                            Image(logo)
+                                .resizable()
+                                .renderingMode(.original)
+                                .scaledToFit()
+                                .interfaceFrame(width: 17, height: 17)
+                                // All assistant logos ship as monochrome light/dark
+                                // pairs; the flipped scheme picks the contrasting
+                                // variant on the accent fill. No per-assistant cases.
+                                .environment(\.colorScheme, logoScheme(selected: runtimes.contains(runtime)))
                         }
-                        .accessibilityLabel(Text(verbatim: Palette.runtimeDisplayName(runtime.rawValue)))
-                        .help(Text(verbatim: Palette.runtimeDisplayName(runtime.rawValue)))
-                        .accessibilityIdentifier("corral.filter.runtime." + runtime.rawValue)
+                    } action: {
+                        SessionListFiltering.toggle(runtime, all: .all, in: &runtimes)
                     }
+                    .accessibilityLabel(Text(verbatim: Palette.runtimeDisplayName(runtime.rawValue)))
+                    .help(Text(verbatim: Palette.runtimeDisplayName(runtime.rawValue)))
+                    .accessibilityIdentifier("corral.filter.runtime." + runtime.rawValue)
                 }
             }
             .accessibilityLabel(Text("sessions.filter.runtime"))
@@ -95,10 +132,11 @@ struct MacSidebarFilters: View {
             }
             .accessibilityLabel(Text("sessions.filter.project"))
         }
-        .onChange(of: sessions, initial: true) { _, next in
-            choices = SessionListFiltering.reconcileChoices(current: choices, sessions: next)
+        .onChange(of: sessions) { _, next in
+            let reconciled = SessionListFiltering.reconcileChoices(current: choices, sessions: next)
+            if choices != reconciled { choices = reconciled }
         }
-        .onChange(of: projects, initial: true) { _, _ in rememberSelectedProjects() }
+        .onChange(of: projects) { _, _ in rememberSelectedProjects() }
         .focusEffectDisabled()
         #if DEBUG
         .task(id: choices) {
@@ -212,7 +250,7 @@ struct MacQuickFilterButton<Content: View>: View {
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.interfaceScale) private var interfaceScale
     @State private var labelContentWidth: CGFloat = 0
-    @State private var usesCapsuleShape = false
+    @State private var usesCapsuleShape = true
     let selected: Bool
     var sidebar = false
     var flexibleWidth = false
@@ -221,6 +259,8 @@ struct MacQuickFilterButton<Content: View>: View {
     let action: () -> Void
 
     var body: some View {
+        let isFlexible = flexibleWidth
+        let capsuleThreshold = 26.8 * interfaceScale
         Group {
             if selected {
                 button.buttonStyle(.borderedProminent)
@@ -239,8 +279,11 @@ struct MacQuickFilterButton<Content: View>: View {
         // bordered button's footprint so a selection never shifts its peers.
         .frame(width: flexibleWidth ? nil : reservedSidebarWidth)
         .frame(maxWidth: flexibleWidth ? .infinity : nil)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            if flexibleWidth { usesCapsuleShape = width >= 26.8 * interfaceScale }
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard isFlexible, proxy.size.width > 0 else { return true }
+            return proxy.size.width >= capsuleThreshold
+        } action: { next in
+            if usesCapsuleShape != next { usesCapsuleShape = next }
         }
         .frame(minHeight: (sidebar ? MacSidebarMetrics.sidebarFilterHeight : MacSidebarMetrics.filterHeight) * interfaceScale)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -267,7 +310,8 @@ struct MacQuickFilterButton<Content: View>: View {
     }
 
     private var button: some View {
-        Button(action: action) {
+        let needsLabelWidth = sidebar && labelWidth == nil && !flexibleWidth
+        return Button(action: action) {
             HStack(spacing: flexibleWidth ? 0 : (sidebar ? 3 : Space.xs)) { content() }
                 .frame(
                     minWidth: flexibleWidth ? nil : labelWidth.map { $0 * interfaceScale },
@@ -280,8 +324,12 @@ struct MacQuickFilterButton<Content: View>: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: !flexibleWidth, vertical: false)
                 .contentShape(Rectangle())
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                    if sidebar && labelWidth == nil && !flexibleWidth { labelContentWidth = width }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    needsLabelWidth ? proxy.size.width : 0
+                } action: { width in
+                    if width > 0, abs(labelContentWidth - width) > 0.5 {
+                        labelContentWidth = width
+                    }
                 }
         }
     }
@@ -292,31 +340,94 @@ private nonisolated struct MacFilterEdgeOverflow: Equatable, Sendable {
     let trailing: Bool
 }
 
-/// Edge-faded horizontal scroller exposing the live viewport width so adaptive
-/// rows can distribute extra space rather than stranding trailing margin.
-private struct MacFilterScrollView<Content: View>: View {
-    @Namespace private var coordinateSpace
+/// Edge-faded horizontal scroller for `AdaptiveFilterRowLayout`. Stores built
+/// `content` instead of a closure so live `viewportWidth` updates re-run only
+/// `AdaptiveFilterRowLayout` rather than rebuilding every filter button.
+private struct MacAdaptiveFilterScrollView<Content: View>: View {
     @State private var edgeOverflow = MacFilterEdgeOverflow(leading: false, trailing: false)
     @State private var viewportWidth: CGFloat = 0
-    @ViewBuilder let content: (CGFloat) -> Content
+    let dividerIndex: Int
+    let dividerGap: CGFloat
+    let itemGap: CGFloat
+    let minItemWidth: CGFloat
+    let maxItemWidth: CGFloat
+    let content: Content
+
+    init(
+        dividerIndex: Int,
+        dividerGap: CGFloat,
+        itemGap: CGFloat,
+        minItemWidth: CGFloat,
+        maxItemWidth: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.dividerIndex = dividerIndex
+        self.dividerGap = dividerGap
+        self.itemGap = itemGap
+        self.minItemWidth = minItemWidth
+        self.maxItemWidth = maxItemWidth
+        self.content = content()
+    }
 
     var body: some View {
-        let space = coordinateSpace
-        let currentWidth = viewportWidth
-        return ScrollView(.horizontal, showsIndicators: false) {
-            content(viewportWidth)
-                .onGeometryChange(for: MacFilterEdgeOverflow.self) { geometry in
-                    let frame = geometry.frame(in: .named(space))
-                    return MacFilterEdgeOverflow(
-                        leading: frame.minX < -0.5,
-                        trailing: frame.maxX > currentWidth + 0.5
-                    )
-                } action: { overflow in
-                    edgeOverflow = overflow
-                }
+        ScrollView(.horizontal, showsIndicators: false) {
+            AdaptiveFilterRowLayout(
+                viewportWidth: viewportWidth,
+                dividerIndex: dividerIndex,
+                dividerGap: dividerGap,
+                itemGap: itemGap,
+                minItemWidth: minItemWidth,
+                maxItemWidth: maxItemWidth
+            ) {
+                content
+            }
         }
-        .coordinateSpace(name: space)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
+        .onScrollGeometryChange(for: MacFilterEdgeOverflow.self) { geo in
+            MacFilterEdgeOverflow(
+                leading: geo.contentOffset.x > 0.5,
+                trailing: geo.contentOffset.x + geo.containerSize.width < geo.contentSize.width - 0.5
+            )
+        } action: { _, overflow in
+            if edgeOverflow != overflow { edgeOverflow = overflow }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
+            if viewportWidth != width { viewportWidth = width }
+        }
+        .mask {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [edgeOverflow.leading ? .clear : .white, .white], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 16)
+                Rectangle().fill(.white)
+                LinearGradient(colors: [.white, edgeOverflow.trailing ? .clear : .white], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 16)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Edge-faded horizontal scroller for fixed-width filter rows (`MacFilterChoices`),
+/// free of per-pixel `@State` viewport-width invalidation.
+private struct MacFilterScrollView<Content: View>: View {
+    @State private var edgeOverflow = MacFilterEdgeOverflow(leading: false, trailing: false)
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content
+        }
+        .onScrollGeometryChange(for: MacFilterEdgeOverflow.self) { geo in
+            MacFilterEdgeOverflow(
+                leading: geo.contentOffset.x > 0.5,
+                trailing: geo.contentOffset.x + geo.containerSize.width < geo.contentSize.width - 0.5
+            )
+        } action: { _, overflow in
+            if edgeOverflow != overflow { edgeOverflow = overflow }
+        }
         .mask {
             HStack(spacing: 0) {
                 LinearGradient(colors: [edgeOverflow.leading ? .clear : .white, .white], startPoint: .leading, endPoint: .trailing)
@@ -341,7 +452,7 @@ struct MacFilterChoices<Content: View>: View {
     }
 
     var body: some View {
-        MacFilterScrollView { _ in
+        MacFilterScrollView {
             HStack(spacing: spacing) { content() }
         }
     }

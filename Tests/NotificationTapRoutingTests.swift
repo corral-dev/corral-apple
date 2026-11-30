@@ -244,4 +244,26 @@ final class NotificationTapRoutingTests: XCTestCase {
             .empty
         )
     }
+
+    func testPendingOpenPreservesDisplayMetadataAndDeduplicatesByIdentity() {
+        var pending = PendingNotificationOpen()
+        pending.store(hostID: "H", sessionKey: "s1", title: "", runtime: "")
+        let firstTicket = pending.ticket
+        XCTAssertNil(pending.request?.title)
+        XCTAssertNil(pending.request?.runtime)
+
+        // Same (hostID, sessionKey) backfills metadata without bumping ticket.
+        pending.store(hostID: "H", sessionKey: "s1", title: "Fix push tap", runtime: "claude")
+        XCTAssertEqual(pending.ticket, firstTicket)
+        XCTAssertEqual(pending.request?.title, "Fix push tap")
+        XCTAssertEqual(pending.request?.runtime, "claude")
+
+        // Consuming still matches by (hostID, sessionKey) regardless of metadata.
+        XCTAssertTrue(pending.consume(hostID: "H", sessionKey: "s1"))
+        XCTAssertNil(pending.request)
+
+        // A later tap for the same session after consumption bumps the ticket again.
+        pending.store(hostID: "H", sessionKey: "s1", title: "Fix push tap", runtime: "claude")
+        XCTAssertNotEqual(pending.ticket, firstTicket)
+    }
 }

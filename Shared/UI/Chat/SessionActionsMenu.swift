@@ -84,27 +84,25 @@ enum SessionActionsMenu {
         ["key": sourceKey, "runtime": targetRuntimeID]
     }
 
-    /// Decode the exported share transcript file path returned by `session.export`.
-    static func decodeExportPath(from payload: Any) throws -> String {
-        guard let dict = payload as? [String: Any],
-              let path = dict["path"] as? String,
-              !path.isEmpty else {
-            throw RemoteCallError(
-                code: WireProtocol.eInternal,
-                message: String(localized: String.LocalizationValue("error.unknown")),
-                hint: ""
-            )
+    static func decodeExportClipboard(from payload: Any) throws -> String {
+        if let dict = payload as? [String: Any] {
+            if let path = dict["path"] as? String, !path.isEmpty { return path }
+            if let json = dict["json"] as? String, !json.isEmpty { return json }
         }
-        return path
+        throw RemoteCallError(
+            code: WireProtocol.eInternal,
+            message: String(localized: String.LocalizationValue("error.unknown")),
+            hint: ""
+        )
     }
 
     @MainActor
-    static func exportPath(sourceKey: String, client: RemoteClient) async throws -> String {
+    static func exportClipboard(sourceKey: String, client: RemoteClient) async throws -> String {
         let payload = try await client.call(
             WireProtocol.mSessionExport,
-            params: copyParams(sourceKey: sourceKey)
+            params: ["key": sourceKey, "format": "path"]
         )
-        return try decodeExportPath(from: payload)
+        return try decodeExportClipboard(from: payload)
     }
 }
 

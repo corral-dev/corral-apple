@@ -82,6 +82,21 @@ enum NotificationTapResolution: Equatable {
 struct NotificationOpenRequest: Equatable {
     let hostID: String
     let sessionKey: String
+    /// Optional notification display metadata used as an instant header placeholder
+    /// while an uncached session resolves via `session.get`.
+    let title: String?
+    let runtime: String?
+
+    init(hostID: String, sessionKey: String, title: String? = nil, runtime: String? = nil) {
+        self.hostID = hostID
+        self.sessionKey = sessionKey
+        self.title = title?.isEmpty == true ? nil : title
+        self.runtime = runtime?.isEmpty == true ? nil : runtime
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hostID == rhs.hostID && lhs.sessionKey == rhs.sessionKey
+    }
 }
 
 struct PendingNotificationOpen {
@@ -91,12 +106,31 @@ struct PendingNotificationOpen {
     private(set) var ticket: UInt64 = 0
 
     /// Store a tap request; empty identifiers are ignored, identical repeats collapse.
-    mutating func store(hostID: String, sessionKey: String) {
+    mutating func store(
+        hostID: String,
+        sessionKey: String,
+        title: String? = nil,
+        runtime: String? = nil
+    ) {
         guard !hostID.isEmpty, !sessionKey.isEmpty else { return }
-        let next = NotificationOpenRequest(hostID: hostID, sessionKey: sessionKey)
+        let next = NotificationOpenRequest(
+            hostID: hostID,
+            sessionKey: sessionKey,
+            title: title,
+            runtime: runtime
+        )
         if request != next {
             request = next
             ticket &+= 1
+        } else if let current = request,
+                  (current.title == nil && next.title != nil)
+                    || (current.runtime == nil && next.runtime != nil) {
+            request = NotificationOpenRequest(
+                hostID: current.hostID,
+                sessionKey: current.sessionKey,
+                title: current.title ?? next.title,
+                runtime: current.runtime ?? next.runtime
+            )
         }
     }
 

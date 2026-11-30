@@ -6,6 +6,23 @@ import Foundation
 nonisolated struct MarkdownDocument: Sendable {
     static let maxParsedUTF8Bytes = 512 * 1024
 
+    struct EmbeddedImage: Identifiable, Hashable, Sendable {
+        let id: String
+        let ref: String
+        let alt: String
+        let linkURL: URL?
+
+        var displayName: String {
+            let trimmedAlt = alt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedAlt.isEmpty { return trimmedAlt }
+            let withoutFragment = ref.split(separator: "#", maxSplits: 1).first.map(String.init) ?? ref
+            let withoutQuery = withoutFragment.split(separator: "?", maxSplits: 1).first.map(String.init) ?? withoutFragment
+            let decoded = withoutQuery.removingPercentEncoding ?? withoutQuery
+            let last = (decoded as NSString).lastPathComponent
+            return last.isEmpty ? ref : last
+        }
+    }
+
     struct ListItem: Identifiable, Sendable {
         let id: Int
         let ordered: Bool
@@ -13,14 +30,34 @@ nonisolated struct MarkdownDocument: Sendable {
         let depth: Int
         let checked: Bool?
         let text: AttributedString
+        let images: [EmbeddedImage]
+
+        init(
+            id: Int,
+            ordered: Bool,
+            ordinal: Int,
+            depth: Int,
+            checked: Bool?,
+            text: AttributedString,
+            images: [EmbeddedImage] = []
+        ) {
+            self.id = id
+            self.ordered = ordered
+            self.ordinal = ordinal
+            self.depth = depth
+            self.checked = checked
+            self.text = text
+            self.images = images
+        }
     }
 
     enum Block: Identifiable, Sendable {
         case heading(id: Int, level: Int, text: AttributedString)
         case paragraph(id: Int, text: AttributedString)
+        case image(id: Int, image: EmbeddedImage)
         case list(id: Int, items: [ListItem])
         case codeBlock(id: Int, language: String?, code: String, diagram: ChatDiagramBlock?)
-        case blockQuote(id: Int, text: AttributedString)
+        case blockQuote(id: Int, text: AttributedString, images: [EmbeddedImage] = [])
         case table(
             id: Int,
             alignments: [PresentationIntent.TableColumn.Alignment],
@@ -33,9 +70,10 @@ nonisolated struct MarkdownDocument: Sendable {
             switch self {
             case .heading(let id, _, _): id
             case .paragraph(let id, _): id
+            case .image(let id, _): id
             case .list(let id, _): id
             case .codeBlock(let id, _, _, _): id
-            case .blockQuote(let id, _): id
+            case .blockQuote(let id, _, _): id
             case .table(let id, _, _, _): id
             case .thematicBreak(let id): id
             }
@@ -96,14 +134,190 @@ nonisolated struct MarkdownDocument: Sendable {
         options.interpretedSyntax = .full
         options.failurePolicy = .returnPartiallyParsedIfPossible
         options.appliesSourcePositionAttributes = true
-        let parsed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
-        let extracted = buildBlocks(from: parsed)
+        let preprocessed = preprocessImages(in: source)
+        let parsed = (try? AttributedString(markdown: preprocessed.text, options: options)) ?? AttributedString(source)
+        let extracted = buildBlocks(from: parsed, source: source, linkedImageURLs: preprocessed.linkedImageURLs)
         return MarkdownDocument(
             blocks: extracted.blocks,
             truncatedToSource: false,
             headings: buildHeadings(from: extracted.blocks),
             blockLineRanges: extracted.lineRanges
         )
+    }
+
+    private static let emptyAltSentinel = "\u{FFFC}"
+    private nonisolated(unsafe) static let linkedImageRegex =
+        /\[!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+"[^"\n]*")?\s*\)\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+"[^"\n]*")?\s*\)/
+    private nonisolated(unsafe) static let emptyAltImageRegex = /!\[[ \t]*\]\(/
+    private nonisolated(unsafe) static let htmlImgTagRegex = /<img\b[^>]*>/
+        .ignoresCase()
+    private nonisolated(unsafe) static let htmlImgSrcRegex = /\bsrc\s*=\s*(?:"([^"\n]+)"|'([^'\n]+)')/
+        .ignoresCase()
+    private nonisolated(unsafe) static let htmlImgAltRegex = /\balt\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')/
+        .ignoresCase()
+
+    /// Preserves empty-alt Markdown images (`![](src)`), linked images (`[![alt](img)](link)`),
+    /// and raw HTML `<img src="...">` tags across Foundation's `AttributedString(markdown:)`,
+    /// which otherwise drops zero-length image runs, nested imageURLs inside links, and raw HTML.
+    /// Skips fenced code blocks and inline code spans and keeps line breaks intact so
+    /// `markdownSourcePosition` stays exact.
+    private static func preprocessImages(in source: String) -> (text: String, linkedImageURLs: [String: URL]) {
+        guard source.contains("![") || source.localizedCaseInsensitiveContains("<img") else {
+            return (source, [:])
+        }
+        var outputLines: [String] = []
+        var linkedImageURLs: [String: URL] = [:]
+        var openFenceChar: Character?
+        var openFenceCount = 0
+
+        for rawLine in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if let fence = parseFenceLine(line) {
+                if openFenceChar == nil {
+                    if !(fence.char == "`" && fence.rest.contains("`")) {
+                        openFenceChar = fence.char
+                        openFenceCount = fence.count
+                    }
+                } else if fence.char == openFenceChar,
+                          fence.count >= openFenceCount,
+                          fence.rest.allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+                    openFenceChar = nil
+                    openFenceCount = 0
+                }
+                outputLines.append(line)
+                continue
+            }
+            if openFenceChar != nil {
+                outputLines.append(line)
+                continue
+            }
+            outputLines.append(rewriteNonCodeSegments(in: line, linkedImageURLs: &linkedImageURLs))
+        }
+        return (outputLines.joined(separator: "\n"), linkedImageURLs)
+    }
+
+    private static func parseFenceLine(_ line: String) -> (char: Character, count: Int, rest: Substring)? {
+        var idx = line.startIndex
+        var spaces = 0
+        while idx < line.endIndex, line[idx] == " ", spaces < 3 {
+            idx = line.index(after: idx)
+            spaces += 1
+        }
+        guard idx < line.endIndex else { return nil }
+        let first = line[idx]
+        guard first == "`" || first == "~" else { return nil }
+        var end = idx
+        var count = 0
+        while end < line.endIndex, line[end] == first {
+            end = line.index(after: end)
+            count += 1
+        }
+        guard count >= 3 else { return nil }
+        return (first, count, line[end...])
+    }
+
+    private static func rewriteNonCodeSegments(
+        in line: String,
+        linkedImageURLs: inout [String: URL]
+    ) -> String {
+        guard line.contains("![") || line.localizedCaseInsensitiveContains("<img") else {
+            return line
+        }
+        var result = ""
+        var segmentStart = line.startIndex
+        var idx = line.startIndex
+
+        while idx < line.endIndex {
+            if line[idx] == "`" {
+                var tickEnd = idx
+                while tickEnd < line.endIndex, line[tickEnd] == "`" {
+                    tickEnd = line.index(after: tickEnd)
+                }
+                let tickRun = line[idx..<tickEnd]
+                if let closeRange = line.range(of: tickRun, range: tickEnd..<line.endIndex) {
+                    if segmentStart < idx {
+                        result += rewriteImageSyntax(
+                            in: String(line[segmentStart..<idx]),
+                            linkedImageURLs: &linkedImageURLs
+                        )
+                    }
+                    result += line[idx..<closeRange.upperBound]
+                    idx = closeRange.upperBound
+                    segmentStart = idx
+                    continue
+                }
+                idx = tickEnd
+            } else {
+                idx = line.index(after: idx)
+            }
+        }
+        if segmentStart < line.endIndex {
+            result += rewriteImageSyntax(
+                in: String(line[segmentStart..<line.endIndex]),
+                linkedImageURLs: &linkedImageURLs
+            )
+        }
+        return result
+    }
+
+    private static func stripAngleBrackets(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("<"), trimmed.hasSuffix(">") {
+            return String(trimmed.dropFirst().dropLast())
+        }
+        return trimmed
+    }
+
+    private static func rewriteImageSyntax(
+        in segment: String,
+        linkedImageURLs: inout [String: URL]
+    ) -> String {
+        var text = segment
+        if text.contains("[![") {
+            let matches = Array(text.matches(of: linkedImageRegex))
+            for match in matches.reversed() {
+                let altRaw = String(match.output.1).trimmingCharacters(in: .whitespacesAndNewlines)
+                let imgTargetRaw = String(match.output.2)
+                let linkTargetRaw = stripAngleBrackets(String(match.output.3))
+                let cleanImgRef = stripAngleBrackets(imgTargetRaw)
+                if let linkURL = URL(string: linkTargetRaw) {
+                    linkedImageURLs[cleanImgRef] = linkURL
+                }
+                let safeAlt = altRaw.isEmpty ? emptyAltSentinel : altRaw
+                text.replaceSubrange(match.range, with: "![\(safeAlt)](\(imgTargetRaw))")
+            }
+        }
+        if text.contains("![") {
+            let matches = Array(text.matches(of: emptyAltImageRegex))
+            for match in matches.reversed() {
+                if match.range.lowerBound > text.startIndex,
+                   text[text.index(before: match.range.lowerBound)] == "\\" {
+                    continue
+                }
+                text.replaceSubrange(match.range, with: "![\(emptyAltSentinel)](")
+            }
+        }
+        if text.localizedCaseInsensitiveContains("<img") {
+            let matches = Array(text.matches(of: htmlImgTagRegex))
+            for match in matches.reversed() {
+                let tag = String(text[match.range])
+                guard let srcMatch = tag.firstMatch(of: htmlImgSrcRegex) else { continue }
+                let rawSrc = (srcMatch.output.1 ?? srcMatch.output.2).map(String.init)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !rawSrc.isEmpty else { continue }
+                var rawAlt = ""
+                if let altMatch = tag.firstMatch(of: htmlImgAltRegex) {
+                    rawAlt = (altMatch.output.1 ?? altMatch.output.2).map(String.init)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                }
+                let safeAlt = rawAlt.isEmpty
+                    ? emptyAltSentinel
+                    : rawAlt.replacingOccurrences(of: "]", with: "\\]")
+                let target = rawSrc.contains(where: \.isWhitespace) ? "<\(rawSrc)>" : rawSrc
+                text.replaceSubrange(match.range, with: "![\(safeAlt)](\(target))")
+            }
+        }
+        return text
     }
 
     private static func buildHeadings(from blocks: [Block]) -> [HeadingItem] {
@@ -164,7 +378,11 @@ nonisolated struct MarkdownDocument: Sendable {
         let column: Int
     }
 
-    private static func buildBlocks(from parsed: AttributedString) -> (blocks: [Block], lineRanges: [Int: ClosedRange<Int>]) {
+    private static func buildBlocks(
+        from parsed: AttributedString,
+        source: String,
+        linkedImageURLs: [String: URL]
+    ) -> (blocks: [Block], lineRanges: [Int: ClosedRange<Int>]) {
         var output: [Block] = []
         var active: ActiveGroup?
         var syntheticID = -1
@@ -186,6 +404,97 @@ nonisolated struct MarkdownDocument: Sendable {
             return syntheticID
         }
 
+        func resolveImageRef(_ url: URL) -> String {
+            let raw = url.absoluteString
+            if source.contains(raw) { return raw }
+            if let decoded = raw.removingPercentEncoding, source.contains(decoded) {
+                return decoded
+            }
+            return raw
+        }
+
+        func cleanAltText(_ raw: String) -> String {
+            raw.replacingOccurrences(of: emptyAltSentinel, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        enum InlineSegment {
+            case text(AttributedString)
+            case image(EmbeddedImage)
+        }
+
+        func splitInlineImages(from attributed: AttributedString, ownerID: Int) -> [InlineSegment] {
+            var segments: [InlineSegment] = []
+            var pendingText = AttributedString()
+            var pendingImageURL: URL?
+            var pendingImageLink: URL?
+            var pendingImageAlt = ""
+            var imageIndex = 0
+
+            func flushText() {
+                let cleaned = trimmedAttributed(pendingText)
+                if !cleaned.characters.isEmpty {
+                    segments.append(.text(cleaned))
+                }
+                pendingText = AttributedString()
+            }
+
+            func flushImage() {
+                guard let url = pendingImageURL else { return }
+                let ref = resolveImageRef(url)
+                let alt = cleanAltText(pendingImageAlt)
+                segments.append(.image(EmbeddedImage(
+                    id: "\(ownerID)-\(imageIndex)-\(ref)",
+                    ref: ref,
+                    alt: alt,
+                    linkURL: pendingImageLink ?? linkedImageURLs[ref]
+                )))
+                imageIndex += 1
+                pendingImageURL = nil
+                pendingImageLink = nil
+                pendingImageAlt = ""
+            }
+
+            for run in attributed.runs {
+                let slice = AttributedString(attributed[run.range])
+                if let imageURL = run.imageURL {
+                    flushText()
+                    if pendingImageURL == imageURL && pendingImageLink == run.link {
+                        pendingImageAlt += String(slice.characters)
+                    } else {
+                        flushImage()
+                        pendingImageURL = imageURL
+                        pendingImageLink = run.link
+                        pendingImageAlt = String(slice.characters)
+                    }
+                } else {
+                    flushImage()
+                    pendingText.append(slice)
+                }
+            }
+            flushImage()
+            flushText()
+            return segments
+        }
+
+        func separateInlineImages(from attributed: AttributedString, ownerID: Int) -> (AttributedString, [EmbeddedImage]) {
+            let segments = splitInlineImages(from: attributed, ownerID: ownerID)
+            var combined = AttributedString()
+            var images: [EmbeddedImage] = []
+            for segment in segments {
+                switch segment {
+                case .text(let chunk):
+                    if !combined.characters.isEmpty {
+                        combined.append(AttributedString("\n"))
+                    }
+                    combined.append(chunk)
+                case .image(let img):
+                    images.append(img)
+                }
+            }
+            return (trimmedAttributed(combined), images)
+        }
+
         func flushActive() {
             guard let group = active else { return }
             active = nil
@@ -196,14 +505,40 @@ nonisolated struct MarkdownDocument: Sendable {
                     output.append(.heading(id: id, level: level, text: cleaned))
                 }
             case .paragraph(let id, let text):
-                let cleaned = trimmedAttributed(text)
-                if !cleaned.characters.isEmpty {
-                    output.append(.paragraph(id: id, text: cleaned))
+                let hasImage = text.runs.contains { $0.imageURL != nil }
+                if !hasImage {
+                    let cleaned = trimmedAttributed(text)
+                    if !cleaned.characters.isEmpty {
+                        output.append(.paragraph(id: id, text: cleaned))
+                    }
+                } else {
+                    let segments = splitInlineImages(from: text, ownerID: id)
+                    let inheritedLines = lineRanges[id]
+                    for (offset, segment) in segments.enumerated() {
+                        let blockID = offset == 0 ? id : nextID()
+                        if offset > 0, let inheritedLines {
+                            lineRanges[blockID] = inheritedLines
+                        }
+                        switch segment {
+                        case .text(let cleaned):
+                            output.append(.paragraph(id: blockID, text: cleaned))
+                        case .image(let img):
+                            output.append(.image(id: blockID, image: img))
+                        }
+                    }
                 }
             case .list(let id, let pendingItems):
                 let items = pendingItems.compactMap { item -> ListItem? in
-                    let cleaned = trimmedAttributed(item.text)
-                    guard !cleaned.characters.isEmpty else { return nil }
+                    let hasImage = item.text.runs.contains { $0.imageURL != nil }
+                    let cleaned: AttributedString
+                    let images: [EmbeddedImage]
+                    if hasImage {
+                        (cleaned, images) = separateInlineImages(from: item.text, ownerID: item.id)
+                    } else {
+                        cleaned = trimmedAttributed(item.text)
+                        images = []
+                    }
+                    guard !cleaned.characters.isEmpty || !images.isEmpty else { return nil }
                     let (checked, body) = extractTaskPrefix(from: cleaned)
                     return ListItem(
                         id: item.id,
@@ -211,7 +546,8 @@ nonisolated struct MarkdownDocument: Sendable {
                         ordinal: item.ordinal,
                         depth: item.depth,
                         checked: checked,
-                        text: body
+                        text: body,
+                        images: images
                     )
                 }
                 if !items.isEmpty {
@@ -233,9 +569,17 @@ nonisolated struct MarkdownDocument: Sendable {
                 }
                 output.append(.codeBlock(id: id, language: language, code: code, diagram: diagram))
             case .blockQuote(let id, let text, _):
-                let cleaned = trimmedAttributed(text)
-                if !cleaned.characters.isEmpty {
-                    output.append(.blockQuote(id: id, text: cleaned))
+                let hasImage = text.runs.contains { $0.imageURL != nil }
+                if hasImage {
+                    let (cleaned, images) = separateInlineImages(from: text, ownerID: id)
+                    if !cleaned.characters.isEmpty || !images.isEmpty {
+                        output.append(.blockQuote(id: id, text: cleaned, images: images))
+                    }
+                } else {
+                    let cleaned = trimmedAttributed(text)
+                    if !cleaned.characters.isEmpty {
+                        output.append(.blockQuote(id: id, text: cleaned, images: []))
+                    }
                 }
             case .table(let id, let alignments, let cells):
                 let columnCount = max(alignments.count, (cells.keys.map(\.column).max() ?? -1) + 1)

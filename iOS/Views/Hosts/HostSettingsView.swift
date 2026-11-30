@@ -70,6 +70,24 @@ struct HostSettingsView: View {
                 Toggle("hosts.prefer_direct", isOn: Bindable(appModel).preferDirectConnection)
             }
 
+            if showsPluginsLink {
+                Section {
+                    NavigationLink {
+                        HostPluginsView(host: host)
+                    } label: {
+                        LabeledContent {
+                            if let count = cachedPluginCount {
+                                Text("plugins.count \(count)")
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        } label: {
+                            Label("settings.plugins", systemImage: "puzzlepiece.extension")
+                        }
+                    }
+                }
+            }
+
             Section("hosts.device_fingerprint") {
                 Text(fingerprint.isEmpty ? "…" : fingerprint)
                     .font(.caption.monospaced())
@@ -195,6 +213,17 @@ struct HostSettingsView: View {
             Text(verbatim: "\(Int((appModel.mobileChatZoomScale * 100).rounded()))%")
                 .monospacedDigit()
         }
+    }
+
+    private var showsPluginsLink: Bool {
+        if appModel.connectedHostID == host.hostID, let client = appModel.client {
+            return client.hostCapabilities.pluginManagement
+        }
+        return true
+    }
+
+    private var cachedPluginCount: Int? {
+        HostPluginCache.load(hostID: host.hostID)?.snapshot.plugins.count
     }
 }
 

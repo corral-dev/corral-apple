@@ -431,8 +431,6 @@ struct ComposerBar: View {
                 fileAttachments.removeAll { $0.id == item.id }
             }
         }
-        .interfacePadding(.top, 10)
-        .interfacePadding(.trailing, 10)
     }
 
     private func attachmentRemoveButton(label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -441,11 +439,11 @@ struct ComposerBar: View {
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(.white, Color.black.opacity(0.55))
                 .interfaceFont(.body)
-                .interfaceFrame(width: TouchTarget.minimum, height: TouchTarget.minimum)
+                .interfaceFrame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
-        .offset(x: 10, y: -10)
+        .interfacePadding(Space.xs)
         .accessibilityLabel(Text(label))
     }
 
@@ -494,8 +492,6 @@ struct ComposerBar: View {
             }
         }
         .interfaceFrame(width: 64, height: 64)
-        .interfacePadding(.top, 10)
-        .interfacePadding(.trailing, 10)
     }
 
     private func openImagePreview(_ item: DraftImageAttachment) {

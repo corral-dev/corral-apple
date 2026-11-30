@@ -34,13 +34,43 @@ final class MacWorkspace {
     private(set) var hostID: String?
     @ObservationIgnored private var layoutGeneration = UUID()
 
-    private(set) var paneKeys: [String] = []
+    /// Per-pane isolated observation cell so a session switch only notifies
+    /// panes whose own presentation state actually changes, leaving dormant
+    /// hosts and unaffected peers untouched.
+    @MainActor
+    @Observable
+    final class PaneSignal {
+        var isFocused = false
+        var showsFocus = false
+        var composerRecedes = false
+        var composerFocusSerial = 0
+        var scrollRequest: ChatScrollRequest?
+        var latestScrollSerial = 0
+        var terminalLatestSerial = 0
+    }
+
+    /// Coarse summaries for the root split column: switching between two
+    /// single panes leaves both values unchanged, avoiding `NavigationSplitView`
+    /// invalidation.
+    private(set) var visiblePaneCount = 0
+    private(set) var hasDrawnPanes = false
+    @ObservationIgnored private var paneSignals: [String: PaneSignal] = [:]
+    @ObservationIgnored private var lastSignaledPaneKeys: [String] = []
+
+    private(set) var paneKeys: [String] = [] {
+        didSet {
+            if paneKeys != oldValue { syncPaneSignals() }
+        }
+    }
     var focusedKey: String? {
         willSet {
             if newValue != focusedKey { rememberReadingPosition() }
         }
         didSet {
-            if focusedKey != oldValue { navigation.visit(focusedKey) }
+            if focusedKey != oldValue {
+                navigation.visit(focusedKey)
+                syncPaneSignals()
+            }
         }
     }
     let navigation = MacNavigationState()
@@ -56,7 +86,12 @@ final class MacWorkspace {
     /// layout is on screen. Widths change in one step; only offsets travel.
     private(set) var paneShifts: [String: CGFloat] = [:]
     /// Closed panes still drawn while they fade out, by key → slot.
-    private(set) var leavingPanes: [String: Int] = [:]
+    private(set) var leavingPanes: [String: Int] = [:] {
+        didSet {
+            let hasDrawn = !paneKeys.isEmpty || !leavingPanes.isEmpty
+            if hasDrawnPanes != hasDrawn { hasDrawnPanes = hasDrawn }
+        }
+    }
     /// Live header drag (design: Pane header reordering): the pane follows the
     /// pointer while the others glide aside; the group is written on release.
     struct PaneReorder: Equatable {
@@ -75,6 +110,9 @@ final class MacWorkspace {
     @ObservationIgnored var splitHeight: CGFloat = 0
     @ObservationIgnored private var glideSerial = 0
     private(set) var layout: DesktopLayout = .empty
+    /// True while `layout` holds a cached SWR snapshot prior to the first live
+    /// host `layout.watch` response for this host (allows lower revisions after host restart).
+    @ObservationIgnored private var layoutHydratedFromCache = false
     /// A failed action's message for the window alert.
     var actionError: String?
     /// Transient feedback for long-running or clipboard/lifecycle actions.
@@ -106,13 +144,13 @@ final class MacWorkspace {
     var runtimes: [RuntimeEntry] { runtimeCatalog.runtimes }
     /// Selecting a pane is where the keys go: the pane whose composer should
     /// hold the caret, and a serial bumped on every request.
-    private(set) var keyFocusTarget: String?
-    private(set) var keyFocusSerial = 0
+    @ObservationIgnored private(set) var keyFocusTarget: String?
+    @ObservationIgnored private(set) var keyFocusSerial = 0
     /// Prompts card → scroll that pane's conversation to a prompt.
-    private(set) var scrollRequests: [String: ChatScrollRequest] = [:]
+    @ObservationIgnored private(set) var scrollRequests: [String: ChatScrollRequest] = [:]
     /// Prompts card's last row → return that pane to the latest position.
-    private(set) var latestScrollRequests: [String: Int] = [:]
-    private(set) var terminalLatestRequests: [String: Int] = [:]
+    @ObservationIgnored private(set) var latestScrollRequests: [String: Int] = [:]
+    @ObservationIgnored private(set) var terminalLatestRequests: [String: Int] = [:]
     /// Project shells of this machine (terminal panes look their titles up here).
     let shells = ProjectShellStore()
     let paneSurfaces = MacPaneSurfaceCache()
@@ -137,6 +175,33 @@ final class MacWorkspace {
 
     init(sessionPresentation: MacSessionPresentationPreferences = MacSessionPresentationPreferences()) {
         self.sessionPresentation = sessionPresentation
+        paneSurfaces.makeStore = { session, appModel, metadataStore in
+            #if DEBUG
+            let preparationStart = ContinuousClock.now
+            #endif
+            let hostID = appModel.selectedHost?.hostID ?? appModel.connectedHostID ?? ""
+            let created = ConversationStore(
+                sessionKey: session.key,
+                client: appModel.client,
+                live: session.live,
+                attention: session.attention,
+                hostID: hostID
+            )
+            if let metadataStore {
+                created.onSessionMetadata = { summary, revision in
+                    metadataStore.applySessionEvent(summary, revision: revision)
+                }
+            }
+            #if DEBUG
+            if MacSessionSwitchInspection.enabled {
+                MacSessionSwitchInspection.stores[session.key] = created
+                MacSessionSwitchInspection.preparationMs[session.key] = MacSessionSwitchInspection.milliseconds(
+                    preparationStart.duration(to: .now)
+                )
+            }
+            #endif
+            return created
+        }
     }
 
     private func reconcilePresentationAliases() {
@@ -158,6 +223,7 @@ final class MacWorkspace {
         paneSurfaces.releaseDetachedTextViews()
         paneSurfaces.evictDormant(visible: Set(paneKeys))
         terminals.releaseHiddenRenderers()
+        ConversationTailCache.clearMemoryCache()
     }
 
     /// Reset host-owned state before showing another machine's cached list.
@@ -168,7 +234,13 @@ final class MacWorkspace {
         paneSurfaces.reset()
         terminals.reset()
         hostID = id
-        layout = .empty
+        if let id, let cached = Self.loadCachedLayout(for: id) {
+            layout = cached
+            layoutHydratedFromCache = true
+        } else {
+            layout = .empty
+            layoutHydratedFromCache = false
+        }
         paneKeys = []
         focusedKey = nil
         navigation.selectHost(id)
@@ -180,6 +252,10 @@ final class MacWorkspace {
         latestScrollRequests = [:]
         terminalLatestRequests = [:]
         paneFrames = [:]
+        paneSignals.removeAll()
+        lastSignaledPaneKeys.removeAll()
+        if visiblePaneCount != 0 { visiblePaneCount = 0 }
+        if hasDrawnPanes { hasDrawnPanes = false }
         actionError = nil
         transientFeedbackTask?.cancel()
         transientFeedbackTask = nil
@@ -191,6 +267,60 @@ final class MacWorkspace {
         shells.reset()
         pendingTerminalClose = nil
         sessionPresentation.discardEmptyEntries()
+    }
+
+    /// Per-pane observation cell; keeps switches from invalidating dormant or
+    /// unrelated pane hosting views.
+    func paneSignal(for key: String) -> PaneSignal {
+        if let existing = paneSignals[key] { return existing }
+        let signal = PaneSignal()
+        let activeCount = paneKeys.count
+        let focused = focusedKey
+        let shown = isShownPane(key)
+        signal.isFocused = focused == key
+        signal.showsFocus = focused == key || (activeCount == 1 && shown)
+        signal.composerRecedes = activeCount > 1 && focused != nil && focused != key && paneKeys.contains(focused!)
+        signal.composerFocusSerial = composerFocusRequest(for: key)
+        signal.scrollRequest = scrollRequests[key]
+        signal.latestScrollSerial = latestScrollRequests[key] ?? 0
+        signal.terminalLatestSerial = terminalLatestRequests[key] ?? 0
+        paneSignals[key] = signal
+        return signal
+    }
+
+    /// Expected slot width for a newly created pane before its first layout pass.
+    var estimatedPaneWidth: CGFloat {
+        guard splitWidth > 0 else { return 0 }
+        let count = max(paneKeys.count, 1)
+        return max(0, (splitWidth - CGFloat(count - 1)) / CGFloat(count))
+    }
+
+    private func syncPaneSignals() {
+        let count = paneKeys.count
+        if visiblePaneCount != count { visiblePaneCount = count }
+        let hasDrawn = count > 0 || !leavingPanes.isEmpty
+        if hasDrawnPanes != hasDrawn { hasDrawnPanes = hasDrawn }
+
+        let focused = focusedKey
+        let focusInSplit = count > 1 && focused != nil && paneKeys.contains(focused!)
+        for key in paneKeys {
+            guard let signal = paneSignals[key] else { continue }
+            let nextIsFocused = focused == key
+            if signal.isFocused != nextIsFocused { signal.isFocused = nextIsFocused }
+            let nextShowsFocus = nextIsFocused || count == 1
+            if signal.showsFocus != nextShowsFocus { signal.showsFocus = nextShowsFocus }
+            let nextRecedes = focusInSplit && !nextIsFocused
+            if signal.composerRecedes != nextRecedes { signal.composerRecedes = nextRecedes }
+        }
+        for oldKey in lastSignaledPaneKeys where !paneKeys.contains(oldKey) {
+            // Dormant chat panes keep their last showsFocus/composerRecedes so
+            // hiding and re-revealing a single pane triggers zero invalidations.
+            // Only terminal focus (`isFocused`) clears while hidden.
+            if let signal = paneSignals[oldKey], signal.isFocused {
+                signal.isFocused = false
+            }
+        }
+        lastSignaledPaneKeys = paneKeys
     }
 
     // MARK: - Session presentation
@@ -303,8 +433,8 @@ final class MacWorkspace {
             }
         }
         cancelSplitMotion()
-        paneKeys = [key]
-        focusedKey = key
+        if paneKeys != [key] { paneKeys = [key] }
+        if focusedKey != key { focusedKey = key }
         // Arrow-key browsing of the sidebar only selects: it never swaps a
         // session into terminal view, which would resume ended sessions.
         if deliberate { adoptPreferredModes(for: [key], sessions: sessions) }
@@ -407,8 +537,8 @@ final class MacWorkspace {
     /// without changing the host's shared session groups.
     func inspectionRestoreWorkspace(keys: [String], focus: String?) {
         cancelSplitMotion()
-        paneKeys = keys
-        focusedKey = focus
+        if paneKeys != keys { paneKeys = keys }
+        if focusedKey != focus { focusedKey = focus }
     }
     #endif
 
@@ -784,6 +914,9 @@ final class MacWorkspace {
         guard let key else { return }
         keyFocusTarget = key
         keyFocusSerial += 1
+        if mode(for: key) == .chat, let signal = paneSignals[key] {
+            signal.composerFocusSerial = keyFocusSerial
+        }
     }
 
     /// The composer focus request a pane passes down (zero: leave focus alone).
@@ -829,7 +962,25 @@ final class MacWorkspace {
         }
     }
 
-    private static var selectionCameFromPointer: Bool {
+    /// True when opening `key` can switch strictly among already-mounted panes
+    /// (zero cold pane creation), so the sidebar can open synchronously in the
+    /// click frame; cold targets defer one runloop turn so the selection paints
+    /// immediately and rapid clicks coalesce.
+    func isWarmOpen(_ key: String, sessions: [SessionSummary]) -> Bool {
+        let canonical = canonicalPaneKey(key)
+        if paneKeys.contains(canonical) { return true }
+        if let group = layout.group(containing: canonical) {
+            let members = matchingGroupMembers(group, sessions: sessions, selected: canonical)
+            if members.count >= 2 {
+                return members.prefix(Self.maxPanes).allSatisfy {
+                    paneSurfaces.existingEntry(for: canonicalPaneKey($0)) != nil
+                }
+            }
+        }
+        return paneSurfaces.existingEntry(for: canonical) != nil
+    }
+
+    static var selectionCameFromPointer: Bool {
         selectionCameFromPerson && NSApp.currentEvent?.type != .keyDown
     }
 
@@ -839,7 +990,9 @@ final class MacWorkspace {
     func scrollToPrompt(_ messageID: String, in key: String) {
         if mode(for: key) == .terminal { setMode(.chat, for: key) }
         focus(key)
-        scrollRequests[key] = ChatScrollRequest(messageID: messageID)
+        let request = ChatScrollRequest(messageID: messageID)
+        scrollRequests[key] = request
+        paneSignals[key]?.scrollRequest = request
     }
 
     /// The prompts card's last row: keep the current presentation and return
@@ -847,10 +1000,15 @@ final class MacWorkspace {
     func scrollToLatest(in key: String) {
         focus(key)
         scrollRequests[key] = nil
+        paneSignals[key]?.scrollRequest = nil
         if mode(for: key) == .terminal {
-            terminalLatestRequests[key] = (terminalLatestRequests[key] ?? 0) + 1
+            let next = (terminalLatestRequests[key] ?? 0) + 1
+            terminalLatestRequests[key] = next
+            paneSignals[key]?.terminalLatestSerial = next
         } else {
-            latestScrollRequests[key] = (latestScrollRequests[key] ?? 0) + 1
+            let next = (latestScrollRequests[key] ?? 0) + 1
+            latestScrollRequests[key] = next
+            paneSignals[key]?.latestScrollSerial = next
         }
     }
 
@@ -863,6 +1021,9 @@ final class MacWorkspace {
             navigation.host.reading[new] = position
         }
         if navigation.host.search.selection == old { navigation.host.search.selection = new }
+        if paneSignals[new] == nil, let migrated = paneSignals.removeValue(forKey: old) {
+            paneSignals[new] = migrated
+        }
         if let index = paneKeys.firstIndex(of: old) {
             // The renamed pane keeps its native host; a pane already showing
             // the canonical session wins and the duplicate leaves the split.
@@ -1000,15 +1161,40 @@ final class MacWorkspace {
         #if DEBUG
         guard !ProcessInfo.processInfo.arguments.contains("-CorralInspectToolActivity") else { return }
         #endif
+        let fromCache = layoutHydratedFromCache
+        layoutHydratedFromCache = false
         // Revision 0 means the host reset its counter: only accept it over an
-        // empty local layout, otherwise a reset snapshot could roll back newer state.
-        if snapshot.revision == 0 {
-            guard layout.revision == 0 else { return }
-        } else {
-            guard snapshot.revision >= layout.revision else { return }
+        // empty or cache-hydrated layout, otherwise a reset snapshot could roll back newer state.
+        if !fromCache {
+            if snapshot.revision == 0 {
+                guard layout.revision == 0 else { return }
+            } else {
+                guard snapshot.revision >= layout.revision else { return }
+            }
         }
         if layout != snapshot {
             layout = snapshot
+            if let hostID {
+                Self.saveCachedLayout(snapshot, for: hostID)
+            }
+        }
+    }
+
+    private static func cachedLayoutKey(for hostID: String) -> String {
+        "corral.mac.cachedDesktopLayout.\(hostID)"
+    }
+
+    private static func loadCachedLayout(for hostID: String) -> DesktopLayout? {
+        guard let data = UserDefaults.standard.data(forKey: cachedLayoutKey(for: hostID)) else { return nil }
+        return try? JSONDecoder().decode(DesktopLayout.self, from: data)
+    }
+
+    private static func saveCachedLayout(_ layout: DesktopLayout, for hostID: String) {
+        guard !hostID.isEmpty else { return }
+        let key = cachedLayoutKey(for: hostID)
+        DispatchQueue.global(qos: .utility).async {
+            guard let data = try? JSONEncoder().encode(layout) else { return }
+            UserDefaults.standard.set(data, forKey: key)
         }
     }
 

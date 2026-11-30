@@ -72,6 +72,8 @@ nonisolated enum WireProtocol {
     static let capabilityChatStreaming = "chat_streaming"
     /// Host serves read-only agent runtime quota snapshots (`quotas.*`).
     static let capabilityQuotas = "quotas"
+    /// Host supports plugin lifecycle RPCs (`plugin.*`) and `plugins` events.
+    static let capabilityPluginManagement = "plugin_management"
 
     static let mSessionNew = "session.new"
     static let mSessionResume = "session.resume"
@@ -96,6 +98,7 @@ nonisolated enum WireProtocol {
     static let mTerminalAttach = "terminal.attach"
     static let mTerminalResize = "terminal.resize"
     static let mTerminalResync = "terminal.resync"
+    static let mTerminalPrompt = "terminal.prompt"
     static let mTerminalLatest = "terminal.latest"
     static let mTerminalInput = "terminal.input"
     static let mTerminalDetach = "terminal.detach"
@@ -116,19 +119,42 @@ nonisolated enum WireProtocol {
     static let mQuotasWatch = "quotas.watch"
     static let mQuotasUnwatch = "quotas.unwatch"
 
+    static let mPluginList = "plugin.list"
+    static let mPluginWatch = "plugin.watch"
+    static let mPluginUnwatch = "plugin.unwatch"
+    static let mPluginSetEnabled = "plugin.set_enabled"
+    static let mPluginInstall = "plugin.install"
+    static let mPluginUpgrade = "plugin.upgrade"
+    static let mPluginRemove = "plugin.remove"
+    static let mPluginDoctor = "plugin.doctor"
+
+    static let mWorkflowList = "workflow.list"
+    static let mWorkflowWatch = "workflow.watch"
+    static let mWorkflowUnwatch = "workflow.unwatch"
+    static let mWorkflowSubscribe = "workflow.subscribe"
+    static let mWorkflowUnsubscribe = "workflow.unsubscribe"
+    static let mWorkflowStepDetail = "workflow.step.detail"
+    static let mWorkflowControl = "workflow.control"
+
     static let chSessions = "sessions"
     static let chLayout = "layout"
     static let chQuotas = "quotas"
+    static let chPlugins = "plugins"
+    static let chCapabilities = "capabilities"
+    static let chWorkflows = "workflows"
 
     static func screenChannel(sessionKey: String) -> String { "screen:\(sessionKey)" }
     static func sessionChannel(sessionKey: String) -> String { "session:\(sessionKey)" }
     static func terminalChannel(sessionKey: String) -> String { "term:\(sessionKey)" }
+    static func workflowChannel(wfID: String) -> String { "workflow:\(wfID)" }
 
     // MARK: - 错误码
 
     static let eUsage = "usage_error"
     static let eNotFound = "not_found"
     static let eUnauthorized = "unauthorized"
+    static let eForbidden = "forbidden"
+    static let eConflict = "conflict"
     static let eUnavailable = "unavailable"
     static let eInternal = "internal_error"
     static let eRateLimited = "rate_limited"
@@ -256,6 +282,11 @@ nonisolated enum WireProtocol {
     /// Whether hello advertised read-only runtime quota snapshots (`quotas`).
     static func supportsQuotas(fromHelloPayload payload: Any) -> Bool {
         capabilityFlag(capabilityQuotas, fromHelloPayload: payload)
+    }
+
+    /// Whether hello advertised plugin management RPCs (`plugin_management`).
+    static func supportsPluginManagement(fromHelloPayload payload: Any) -> Bool {
+        capabilityFlag(capabilityPluginManagement, fromHelloPayload: payload)
     }
 
     private static func capabilityFlag(_ name: String, fromHelloPayload payload: Any) -> Bool {

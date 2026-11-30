@@ -29,10 +29,19 @@ final class HostQuotaFeed {
         }
     }
 
+    var updatedAt: Date? {
+        if case let .ready(snapshot) = state {
+            return snapshot.latestUpdatedAt
+        }
+        return nil
+    }
+
     func activate(appModel: AppModel) async {
         self.appModel = appModel
         isActive = true
-        loadCacheIfNeeded()
+        if case .loading = state {
+            loadCacheIfNeeded()
+        }
 
         if !appModel.isConnected(to: host) {
             await appModel.connect(to: host)

@@ -3,6 +3,20 @@ import Foundation
 @MainActor extension RemoteClient {
     // MARK: - RPC
 
+    /// Speculation stays on the attached data plane. Never open a connection,
+    /// register a session watcher, or occupy the legacy control socket for it.
+    func warmRecentConversationTail(_ sessions: [SessionSummary]) {
+        guard isUsable, hasDataPlane, dataPlaneConfirmed else { return }
+        conversationTailWarmup.offer(sessions) { [weak self] key, limit in
+            guard let self, self.isUsable, self.hasDataPlane, self.dataPlaneConfirmed,
+                  !self.pendingRequests.values.contains(where: { $0.method == WireProtocol.mSessionWatch }) else {
+                throw ConnectionError.notConnected
+            }
+            return try await self.call(WireProtocol.mSessionMessages,
+                                       params: ["key": key, "limit": limit], as: SessionMessagesResponse.self)
+        }
+    }
+
     @discardableResult
     func call(_ method: String, params: [String: Any] = [:]) async throws -> Any {
         let message = try await callRaw(method, params: params)
@@ -177,6 +191,18 @@ import Foundation
         }
         let payload = raw["d"] as? [String: Any] ?? [:]
         let hello = try RemoteJSONDecoder.decode(HelloResponse.self, from: payload)
+        try applyHelloResponse(hello, payload: payload, source: source, name: name, prewarmedDataTask: nil)
+        guard isCurrentPlane(source, isControl: true), !Task.isCancelled else { throw CancellationError() }
+        return hello
+    }
+
+    func applyHelloResponse(
+        _ hello: HelloResponse,
+        payload: [String: Any],
+        source: PlaneIO,
+        name: String,
+        prewarmedDataTask: Task<LaunchHandshakePrewarmer.AuthenticatedDataPlane, Error>?
+    ) throws {
         try confirmControl(hello, source: source)
         var caps = hello.capabilities
         if !caps.commandReceipts, WireProtocol.supportsCommandReceipts(fromHelloPayload: payload) {
@@ -191,6 +217,9 @@ import Foundation
         if !caps.quotas, WireProtocol.supportsQuotas(fromHelloPayload: payload) {
             caps.quotas = true
         }
+        if !caps.pluginManagement, WireProtocol.supportsPluginManagement(fromHelloPayload: payload) {
+            caps.pluginManagement = true
+        }
         hostCapabilities = caps
         if let runtimes = hello.runtimes {
             hostRuntimes = runtimes
@@ -200,22 +229,48 @@ import Foundation
         supportsInputFile = WireProtocol.supportsInputFile(fromHelloPayload: payload)
         let bind = WireProtocol.dataBind(fromHelloPayload: payload)
         hostOffersDataPlane = WireProtocol.shouldAttachDataPlane(dataBind: bind)
-        if !hasDataPlane, WireProtocol.shouldAttachDataPlane(dataBind: bind), let bind {
-            do {
-                // Client-owned: a cancelled caller must not abort the attach halfway
-                // (that tore down the new data plane and scheduled no rebind).
-                try await bindDataPlaneOnce(bind: bind, name: name)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                guard isCurrentPlane(source, isControl: true), !Task.isCancelled else { throw CancellationError() }
-                // 数据面失败时控制面继续可用；留下 hasDataPlane == false 并按退避重绑。
-                lastDataPlaneError = error.localizedDescription
-                scheduleDataPlaneRebind()
+        if !hasDataPlane, let prewarmedDataTask {
+            dataAttachmentGeneration += 1
+            let generation = dataAttachmentGeneration
+            Task { @MainActor [weak self] in
+                do {
+                    let attached = try await prewarmedDataTask.value
+                    guard let self, self.state == .ready,
+                          self.isCurrentPlane(source, isControl: true),
+                          self.allowReconnect,
+                          self.dataAttachmentGeneration == generation,
+                          !Task.isCancelled else {
+                        attached.close()
+                        return
+                    }
+                    self.adoptPrewarmedDataPlane(attached)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self, self.isCurrentPlane(source, isControl: true), !Task.isCancelled else { return }
+                    self.lastDataPlaneError = error.localizedDescription
+                    self.scheduleDataPlaneRebind()
+                }
+            }
+        } else if !hasDataPlane, WireProtocol.shouldAttachDataPlane(dataBind: bind), let bind {
+            // Attach data plane concurrently so control-plane RPCs (sessions.watch,
+            // layout.watch, runtimes) start immediately without waiting on a second
+            // WebSocket handshake. `preferredPlane` routes seamlessly over controlPlane
+            // until `dataPlaneConfirmed` flips true.
+            Task { @MainActor [weak self] in
+                guard let self, self.isCurrentPlane(source, isControl: true), !Task.isCancelled else { return }
+                do {
+                    try await self.bindDataPlaneOnce(bind: bind, name: name)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard self.isCurrentPlane(source, isControl: true), !Task.isCancelled else { return }
+                    // 数据面失败时控制面继续可用；留下 hasDataPlane == false 并按退避重绑。
+                    self.lastDataPlaneError = error.localizedDescription
+                    self.scheduleDataPlaneRebind()
+                }
             }
         }
-        guard isCurrentPlane(source, isControl: true), !Task.isCancelled else { throw CancellationError() }
-        return hello
     }
 
     func quotasSnapshot(refresh: Bool = false) async throws -> HostQuotaResponse {
@@ -230,5 +285,66 @@ import Foundation
 
     func quotasUnwatch() async throws {
         _ = try await call(WireProtocol.mQuotasUnwatch, params: [:])
+    }
+
+    func pluginsList() async throws -> HostPluginsSnapshot {
+        let payload = try await call(WireProtocol.mPluginList, params: [:])
+        return try HostPluginsSnapshot.decode(from: payload)
+    }
+
+    func pluginsWatch() async throws -> HostPluginsSnapshot {
+        let payload = try await call(WireProtocol.mPluginWatch, params: [:])
+        return try HostPluginsSnapshot.decode(from: payload)
+    }
+
+    func pluginsUnwatch() async throws {
+        _ = try await call(WireProtocol.mPluginUnwatch, params: [:])
+    }
+
+    @discardableResult
+    func pluginSetEnabled(name: String, enabled: Bool) async throws -> HostPluginsSnapshot? {
+        let payload = try await call(
+            WireProtocol.mPluginSetEnabled,
+            params: ["name": name, "enabled": enabled]
+        )
+        if let dict = payload as? [String: Any], let snap = dict["snapshot"] {
+            return try? HostPluginsSnapshot.decode(from: snap)
+        }
+        return nil
+    }
+
+    func pluginInstall(spec: String, version: String? = nil) async throws -> String? {
+        var params: [String: Any] = ["spec": spec]
+        if let version, !version.isEmpty {
+            params["version"] = version
+        }
+        let payload = try await call(WireProtocol.mPluginInstall, params: params)
+        return (payload as? [String: Any])?["op_id"] as? String
+    }
+
+    func pluginUpgrade(name: String? = nil, all: Bool = false) async throws -> String? {
+        var params: [String: Any] = ["all": all]
+        if let name, !name.isEmpty {
+            params["name"] = name
+        }
+        let payload = try await call(WireProtocol.mPluginUpgrade, params: params)
+        return (payload as? [String: Any])?["op_id"] as? String
+    }
+
+    @discardableResult
+    func pluginRemove(name: String, purgeState: Bool = false) async throws -> HostPluginsSnapshot? {
+        let payload = try await call(
+            WireProtocol.mPluginRemove,
+            params: ["name": name, "purge_state": purgeState]
+        )
+        if let dict = payload as? [String: Any], let snap = dict["snapshot"] {
+            return try? HostPluginsSnapshot.decode(from: snap)
+        }
+        return nil
+    }
+
+    func pluginDoctor(fix: Bool = false) async throws -> Bool {
+        let payload = try await call(WireProtocol.mPluginDoctor, params: ["fix": fix])
+        return (payload as? [String: Any])?["healthy"] as? Bool ?? true
     }
 }

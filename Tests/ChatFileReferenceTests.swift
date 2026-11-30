@@ -110,9 +110,11 @@ final class ChatFileReferenceTests: XCTestCase {
                     sawDiagram = true
                     XCTAssertEqual(diagram?.kind, .mermaid)
                 }
-            case .blockQuote(_, let text):
+            case .blockQuote(_, let text, _):
                 sawQuote = true
                 XCTAssertEqual(String(text.characters), "Quote line")
+            case .image:
+                break
             case .table(_, let alignments, let headers, let rows):
                 sawTable = true
                 XCTAssertEqual(alignments.count, 2)
@@ -161,6 +163,121 @@ final class ChatFileReferenceTests: XCTestCase {
         let line7ID = doc.blockID(forLine: 7)
         XCTAssertNotNil(line7ID)
         XCTAssertEqual(doc.blockLineRanges[try XCTUnwrap(line7ID)]?.contains(7), true)
+    }
+
+    func testMarkdownDocumentExtractsEmbeddedImagesAndPreservesCodeBlocks() throws {
+        let source = """
+        # Visual Spec
+
+        ![Architecture](images/arch.png)
+
+        ![](images/no-alt.jpg)
+
+        Before ![Inline Shot](./shots/inline.png) after.
+
+        [![Badge](https://example.com/badge.png)](https://example.com/docs)
+
+        <img src="assets/html-photo.png" alt="HTML Photo" width="400" />
+        <img src='./assets/single-quote.webp'>
+
+        - Item with image ![List Pic](list.png)
+        - Plain item
+
+        > Quote with image ![](quote.png)
+
+        Inline code `![](not-an-image.png)` and `<img src="ignored.png">`.
+
+        ```markdown
+        ![Code Block Image](ignored-in-fence.png)
+        <img src="ignored-fence.png" />
+        ```
+        """
+        let doc = MarkdownDocument.parse(source)
+        XCTAssertFalse(doc.truncatedToSource)
+
+        var standaloneImages: [MarkdownDocument.EmbeddedImage] = []
+        var listImages: [MarkdownDocument.EmbeddedImage] = []
+        var quoteImages: [MarkdownDocument.EmbeddedImage] = []
+        var codeText = ""
+
+        for block in doc.blocks {
+            switch block {
+            case .image(_, let image):
+                standaloneImages.append(image)
+            case .list(_, let items):
+                listImages.append(contentsOf: items.flatMap(\.images))
+            case .blockQuote(_, _, let images):
+                quoteImages.append(contentsOf: images)
+            case .codeBlock(_, _, let code, _):
+                codeText += code
+            default:
+                break
+            }
+        }
+
+        XCTAssertEqual(standaloneImages.map(\.ref), [
+            "images/arch.png",
+            "images/no-alt.jpg",
+            "./shots/inline.png",
+            "https://example.com/badge.png",
+            "assets/html-photo.png",
+            "./assets/single-quote.webp",
+        ])
+        XCTAssertEqual(standaloneImages[0].alt, "Architecture")
+        XCTAssertEqual(standaloneImages[1].alt, "")
+        XCTAssertEqual(standaloneImages[1].displayName, "no-alt.jpg")
+        XCTAssertEqual(standaloneImages[2].alt, "Inline Shot")
+        XCTAssertEqual(standaloneImages[3].linkURL?.absoluteString, "https://example.com/docs")
+        XCTAssertEqual(standaloneImages[4].alt, "HTML Photo")
+        XCTAssertEqual(standaloneImages[5].alt, "")
+
+        XCTAssertEqual(listImages.map(\.ref), ["list.png"])
+        XCTAssertEqual(listImages.first?.alt, "List Pic")
+
+        XCTAssertEqual(quoteImages.map(\.ref), ["quote.png"])
+        XCTAssertEqual(quoteImages.first?.alt, "")
+
+        XCTAssertTrue(codeText.contains("ignored-in-fence.png"))
+        XCTAssertFalse(standaloneImages.contains(where: { $0.ref.contains("ignored") || $0.ref.contains("not-an-image") }))
+    }
+
+    func testConsumerSmokePreservesUnicodeTableAndImageOrder() throws {
+        // Same neutral input as the shared Markdown consumer smoke, with no runtime package dependency.
+        let source = """
+        # Markdown acceptance · 表格与图片
+
+        A shared parser keeps 中文, café, and 👩‍💻 readable.
+
+        | Item | Result |
+        | :--- | ---: |
+        | 中文 | 42 |
+        | café 👩‍💻 | **ready** |
+
+        ![Amber and blue sample](sample.png)
+
+        A paragraph after the image.
+        """
+        let document = MarkdownDocument.parse(source)
+        XCTAssertFalse(document.truncatedToSource)
+        let relevant = document.blocks.compactMap { block -> String? in
+            switch block {
+            case .paragraph(_, let text):
+                String(text.characters)
+            case .table(_, _, let headers, let rows):
+                ([headers] + rows).flatMap { $0 }.map { String($0.characters) }.joined(separator: "/")
+            case .image(_, let image):
+                "\(image.alt)/\(image.ref)"
+            default:
+                nil
+            }
+        }
+        XCTAssertEqual(relevant, [
+            "A shared parser keeps 中文, café, and 👩‍💻 readable.",
+            "Item/Result/中文/42/café 👩‍💻/ready",
+            "Amber and blue sample/sample.png",
+            "A paragraph after the image.",
+        ])
+        XCTAssertEqual(ChatImageReference.references(in: source).map(\.ref), ["sample.png"])
     }
 
     func testWireProtocolMediaFileDefaults() {

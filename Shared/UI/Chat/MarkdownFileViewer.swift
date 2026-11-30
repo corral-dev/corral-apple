@@ -1,3 +1,5 @@
+import CryptoKit
+import ImageIO
 import QuickLook
 import SwiftUI
 #if canImport(UIKit)
@@ -134,6 +136,7 @@ struct MarkdownFileViewer: View {
         MarkdownFilePageView(
             presentation: layer,
             hostID: hostID,
+            loader: loader,
             canOpenNestedFiles: loader != nil || onOpenLocalLink != nil,
             onRetry: {
                 if let loader {
@@ -191,6 +194,7 @@ private struct MarkdownFilePageView: View {
 
     let presentation: ChatFileLoader.MarkdownPresentation
     let hostID: String
+    let loader: ChatFileLoader?
     let canOpenNestedFiles: Bool
     let onRetry: () -> Void
     let onDismiss: () -> Void
@@ -420,6 +424,10 @@ private struct MarkdownFilePageView: View {
                 MarkdownRenderedScrollView(
                     document: document,
                     hostID: hostID,
+                    seq: presentation.seq,
+                    childVia: presentation.childVia,
+                    documentDirectory: file.localURL.deletingLastPathComponent(),
+                    loader: loader,
                     colorScheme: colorScheme,
                     canvasBackground: Self.canvasBackground,
                     surfaceBackground: Self.surfaceBackground,
@@ -429,7 +437,8 @@ private struct MarkdownFilePageView: View {
                     header: { documentMetadataHeader(file: file, showOutline: true) },
                     linkHandler: { url in
                         handleInDocumentLink(url)
-                    }
+                    },
+                    onSystemPreview: onSystemPreview
                 )
             }
 
@@ -669,6 +678,10 @@ private struct MarkdownFilePageView: View {
 private struct MarkdownRenderedScrollView<Header: View>: View {
     let document: MarkdownDocument
     let hostID: String
+    let seq: Int
+    let childVia: [String]
+    let documentDirectory: URL
+    let loader: ChatFileLoader?
     let colorScheme: ColorScheme
     let canvasBackground: Color
     let surfaceBackground: Color
@@ -677,6 +690,7 @@ private struct MarkdownRenderedScrollView<Header: View>: View {
     let highlightedBlockID: Int?
     @ViewBuilder let header: () -> Header
     let linkHandler: (URL) -> (() -> Void)?
+    let onSystemPreview: ((URL) -> Void)?
 
     @Environment(\.interfaceScale) private var interfaceScale
 
@@ -757,19 +771,50 @@ private struct MarkdownRenderedScrollView<Header: View>: View {
                 linkHandler: linkHandler
             )
 
+        case .image(_, let image):
+            MarkdownImageBlockView(
+                image: image,
+                seq: seq,
+                via: childVia,
+                documentDirectory: documentDirectory,
+                loader: loader,
+                surfaceBackground: surfaceBackground,
+                linkHandler: linkHandler,
+                onSystemPreview: onSystemPreview
+            )
+
         case .list(_, let items):
             VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
                 ForEach(items) { item in
-                    HStack(alignment: .firstTextBaseline, spacing: Space.sm * interfaceScale) {
-                        listMarker(for: item)
-                        SelectableAttributedText(
-                            attributed: ChatMarkdown.styledInline(item.text),
-                            foreground: .primary,
-                            tint: Palette.accent,
-                            fontStyle: .bubbleBody,
-                            maxHeight: nil,
-                            linkHandler: linkHandler
-                        )
+                    VStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.sm * interfaceScale) {
+                            listMarker(for: item)
+                            if !item.text.characters.isEmpty {
+                                SelectableAttributedText(
+                                    attributed: ChatMarkdown.styledInline(item.text),
+                                    foreground: .primary,
+                                    tint: Palette.accent,
+                                    fontStyle: .bubbleBody,
+                                    maxHeight: nil,
+                                    linkHandler: linkHandler
+                                )
+                            } else {
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        ForEach(item.images) { embedded in
+                            MarkdownImageBlockView(
+                                image: embedded,
+                                seq: seq,
+                                via: childVia,
+                                documentDirectory: documentDirectory,
+                                loader: loader,
+                                surfaceBackground: surfaceBackground,
+                                linkHandler: linkHandler,
+                                onSystemPreview: onSystemPreview
+                            )
+                            .padding(.leading, Space.lg * interfaceScale)
+                        }
                     }
                     .padding(.leading, CGFloat(item.depth) * 18 * interfaceScale)
                 }
@@ -795,19 +840,35 @@ private struct MarkdownRenderedScrollView<Header: View>: View {
                 )
             }
 
-        case .blockQuote(_, let text):
+        case .blockQuote(_, let text, let images):
             HStack(alignment: .top, spacing: Space.sm * interfaceScale) {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(Palette.accent.opacity(0.7))
                     .frame(width: 3)
-                SelectableAttributedText(
-                    attributed: ChatMarkdown.styledInline(text),
-                    foreground: .secondary,
-                    tint: Palette.accent,
-                    fontStyle: .bubbleBody,
-                    maxHeight: nil,
-                    linkHandler: linkHandler
-                )
+                VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+                    if !text.characters.isEmpty {
+                        SelectableAttributedText(
+                            attributed: ChatMarkdown.styledInline(text),
+                            foreground: .secondary,
+                            tint: Palette.accent,
+                            fontStyle: .bubbleBody,
+                            maxHeight: nil,
+                            linkHandler: linkHandler
+                        )
+                    }
+                    ForEach(images) { embedded in
+                        MarkdownImageBlockView(
+                            image: embedded,
+                            seq: seq,
+                            via: childVia,
+                            documentDirectory: documentDirectory,
+                            loader: loader,
+                            surfaceBackground: surfaceBackground,
+                            linkHandler: linkHandler,
+                            onSystemPreview: onSystemPreview
+                        )
+                    }
+                }
             }
             .padding(.horizontal, Space.md)
             .padding(.vertical, Space.sm)
@@ -1032,6 +1093,392 @@ private struct MarkdownGridTableView: View {
         case .center: return .center
         case .right: return .trailing
         default: return .leading
+        }
+    }
+}
+
+// MARK: - Embedded Images
+
+@MainActor
+private enum MarkdownImageCache {
+    static let memory: NSCache<NSString, PlatformImage> = {
+        let cache = NSCache<NSString, PlatformImage>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 64
+        return cache
+    }()
+
+    nonisolated static let maxDecodedPixels = 2048
+    static let maxRemoteBytes = 20 * 1024 * 1024
+
+    static func cacheKey(hostID: String?, seq: Int, via: [String], ref: String) -> String {
+        let raw = "\(hostID ?? "local")\u{1f}\(seq)\u{1f}\(via.joined(separator: "\u{1e}"))\u{1f}\(ref)"
+        return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func remoteDiskURL(for urlString: String) -> URL {
+        let digest = SHA256.hash(data: Data(urlString.utf8)).map { String(format: "%02x", $0) }.joined()
+        return AppStorageLocation.cachesDirectory
+            .appendingPathComponent("markdown-remote-images", isDirectory: true)
+            .appendingPathComponent(digest)
+    }
+
+    static func cost(of image: PlatformImage) -> Int {
+        guard let cgImage = image.corralCGImage else { return 1 }
+        return cgImage.bytesPerRow * cgImage.height
+    }
+
+    nonisolated static func decodeCGImage(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDecodedPixels,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    nonisolated static func decodeDataURI(_ ref: String) -> Data? {
+        guard ref.lowercased().hasPrefix("data:"),
+              let comma = ref.firstIndex(of: ",") else {
+            return nil
+        }
+        let header = ref[..<comma].lowercased()
+        let payload = String(ref[ref.index(after: comma)...])
+        if header.contains(";base64") {
+            return Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+        }
+        return payload.removingPercentEncoding.flatMap { Data($0.utf8) }
+    }
+
+    nonisolated static func resolveLocalURL(ref: String, relativeTo directory: URL) -> URL? {
+        let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.lowercased().hasPrefix("file://"), let url = URL(string: trimmed) {
+            return url
+        }
+        let withoutFragment = trimmed.split(separator: "#", maxSplits: 1).first.map(String.init) ?? trimmed
+        let withoutQuery = withoutFragment.split(separator: "?", maxSplits: 1).first.map(String.init) ?? withoutFragment
+        let decoded = withoutQuery.removingPercentEncoding ?? withoutQuery
+        guard !decoded.isEmpty else { return nil }
+        let expanded = (decoded as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") {
+            return URL(fileURLWithPath: expanded)
+        }
+        return directory.appendingPathComponent(expanded).standardizedFileURL
+    }
+
+    nonisolated static func fileExtension(for data: Data, fallbackURL: URL?) -> String {
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "png" }
+        if data.starts(with: [0x47, 0x49, 0x46]) { return "gif" }
+        if data.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" }
+        if data.count >= 12,
+           data.starts(with: [0x52, 0x49, 0x46, 0x46]),
+           data[8..<12] == Data([0x57, 0x45, 0x42, 0x50]) {
+            return "webp"
+        }
+        let ext = fallbackURL?.pathExtension.lowercased() ?? ""
+        return ext.isEmpty ? "png" : ext
+    }
+}
+
+private struct MarkdownImageBlockView: View {
+    let image: MarkdownDocument.EmbeddedImage
+    let seq: Int
+    let via: [String]
+    let documentDirectory: URL
+    let loader: ChatFileLoader?
+    let surfaceBackground: Color
+    let linkHandler: (URL) -> (() -> Void)?
+    let onSystemPreview: ((URL) -> Void)?
+
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.interfaceScale) private var interfaceScale
+
+    private enum LoadPhase {
+        case loading
+        case loaded(PlatformImage, URL?)
+        case failed(retryable: Bool)
+    }
+
+    @State private var phase: LoadPhase
+    @State private var reloadNonce = 0
+
+    init(
+        image: MarkdownDocument.EmbeddedImage,
+        seq: Int,
+        via: [String],
+        documentDirectory: URL,
+        loader: ChatFileLoader?,
+        surfaceBackground: Color,
+        linkHandler: @escaping (URL) -> (() -> Void)?,
+        onSystemPreview: ((URL) -> Void)?
+    ) {
+        self.image = image
+        self.seq = seq
+        self.via = via
+        self.documentDirectory = documentDirectory
+        self.loader = loader
+        self.surfaceBackground = surfaceBackground
+        self.linkHandler = linkHandler
+        self.onSystemPreview = onSystemPreview
+
+        let memKey = MarkdownImageCache.cacheKey(hostID: loader?.hostID, seq: seq, via: via, ref: image.ref)
+        if let hit = MarkdownImageCache.memory.object(forKey: memKey as NSString) {
+            let cachedURL = loader?.cachedEmbeddedFile(seq: seq, via: via, ref: image.ref)?.localURL
+                ?? Self.cachedLocalPreviewURL(for: image.ref, relativeTo: documentDirectory)
+            _phase = State(initialValue: .loaded(hit, cachedURL))
+        } else {
+            _phase = State(initialValue: .loading)
+        }
+    }
+
+    private static func cachedLocalPreviewURL(for ref: String, relativeTo directory: URL) -> URL? {
+        if let url = URL(string: ref), let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            let disk = MarkdownImageCache.remoteDiskURL(for: url.absoluteString)
+            return FileManager.default.fileExists(atPath: disk.path) ? disk : nil
+        }
+        return MarkdownImageCache.resolveLocalURL(ref: ref, relativeTo: directory)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
+            switch phase {
+            case .loading:
+                RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                    .fill(surfaceBackground)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 160 * interfaceScale)
+                    .overlay {
+                        ProgressView()
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    )
+                    .accessibilityLabel(Text("chat.image.loading"))
+
+            case .loaded(let bitmap, let previewURL):
+                let naturalWidth = naturalPointWidth(for: bitmap)
+                let rendered = Image(platformImage: bitmap)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: naturalWidth, maxHeight: 440 * interfaceScale, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    )
+
+                if let linkURL = image.linkURL, let action = linkHandler(linkURL) {
+                    Button(action: action) {
+                        rendered
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel(Text(verbatim: image.displayName))
+                    .accessibilityAddTraits(.isImage)
+                } else if let previewURL, let onSystemPreview {
+                    Button {
+                        onSystemPreview(previewURL)
+                    } label: {
+                        rendered
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel(Text(verbatim: image.displayName))
+                    .accessibilityHint(Text("chat.image.open_hint"))
+                    .accessibilityAddTraits(.isImage)
+                } else {
+                    rendered
+                        .accessibilityLabel(Text(verbatim: image.displayName))
+                        .accessibilityAddTraits(.isImage)
+                }
+
+                if !image.alt.isEmpty {
+                    Text(verbatim: image.alt)
+                        .interfaceFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+            case .failed(let retryable):
+                HStack(spacing: Space.sm * interfaceScale) {
+                    Image(systemName: "photo")
+                        .interfaceFont(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("chat.image.unavailable \(image.displayName)")
+                        .interfaceFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    if retryable {
+                        Button("action.retry") {
+                            phase = .loading
+                            reloadNonce &+= 1
+                        }
+                        .interfaceFont(.footnote.weight(.medium))
+                        .foregroundStyle(Palette.accent)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, Space.md)
+                .padding(.vertical, Space.sm)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    surfaceBackground,
+                    in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: "\(image.ref)|\(reloadNonce)") {
+            await loadImage()
+        }
+    }
+
+    private func naturalPointWidth(for bitmap: PlatformImage) -> CGFloat {
+        let pixelWidth: CGFloat
+        if let cg = bitmap.corralCGImage {
+            pixelWidth = CGFloat(cg.width)
+        } else {
+            pixelWidth = bitmap.size.width * max(displayScale, 1)
+        }
+        let divisor = min(max(displayScale, 1), 2)
+        return max(32, (pixelWidth / divisor).rounded())
+    }
+
+    private func loadImage() async {
+        let memKey = MarkdownImageCache.cacheKey(hostID: loader?.hostID, seq: seq, via: via, ref: image.ref)
+        if let hit = MarkdownImageCache.memory.object(forKey: memKey as NSString) {
+            let previewURL = loader?.cachedEmbeddedFile(seq: seq, via: via, ref: image.ref)?.localURL
+                ?? Self.cachedLocalPreviewURL(for: image.ref, relativeTo: documentDirectory)
+            phase = .loaded(hit, previewURL)
+            return
+        }
+
+        let ref = image.ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ref.isEmpty else {
+            phase = .failed(retryable: false)
+            return
+        }
+
+        // 1. Inline data: URI
+        if ref.lowercased().hasPrefix("data:") {
+            let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+                guard let data = MarkdownImageCache.decodeDataURI(ref) else { return nil }
+                return MarkdownImageCache.decodeCGImage(data)
+            }.value
+            if let cgImage {
+                let decoded = PlatformImage(corralCGImage: cgImage)
+                MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
+                phase = .loaded(decoded, nil)
+            } else {
+                phase = .failed(retryable: false)
+            }
+            return
+        }
+
+        // 2. Remote HTTP/HTTPS URL
+        if let url = URL(string: ref),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            let diskURL = MarkdownImageCache.remoteDiskURL(for: url.absoluteString)
+            if let existing = try? Data(contentsOf: diskURL),
+               let cgImage = await Task.detached(priority: .userInitiated, operation: { MarkdownImageCache.decodeCGImage(existing) }).value {
+                let decoded = PlatformImage(corralCGImage: cgImage)
+                MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
+                phase = .loaded(decoded, diskURL)
+                return
+            }
+            do {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 15
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard !Task.isCancelled else { return }
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    phase = .failed(retryable: http.statusCode >= 500)
+                    return
+                }
+                guard !data.isEmpty, data.count <= MarkdownImageCache.maxRemoteBytes else {
+                    phase = .failed(retryable: false)
+                    return
+                }
+                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+                    MarkdownImageCache.decodeCGImage(data)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let cgImage {
+                    let decoded = PlatformImage(corralCGImage: cgImage)
+                    let ext = MarkdownImageCache.fileExtension(for: data, fallbackURL: url)
+                    let savedURL = diskURL.appendingPathExtension(ext)
+                    try? FileManager.default.createDirectory(
+                        at: savedURL.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
+                    try? data.write(to: savedURL, options: .atomic)
+                    try? data.write(to: diskURL, options: .atomic)
+                    MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
+                    phase = .loaded(decoded, savedURL)
+                } else {
+                    phase = .failed(retryable: false)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                phase = .failed(retryable: true)
+            }
+            return
+        }
+
+        // 3. Host-local file fetched over `media.file` with hop-chain containment
+        if let loader {
+            do {
+                let loaded = try await loader.loadEmbeddedFile(seq: seq, via: via, ref: ref)
+                guard !Task.isCancelled else { return }
+                let localURL = loaded.localURL
+                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? Data(contentsOf: localURL) else { return nil }
+                    return MarkdownImageCache.decodeCGImage(data)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let cgImage {
+                    let decoded = PlatformImage(corralCGImage: cgImage)
+                    MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
+                    phase = .loaded(decoded, localURL)
+                } else {
+                    phase = .failed(retryable: false)
+                }
+            } catch is CancellationError {
+                return
+            } catch let remoteError as RemoteCallError where remoteError.code == WireProtocol.eNotFound {
+                phase = .failed(retryable: false)
+            } catch {
+                phase = .failed(retryable: true)
+            }
+            return
+        }
+
+        // 4. Local filesystem fallback (inspection / offline local file preview)
+        guard let localURL = MarkdownImageCache.resolveLocalURL(ref: ref, relativeTo: documentDirectory) else {
+            phase = .failed(retryable: false)
+            return
+        }
+        let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: localURL) else { return nil }
+            return MarkdownImageCache.decodeCGImage(data)
+        }.value
+        guard !Task.isCancelled else { return }
+        if let cgImage {
+            let decoded = PlatformImage(corralCGImage: cgImage)
+            MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
+            phase = .loaded(decoded, localURL)
+        } else {
+            phase = .failed(retryable: false)
         }
     }
 }

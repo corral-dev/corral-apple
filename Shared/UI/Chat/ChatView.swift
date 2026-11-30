@@ -41,6 +41,7 @@ struct ChatView: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.sessionTextScale) private var sessionTextScale
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Bindable var store: ConversationStore
@@ -50,32 +51,57 @@ struct ChatView: View {
     /// panes, where the selection modifier owns a private document).
     #if os(macOS)
     @Environment(\.macConversationTextDocument) private var textDocument
-    /// Native tables need exact row heights. Cold open measures only this tail,
-    /// even when a terminal-only session has accumulated hundreds of turns.
+    @Environment(\.macPaneLifetime) private var paneLifetime
+    /// Native tables need exact row heights. Cold open paints a fast bottom
+    /// viewport slice on frame 0 and incrementally prepares older headroom
+    /// rows (2 at a time, serialized across panes and cancelable on switch)
+    /// so neither initial paint nor multi-pane prep stalls the main thread.
     @State private var macHistoryStartID: String?
+    @State private var macPreparedCount = 5
+    private let macFastOpenItemCount = 5
+    private let macFastOpenByteBudget = 2_400
     private let macInitialItemCount = 12
+    private let macInitialByteBudget = 4_096
 
     private var macVisibleItems: [ConversationTimelineItem] {
         let items = store.timelineItems
         if let id = macHistoryStartID, let start = items.firstIndex(where: { $0.id == id }) {
             return Array(items[start...])
         }
-        return Array(items[macPageStart(in: items, before: items.count)...])
+        let fastStart = macPageStart(in: items, before: items.count,
+                                     maxItems: macFastOpenItemCount, maxBytes: macFastOpenByteBudget)
+        let fullStart = macPageStart(in: items, before: items.count,
+                                     maxItems: macInitialItemCount, maxBytes: macInitialByteBudget)
+        let currentStart: Int
+        if macPreparedCount <= macFastOpenItemCount {
+            currentStart = fastStart
+        } else {
+            let extra = macPreparedCount - macFastOpenItemCount
+            currentStart = max(fullStart, fastStart - extra)
+        }
+        return Array(items[currentStart...])
     }
 
-    private func macPageStart(in items: [ConversationTimelineItem], before end: Int) -> Int {
+    private func macPageStart(
+        in items: [ConversationTimelineItem],
+        before end: Int,
+        maxItems: Int? = nil,
+        maxBytes: Int? = nil
+    ) -> Int {
         // A few very long replies cost more than many short messages. Bound
         // both row count and text work for initial paint and upward reading.
+        let itemLimit = maxItems ?? macInitialItemCount
+        let byteLimit = maxBytes ?? macInitialByteBudget
         var start = end
         var bytes = 0
-        for index in (0..<end).reversed().prefix(macInitialItemCount) {
+        for index in (0..<end).reversed().prefix(itemLimit) {
             let cost: Int
             if case .message(let message) = items[index] {
                 cost = message.text?.utf8.count ?? 0
             } else {
                 cost = 256
             }
-            if start < end - 1, bytes + cost > 4_096 { break }
+            if start < end - 1, bytes + cost > byteLimit { break }
             bytes += cost
             start = index
         }
@@ -176,6 +202,28 @@ struct ChatView: View {
                 scrollToMessageID = nil
                 Task { await reveal(messageID) }
             }
+            #if os(macOS)
+            .task(id: ObjectIdentifier(store)) {
+                let jobID = UUID()
+                let lifetime = paneLifetime
+                await MacConversationPrepScheduler.shared.run(id: jobID) {
+                    guard !Task.isCancelled,
+                          macHistoryStartID == nil,
+                          lifetime?.isPresented ?? true else { return false }
+                    let items = store.timelineItems
+                    guard !items.isEmpty else { return false }
+                    let fastStart = macPageStart(in: items, before: items.count,
+                                                 maxItems: macFastOpenItemCount, maxBytes: macFastOpenByteBudget)
+                    let fullStart = macPageStart(in: items, before: items.count,
+                                                 maxItems: macInitialItemCount, maxBytes: macInitialByteBudget)
+                    let targetExtra = max(0, fastStart - fullStart)
+                    let currentExtra = max(0, macPreparedCount - macFastOpenItemCount)
+                    guard currentExtra < targetExtra else { return false }
+                    macPreparedCount = macFastOpenItemCount + min(targetExtra, currentExtra + 2)
+                    return currentExtra + 2 < targetExtra
+                }
+            }
+            #endif
     }
 
     /// Pages earlier until a requested message is loaded, then scrolls to it.
@@ -225,8 +273,6 @@ struct ChatView: View {
             } else if store.timelineItems.isEmpty, store.prompts.isEmpty {
                 ContentUnavailableView {
                     Label("chat.empty.title", systemImage: "bubble.left")
-                } description: {
-                    Text("chat.empty.description")
                 }
                 .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -248,7 +294,13 @@ struct ChatView: View {
         )
         let activity = activityState
         #if os(macOS)
-        return macConversation(items: items, separators: timeSeparators, activity: activity)
+        var revisionsBySeq: [Int: Int] = [:]
+        revisionsBySeq.reserveCapacity(items.count)
+        for item in items {
+            guard case .message(let message) = item else { continue }
+            revisionsBySeq[message.seq] = mediaRevision(item)
+        }
+        return macConversation(items: items, separators: timeSeparators, activity: activity, mediaRevisions: revisionsBySeq)
             .modifier(MacConversationTextSelection(
                 identity: ObjectIdentifier(store),
                 messages: items.compactMap { item in
@@ -259,10 +311,7 @@ struct ChatView: View {
                 renderText: { text, seq in
                     imageLoader?.rendered(text: text, dark: colorScheme == .dark, seq: seq) ?? ChatMarkdown.attributed(text)
                 },
-                mediaRevisions: Dictionary(items.compactMap { item -> (Int, Int)? in
-                    guard case .message(let message) = item else { return nil }
-                    return (message.seq, mediaRevision(item))
-                }, uniquingKeysWith: { _, latest in latest })
+                mediaRevisions: revisionsBySeq
             ))
         #else
         // The activity cue renders below the question card, so it is the true bottom.
@@ -396,7 +445,7 @@ struct ChatView: View {
     #if os(macOS)
     /// Rows in reading order, with every input that changes their rendering.
     private func macRows(items: [ConversationTimelineItem], separators: [String: Date],
-                         activity: ChatActivityState?) -> [MacConversationRow] {
+                         activity: ChatActivityState?, mediaRevisions: [Int: Int]) -> [MacConversationRow] {
         var rows: [MacConversationRow] = []
         rows.reserveCapacity(items.count + 4)
         if let loadError = store.loadError {
@@ -409,11 +458,31 @@ struct ChatView: View {
             rows.append(MacConversationRow(id: "earlier-history",
                                            value: .earlierHistory(isLoading: store.isLoadingHistory)))
         }
+        var localCalendar = calendar
+        localCalendar.timeZone = timeZone
         for (index, item) in items.enumerated() {
-            rows.append(MacConversationRow(id: item.id, value: .timeline(
-                item, separator: separators[item.id],
-                gap: ChatTimelineRhythm.leadingGap(before: index, in: items)
-            ), mediaRevision: mediaRevision(item)))
+            let revision: Int
+            let gap = ChatTimelineRhythm.leadingGap(before: index, in: items)
+            let separator = separators[item.id]
+            let nativeMessage: MacNativeMessageDescriptor?
+            if case .message(let message) = item {
+                revision = mediaRevisions[message.seq] ?? 0
+                nativeMessage = nativeMessageDescriptor(
+                    for: message,
+                    separator: separator,
+                    gap: gap,
+                    calendar: localCalendar
+                )
+            } else {
+                revision = 0
+                nativeMessage = nil
+            }
+            rows.append(MacConversationRow(
+                id: item.id,
+                value: .timeline(item, separator: separator, gap: gap),
+                mediaRevision: revision,
+                nativeMessage: nativeMessage
+            ))
         }
         if !store.prompts.isEmpty {
             rows.append(MacConversationRow(id: "prompts", value: .prompts(promptsState)))
@@ -440,10 +509,48 @@ struct ChatView: View {
         }
     }
 
+    private func nativeMessageDescriptor(
+        for message: RichMessage,
+        separator: Date?,
+        gap: CGFloat,
+        calendar localCalendar: Calendar
+    ) -> MacNativeMessageDescriptor? {
+        guard let body = message.chatBodyText, !body.allSatisfy(\.isWhitespace) else { return nil }
+        let isUser = message.role.lowercased() == "user"
+        let isFailedUser = isUser && (message.delivery == .failed || message.delivery == .needsReview)
+        guard !isFailedUser, !message.hasLocalImages, message.localFiles.isEmpty else { return nil }
+        if isUser, !HostPasteAttachment.filePaths(in: message.text).isEmpty { return nil }
+        if message.seq > 0, let raw = message.text,
+           ChatImageReferenceCache.references(in: raw).contains(where: { $0.kind == .mention }) {
+            return nil
+        }
+        let sepLabel = separator.map {
+            ConversationTimePolicy.label(
+                for: $0, now: CalendarDayClock.shared.today,
+                locale: locale, calendar: localCalendar, timeZone: timeZone
+            )
+        }
+        let sepA11y = separator.map {
+            $0.formatted(.dateTime.year().month().day().hour().minute())
+        }
+        return MacNativeMessageDescriptor(
+            seq: message.seq,
+            isUser: isUser,
+            copySource: body,
+            separatorLabel: sepLabel,
+            separatorAccessibilityLabel: sepA11y,
+            gap: gap,
+            isStreaming: message.isStreaming,
+            copyAlwaysVisible: MessageCopyInspection.alwaysVisible
+        )
+    }
+
     private func macConversation(items: [ConversationTimelineItem], separators: [String: Date],
-                                 activity: ChatActivityState?) -> some View {
-        MacConversationScroller(
-            rows: macRows(items: items, separators: separators, activity: activity),
+                                 activity: ChatActivityState?, mediaRevisions: [Int: Int]) -> some View {
+        let loader = imageLoader
+        let isDark = colorScheme == .dark
+        return MacConversationScroller(
+            rows: macRows(items: items, separators: separators, activity: activity, mediaRevisions: mediaRevisions),
             renderKey: MacConversationRenderKey(
                 interfaceScale: interfaceScale, sessionTextScale: sessionTextScale,
                 colorScheme: colorScheme, runtimeID: runtimeID, document: textDocumentID,
@@ -458,6 +565,14 @@ struct ChatView: View {
             onFollowChange: { follows in
                 if !follows, macHistoryStartID == nil {
                     macHistoryStartID = macVisibleItems.first?.id
+                }
+            },
+            onPrepareMedia: loader == nil ? nil : { seq, body in
+                Task { @MainActor in
+                    await loader?.diagrams.prepare(text: body, dark: isDark)
+                    if seq > 0 {
+                        await loader?.prepareImages(in: body, seq: seq)
+                    }
                 }
             }
         )
@@ -493,6 +608,65 @@ struct ChatView: View {
 /// reads as another user bubble and collides with the first message.
 /// A stable icon slot avoids jumps; minimum height still permits Dynamic Type.
 #if os(macOS)
+/// Serializes incremental older-row preparation across all open Mac panes so
+/// multi-pane cold opens prepare 2 offscreen rows per turn instead of piling
+/// up simultaneous bulk reloads on the main actor.
+@MainActor
+private final class MacConversationPrepScheduler {
+    static let shared = MacConversationPrepScheduler()
+
+    private struct Job {
+        let id: UUID
+        let step: () -> Bool
+        let finish: () -> Void
+    }
+
+    private var queue: [Job] = []
+    private var draining = false
+
+    func run(id: UUID, step: @escaping () -> Bool) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.append(Job(id: id, step: step, finish: { continuation.resume() }))
+                startDrainIfNeeded()
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.cancel(id: id)
+            }
+        }
+    }
+
+    private func cancel(id: UUID) {
+        if let index = queue.firstIndex(where: { $0.id == id }) {
+            let job = queue.remove(at: index)
+            job.finish()
+        }
+    }
+
+    private func startDrainIfNeeded() {
+        guard !draining else { return }
+        draining = true
+        Task { @MainActor in
+            // Let the initial switch frame display before preparing offscreen rows.
+            await Task.yield()
+            while !queue.isEmpty {
+                let job = queue.removeFirst()
+                let hasMore = job.step()
+                if hasMore {
+                    queue.append(job)
+                } else {
+                    job.finish()
+                }
+                // Yield back to the run loop between 2-row steps so clicks,
+                // scrolling, and display commits stay responsive.
+                await Task.yield()
+            }
+            draining = false
+        }
+    }
+}
+
 /// Top row of a conversation with older history: empty at rest, a small
 /// progress indicator while the next page loads.
 private struct ChatEarlierHistoryProgress: View {

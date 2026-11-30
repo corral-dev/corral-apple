@@ -24,6 +24,12 @@ struct CorralApp: App {
         // launching; a cold-launch tap response must never arrive before first
         // appear. configure() keeps the idempotent re-set plus categories/status.
         UNUserNotificationCenter.current().delegate = PushRegistrar.shared
+        let initialModel = AppModel()
+        if let request = PushRegistrar.shared.pendingOpen.request,
+           let host = initialModel.hosts.first(where: { $0.hostID == request.hostID }) {
+            initialModel.selectHost(host)
+        }
+        _appModel = State(initialValue: initialModel)
     }
 
     var body: some Scene {
@@ -119,6 +125,9 @@ struct CorralApp: App {
                     openPendingNotificationIfReady()
                 }
             }
+            .onChange(of: PushRegistrar.shared.pendingOpen.ticket) { _, _ in
+                openPendingNotificationIfReady()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .corralPendingNotificationOpen)) { _ in
                 openPendingNotificationIfReady()
             }
@@ -132,8 +141,9 @@ struct CorralApp: App {
     /// Notification-tap host leg: each new request ticket selects the tapped
     /// host on paired identity alone, never waiting for a
     /// live connection; repeats of the routed ticket no-op. The explicit body tap
-    /// authorizes navigation to that host and session. The session leg is selected
-    /// by the host's list after its snapshot loads; unknown hosts are dropped.
+    /// authorizes navigation to that host and session. The session leg is owned
+    /// by `SessionSplitView` so it routes immediately even while another session
+    /// or sheet is open; unknown hosts are dropped.
     private func openPendingNotificationIfReady() {
         let registrar = PushRegistrar.shared
         guard let request = registrar.pendingOpen.request else {
@@ -149,12 +159,15 @@ struct CorralApp: App {
             pairedHostIDs: appModel.hosts.map(\.hostID)
         ) != nil,
         let host = appModel.hosts.first(where: { $0.hostID == request.hostID }) else {
+            NotificationTapTrace.log(
+                "app.route.unpaired host=\(request.hostID.prefix(8)) paired=\(appModel.hosts.map { String($0.hostID.prefix(8)) }.joined(separator: ","))"
+            )
             registrar.clearPendingOpen(hostID: request.hostID)
             return
         }
-        // The iPad split shows the selected machine's list, which opens the session leg.
-        // The selected machine's list opens the session leg.
+        NotificationTapTrace.log("app.route.selectHost ticket=\(ticket) host=\(host.hostID.prefix(8))")
         appModel.selectHost(host)
+        registrar.kickPendingHostConnection()
         routedTicket = ticket
     }
 }
@@ -162,6 +175,14 @@ struct CorralApp: App {
 /// 接 APNs 设备令牌回调。
 final class CorralAppDelegate: NSObject, UIApplicationDelegate {
     weak var appModel: AppModel?
+
+    func application(
+        _ application: UIApplication,
+        willFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        UNUserNotificationCenter.current().delegate = PushRegistrar.shared
+        return true
+    }
 
     func application(
         _ application: UIApplication,

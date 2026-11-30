@@ -149,6 +149,9 @@ nonisolated final class ChatDiagramAttachment: NSTextAttachment, ChatSourceAttac
 extension ChatDiagramAttachment: MacMessageMediaAttachment {}
 #endif
 
+extension ChatCodeHeaderAttachment: ChatSourceAttachment, ChatTextAttachmentOpening {}
+extension ChatCodeFooterAttachment: ChatSourceAttachment, ChatTextAttachmentOpening {}
+
 struct ChatDiagramInspection: Identifiable {
     let id = UUID()
     let drawing: ChatDiagramDrawing

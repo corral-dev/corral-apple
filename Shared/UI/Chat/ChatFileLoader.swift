@@ -133,6 +133,7 @@ final class ChatFileLoader {
     private var activeTask: Task<Void, Never>?
     private var activeToken: UUID?
     private var activeLayerID: UUID?
+    private var inFlightEmbedded: [String: Task<LoadedChatFile, Error>] = [:]
 
     private static let sliceBytes = 1_572_864
     private static let maxNavigationDepth = 16
@@ -328,6 +329,47 @@ final class ChatFileLoader {
         activeTask = nil
         activeToken = nil
         activeLayerID = nil
+    }
+
+    /// Synchronous disk-cache lookup for an embedded asset (such as an image
+    /// inside an open Markdown document).
+    func cachedEmbeddedFile(seq: Int, via: [String], ref: String) -> LoadedChatFile? {
+        let link = Self.embeddedLink(for: ref)
+        return cachedFile(seq: seq, via: via, link: link)
+    }
+
+    /// Downloads and caches an embedded host asset referenced by a Markdown
+    /// document without disturbing foreground navigation or download overlays.
+    func loadEmbeddedFile(seq: Int, via: [String], ref: String) async throws -> LoadedChatFile {
+        let link = Self.embeddedLink(for: ref)
+        if let cached = cachedFile(seq: seq, via: via, link: link) {
+            return cached
+        }
+        let key = "\(seq)\u{1f}\(via.joined(separator: "\u{1e}"))\u{1f}\(link.ref)"
+        if let existing = inFlightEmbedded[key] {
+            return try await existing.value
+        }
+        let task = Task<LoadedChatFile, Error> { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.fetchAndCache(seq: seq, via: via, link: link, onProgress: { _ in })
+        }
+        inFlightEmbedded[key] = task
+        defer { inFlightEmbedded[key] = nil }
+        return try await task.value
+    }
+
+    private static func embeddedLink(for ref: String) -> ChatFileLink {
+        let cleaned = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutFragment = cleaned.split(separator: "#", maxSplits: 1).first.map(String.init) ?? cleaned
+        let withoutQuery = withoutFragment.split(separator: "?", maxSplits: 1).first.map(String.init) ?? withoutFragment
+        let decoded = withoutQuery.removingPercentEncoding ?? withoutQuery
+        let name = ChatFileLink.sanitizedFileName((decoded as NSString).lastPathComponent, fallback: "image")
+        return ChatFileLink(
+            ref: cleaned,
+            displayName: name,
+            targetLine: nil,
+            isMarkdown: false
+        )
     }
 
     // MARK: - Private

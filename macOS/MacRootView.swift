@@ -12,10 +12,12 @@ struct MacRootView: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(MacCommandCenter.self) private var commands
+    @Environment(MacSettingsState.self) private var settingsState
 
     @State private var notifications = MacNotifications.shared
-    @State private var workspace = MacWorkspace()
+    let workspace: MacWorkspace
     @State private var feed: HostSessionFeed?
+    @State private var workflowFeed: HostWorkflowFeed?
     @State private var feedConnectionEpoch = 0
     @State private var feedClientIdentity: ObjectIdentifier?
     /// A session created here opens with the composer focused (new-session rule).
@@ -25,7 +27,9 @@ struct MacRootView: View {
     @State private var showSearch = false
     @State private var showQuotas = false
     @State private var pairingError: String?
-    @SceneStorage("corral.mac.panesByHost") private var restoredPanesByHost = ""
+    /// Non-observed bridge to the isolated `@SceneStorage` owner so persisting
+    /// panes after a session switch never re-evaluates `NavigationSplitView`.
+    @State private var panesPersistence = ScenePanesBridge()
     /// A manual sidebar choice survives relaunches. Automatic collapse is kept
     /// separately so a narrow relaunch stays collapsed without turning into a
     /// manual hide that would never reopen.
@@ -35,8 +39,22 @@ struct MacRootView: View {
     /// The host runs project shells and this pairing may use them (terminal panes).
     @State private var shellSupported = false
     @State private var restoringHostID: String?
-    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
+
+    init(
+        workspace: MacWorkspace = MacWorkspace(),
+        initialHost: HostInfo? = nil,
+        initialCapabilities: HostCapabilities = .empty,
+        initialWorkflowFeed: HostWorkflowFeed? = nil
+    ) {
+        self.workspace = workspace
+        let initialHostID = initialHost?.hostID
+        let initialFeed = initialHostID.flatMap { MacNotifications.shared.existingFeed(for: $0) }
+        _feed = State(initialValue: initialFeed)
+        _restoringHostID = State(initialValue: initialHostID)
+        _shellSupported = State(initialValue: initialCapabilities.projectShell)
+        _workflowFeed = State(initialValue: initialWorkflowFeed)
+    }
 
     var body: some View {
         Group {
@@ -48,23 +66,11 @@ struct MacRootView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let feedback = workspace.transientFeedback {
-                transientCapsule(
-                    isBusy: feedback.isBusy,
-                    title: transientFeedbackText(for: feedback),
-                    canCancel: false
-                )
-            } else if let banner = cliSync.banner {
-                transientCapsule(
-                    isBusy: banner.isBusy,
-                    title: Text(verbatim: banner.message),
-                    canCancel: banner.canCancel
-                )
-            }
+            MacTransientFeedbackOverlay()
         }
-        .animation(.easeInOut(duration: 0.18), value: workspace.transientFeedback)
-        .animation(.easeInOut(duration: 0.18), value: cliSync.banner)
         .environment(workspace)
+        .environment(workflowFeed)
+        .environment(feed)
         .onChange(of: interfaceScale, initial: true) { _, scale in workspace.interfaceScale = scale }
         .sheet(isPresented: $showPairing) {
             MacPairingView(isSheet: true)
@@ -101,6 +107,11 @@ struct MacRootView: View {
         .task(id: notifications.pendingOpen.ticket) {
             if let feed { await notifications.resolvePending(feed: feed, workspace: workspace) }
         }
+        .onChange(of: appModel.connectedHostID) { _, _ in
+            if let feed, notifications.pendingOpen.request?.hostID == feed.host.hostID {
+                Task { await notifications.resolvePending(feed: feed, workspace: workspace) }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .corralPendingNotificationOpen)) { _ in
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-CorralInspectSearchNavigation") {
@@ -115,6 +126,13 @@ struct MacRootView: View {
             NSApp.activate(ignoringOtherApps: true)
         }
         .onChange(of: commands.pairRequest) { _, _ in showPairing = true }
+        .onChange(of: commands.openSettingsRequest) { _, _ in
+            if let requested = commands.requestedSettingsPane {
+                settingsState.pane = requested
+                commands.requestedSettingsPane = nil
+            }
+            openWindow(id: "settings")
+        }
         .onAppear {
             appModel.refreshHosts()
             workspace.attach(appModel: appModel)
@@ -122,12 +140,31 @@ struct MacRootView: View {
         #if DEBUG
         .task {
             let arguments = ProcessInfo.processInfo.arguments
+            if let sizeIdx = arguments.firstIndex(of: "-CorralInspectWindowSize"),
+               sizeIdx + 1 < arguments.count {
+                let parts = arguments[sizeIdx + 1].split(separator: "x").compactMap { Double($0) }
+                if parts.count == 2 {
+                    for _ in 0..<20 {
+                        if let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) {
+                            let size = NSSize(width: max(parts[0], window.minSize.width), height: max(parts[1], window.minSize.height))
+                            window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+                            break
+                        }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                }
+            }
             if arguments.contains("-CorralInspectSettings") {
-                openSettings()
+                if let idx = arguments.firstIndex(of: "-CorralInspectSettingsPane"),
+                   idx + 1 < arguments.count,
+                   let requested = MacSettingsPane(rawValue: arguments[idx + 1]) {
+                    settingsState.pane = requested
+                }
+                openWindow(id: "settings")
                 // App rendering of the opened Settings pane, not a desktop screenshot.
                 if let path = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_SETTINGS_IMAGE"] {
                     try? await Task.sleep(for: .seconds(2))
-                    if let view = NSApp.windows.first(where: { $0.isVisible && $0.title != "Corral" })?.contentView,
+                    if let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView,
                        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                         view.cacheDisplay(in: view.bounds, to: bitmap)
                         try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
@@ -166,6 +203,28 @@ struct MacRootView: View {
             if let raw = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_PAIR_URL"], let url = URL(string: raw) {
                 await pair(url: url, deviceName: "Corral README Capture")
             }
+            if arguments.contains("-CorralInspectWorkflows") || arguments.contains("-CorralInspectWorkflowsDemo") {
+                if let host = appModel.selectedHost {
+                    let wfFeed = ensureWorkflowFeed(for: host)
+                    if arguments.contains("-CorralInspectWorkflowsDemo") {
+                        // Wait briefly so the live session list hydrates and we can attach the demo
+                        // workflow directly to the active/first real session.
+                        for _ in 0..<20 {
+                            if workspace.focusedKey != nil || !(feed?.listStore.windowSessions.isEmpty ?? true) {
+                                break
+                            }
+                            try? await Task.sleep(for: .milliseconds(150))
+                        }
+                        let anchorKey = workspace.focusedKey ?? feed?.listStore.windowSessions.first?.key
+                        if let anchorKey, workspace.focusedKey == nil {
+                            workspace.open(anchorKey, sessions: feed?.listStore.windowSessions ?? [], takeKeys: false)
+                        }
+                        wfFeed.loadInspectionDemoGraph(attachedSessionRef: anchorKey)
+                    } else {
+                        await wfFeed.activate(appModel: appModel)
+                    }
+                }
+            }
         }
         #endif
     }
@@ -175,6 +234,7 @@ struct MacRootView: View {
             if let feed {
                 MacSidebar(
                     feed: feed,
+                    workflowFeed: workflowFeed,
                     onNewSession: startNewSession,
                     onPair: { showPairing = true }
                 )
@@ -199,11 +259,14 @@ struct MacRootView: View {
             detail
                 .modifier(MacZoomContent())
                 .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationSplitViewColumnWidth(min: CGFloat(paneCount) * MacSplitArea.paneMinimum, ideal: 760)
-            // The app name leads the window bar (owner decision 2026-10-18);
-            // each pane, single or split, titles its session in its header.
-            .navigationTitle(Text(verbatim: "Corral"))
-            .toolbar { detailToolbar }
+                .navigationSplitViewColumnWidth(
+                    min: CGFloat(paneCount) * MacSplitArea.paneMinimum,
+                    ideal: 760
+                )
+                // The app name leads the window bar (owner decision 2026-10-18);
+                // each pane, single or split, titles its session in its header.
+                .navigationTitle(Text(verbatim: "Corral"))
+                .toolbar { detailToolbar }
         }
         .navigationSplitViewStyle(.balanced)
         .background(MacMouseNavigation { step in
@@ -228,55 +291,32 @@ struct MacRootView: View {
                 }
             }
         }
-        .onChange(of: workspace.paneKeys) { _, keys in
-            if restoringHostID == nil, let hostID = workspace.hostID { persistPanes(keys, hostID: hostID) }
-            if let autoFocusKey, !keys.contains(autoFocusKey) { self.autoFocusKey = nil }
+        .background {
+            MacRootWorkspaceSync(
+                feed: feed,
+                canCreateSession: canCreateSession,
+                canUseTerminal: canUseTerminal,
+                canShowQuotas: subswapPluginAvailable,
+                restoringHostID: restoringHostID,
+                autoFocusKey: $autoFocusKey,
+                panesPersistence: panesPersistence
+            )
         }
-        .onChange(of: needsYouCount, initial: true) { _, count in
-            // Dock badge: sessions waiting for an answer on the current machine.
-            NSApp.dockTile.badgeLabel = count > 0 ? count.formatted() : nil
-        }
+        #if DEBUG
         .onChange(of: canCreateSession, initial: true) { _, ready in
-            if commands.canCreateSession != ready { commands.canCreateSession = ready }
-            let hasFocused = workspace.focusedKey != nil
-            if commands.hasFocusedPane != hasFocused { commands.hasFocusedPane = hasFocused }
-            #if DEBUG
             if ready, !inspectedNewSession,
                ProcessInfo.processInfo.arguments.contains("-CorralInspectNewSession") {
                 inspectedNewSession = true
                 startNewSession()
             }
-            #endif
         }
-        .onChange(of: workspace.focusedKey) { _, key in
-            let hasFocused = key != nil
-            if commands.hasFocusedPane != hasFocused { commands.hasFocusedPane = hasFocused }
-        }
-        .onChange(of: focusedAgentPaneMode, initial: true) { _, mode in
-            if commands.focusedPaneMode != mode { commands.focusedPaneMode = mode }
-        }
-        .onChange(of: focusedSessionIsPinned, initial: true) { _, pinned in
-            if commands.focusedSessionPinned != pinned { commands.focusedSessionPinned = pinned }
-        }
+        #endif
         .onChange(of: commands.newSessionRequest) { _, _ in startNewSession() }
         .onChange(of: commands.searchRequest) { _, _ in showSearch = true }
         .onChange(of: commands.openInSplitRequest) { _, _ in openSelectionInSplit() }
         .onChange(of: commands.restartRequest) { _, _ in restartFocusedSession() }
-        .onChange(of: workspace.paneKeys, initial: true) { _, keys in
-            if commands.paneCount != keys.count { commands.paneCount = keys.count }
-        }
-        .onChange(of: openInSplitAvailable, initial: true) { _, available in
-            if commands.canOpenInSplit != available { commands.canOpenInSplit = available }
-        }
-        .onChange(of: restartAvailable, initial: true) { _, available in
-            if commands.canRestartSession != available { commands.canRestartSession = available }
-        }
-          .onChange(of: commands.backRequest) { _, _ in Task { await workspace.navigateHistory(by: -1) } }
-          .onChange(of: commands.forwardRequest) { _, _ in Task { await workspace.navigateHistory(by: 1) } }
-          .onChange(of: workspace.navigation.host.history, initial: true) { _, history in
-              if commands.canGoBack != history.canGoBack { commands.canGoBack = history.canGoBack }
-              if commands.canGoForward != history.canGoForward { commands.canGoForward = history.canGoForward }
-          }
+        .onChange(of: commands.backRequest) { _, _ in Task { await workspace.navigateHistory(by: -1) } }
+        .onChange(of: commands.forwardRequest) { _, _ in Task { await workspace.navigateHistory(by: 1) } }
         .onChange(of: commands.closePaneRequest) { _, _ in
             if let key = workspace.focusedKey { workspace.requestClose(key) }
         }
@@ -300,12 +340,11 @@ struct MacRootView: View {
             Task { await workspace.newTerminal(project: focusedProject) }
         }
         .onChange(of: commands.showQuotasRequest) { _, _ in
-            guard appModel.selectedHost != nil else { return }
+            guard subswapPluginAvailable else { return }
             showQuotas = true
         }
-        .onChange(of: appModel.selectedHost?.hostID, initial: true) { _, hostID in
-            let available = hostID != nil
-            if commands.canShowQuotas != available { commands.canShowQuotas = available }
+        .onChange(of: subswapPluginAvailable, initial: true) { _, available in
+            if !available, showQuotas { showQuotas = false }
         }
         .onChange(of: appModel.connectionState, initial: true) { _, state in
             guard state == .connected, let client = appModel.client else { return }
@@ -313,11 +352,17 @@ struct MacRootView: View {
                 && !SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
             if shellSupported != supported { shellSupported = supported }
         }
-        .onChange(of: canUseTerminal, initial: true) { _, usable in
-            if commands.canUseTerminal != usable { commands.canUseTerminal = usable }
-        }
         .onChange(of: appModel.selectedHost?.hostID) { _, _ in
             if shellSupported { shellSupported = false }
+            workflowFeed?.deactivate()
+            workflowFeed = nil
+            syncWorkflowFeedActivation()
+        }
+        .onChange(of: workflowPluginAvailable, initial: true) { _, _ in
+            syncWorkflowFeedActivation()
+        }
+        .onChange(of: appModel.clientIdentity) { _, _ in
+            syncWorkflowFeedActivation()
         }
         .onChange(of: commands.focusPaneRequest) { _, _ in
             workspace.focusPane(at: commands.focusPaneIndex)
@@ -348,8 +393,6 @@ struct MacRootView: View {
             }
         }
     }
-
-    @State private var cliSync = MacCLISync.shared
 
     @ViewBuilder
     private var detail: some View {
@@ -386,12 +429,16 @@ struct MacRootView: View {
 
     @ViewBuilder
     private var detailContent: some View {
-        if let feed, !workspace.drawnPaneKeys.isEmpty {
+        if let feed, workspace.hasDrawnPanes {
             MacSplitArea(feed: feed, autoFocusKey: autoFocusKey)
                 .id(feed.host.hostID)
         } else {
+            let hasNoSessions = feed?.listStore.windowSessions.isEmpty == true
             ContentUnavailableView {
-                Label("mac.detail.empty.title", systemImage: "rectangle.split.2x1")
+                Label(
+                    hasNoSessions ? "mac.detail.empty_host.title" : "mac.detail.empty.title",
+                    systemImage: hasNoSessions ? "plus.bubble" : "rectangle.split.2x1"
+                )
             } actions: {
                 Button("sessions.new") { startNewSession() }
                     .buttonStyle(.borderedProminent)
@@ -405,45 +452,6 @@ struct MacRootView: View {
     private var focusedAgentPaneMode: MacWorkspace.PaneMode? {
         guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key) else { return nil }
         return workspace.mode(for: key)
-    }
-
-    @ViewBuilder
-    private func transientCapsule(isBusy: Bool, title: Text, canCancel: Bool) -> some View {
-        HStack(spacing: 6) {
-            if isBusy {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.secondary)
-            }
-            title
-                .interfaceFont(.system(size: 12, weight: .medium))
-            if canCancel {
-                Button("action.cancel") { cliSync.cancel() }
-                    .buttonStyle(.borderless)
-                    .interfaceFont(.system(size: 12, weight: .medium))
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-        .shadow(color: Color.black.opacity(0.12), radius: 8, y: 2)
-        .padding(.bottom, 16)
-        .allowsHitTesting(canCancel)
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
-    }
-
-    private func transientFeedbackText(for feedback: MacWorkspace.TransientFeedback) -> Text {
-        switch feedback {
-        case .exporting: Text("mac.session.exporting")
-        case .copied: Text("mac.session.exported")
-        case .copiedCorralID: Text("session.actions.copied_corral_id")
-        case .stopping: Text("sessions.status.stopping")
-        case .stopped: Text("sessions.status.stopped")
-        case .stoppingBatch(let count): Text("mac.sessions.stopping \(count)")
-        case .stoppedBatch(let count): Text("mac.sessions.stopped \(count)")
-        }
     }
 
     private var deleteTitle: Text {
@@ -462,7 +470,7 @@ struct MacRootView: View {
         return workspace.layout.isPinned(key)
     }
 
-    private var paneCount: Int { max(workspace.paneKeys.count, 1) }
+    private var paneCount: Int { max(workspace.visiblePaneCount, 1) }
 
     // MARK: - Sidebar fit (owner decision 2026-10-24)
 
@@ -578,17 +586,64 @@ struct MacRootView: View {
                 Label("mac.search.title", systemImage: "magnifyingglass")
             }
             .help(Text("mac.search.title"))
-            Button {
-                showQuotas = true
-            } label: {
-                Label("quotas.title", systemImage: "gauge.with.dots.needle.67percent")
+            if subswapPluginAvailable {
+                Button {
+                    showQuotas = true
+                } label: {
+                    Label("quotas.title", systemImage: "gauge.with.dots.needle.67percent")
+                }
+                .help(Text("quotas.title"))
             }
-            .help(Text("quotas.title"))
-            .disabled(appModel.selectedHost == nil)
+            Button {
+                openWindow(id: "settings")
+            } label: {
+                Label("mac.settings.open", systemImage: "gearshape")
+            }
+            .help(Text("mac.settings.open"))
         }
     }
 
     // MARK: - Derived state
+
+    private var subswapPluginAvailable: Bool {
+        appModel.selectedHost != nil && appModel.hostCapabilities.hasSubswapPlugin
+    }
+
+    private var workflowPluginAvailable: Bool {
+        if appModel.hostCapabilities.hasWorkflowPlugin {
+            return true
+        }
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-CorralInspectWorkflows") || args.contains("-CorralInspectWorkflowsDemo") {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    private func ensureWorkflowFeed(for host: HostInfo) -> HostWorkflowFeed {
+        if let existing = workflowFeed, existing.host.hostID == host.hostID {
+            return existing
+        }
+        let created = HostWorkflowFeed(host: host)
+        workflowFeed = created
+        return created
+    }
+
+    private func syncWorkflowFeedActivation() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-CorralInspectWorkflowsDemo") {
+            return
+        }
+        #endif
+        guard workflowPluginAvailable, let host = appModel.selectedHost else {
+            workflowFeed?.deactivate()
+            return
+        }
+        let wfFeed = ensureWorkflowFeed(for: host)
+        Task { await wfFeed.activate(appModel: appModel) }
+    }
 
     private var runtimeChoices: [RuntimeEntry] {
         workspace.runtimes.filter { $0.isUsable && $0.isActive }
@@ -597,10 +652,6 @@ struct MacRootView: View {
     private var focusedProject: String {
         guard let key = workspace.focusedKey else { return "" }
         return workspace.projectPath(of: key)
-    }
-
-    private var needsYouCount: Int {
-        feed?.listStore.waitingCount ?? 0
     }
 
     /// Full pairing to a host that runs project shells. Kept through a
@@ -673,8 +724,8 @@ struct MacRootView: View {
             return
         }
         feedClientIdentity = nil
-        feed = current
-        workspace.feed = current
+        if feed !== current { feed = current }
+        if workspace.feed !== current { workspace.feed = current }
         current.onSessionMigrated = { [weak workspace] old, new in workspace?.sessionMigrated(from: old, to: new) }
         current.onListChanged = { [weak current, weak workspace, weak appModel, hostID = host.hostID] in
             workspace?.canonicalizePaneKeys()
@@ -715,9 +766,9 @@ struct MacRootView: View {
             let clientID = ObjectIdentifier(client)
             Task { @MainActor [weak appModel] in
                 var firstCheckRecorded = false
-                for iteration in 0..<150 {
+                for iteration in 0..<400 {
                     if iteration > 0 {
-                        try? await Task.sleep(for: .milliseconds(200))
+                        try? await Task.sleep(for: .milliseconds(iteration < 40 ? 20 : 200))
                     }
                     guard let appModel, appModel.selectedHost?.hostID == hostID,
                           let live = appModel.client, ObjectIdentifier(live) == clientID else { return }
@@ -731,6 +782,7 @@ struct MacRootView: View {
                     guard state.connection == "ready", state.dataAttached else { continue }
                     if let readyMs = LaunchClock.millisSinceLaunch() {
                         live.diagnose(.launchStage, durationMs: readyMs, stage: "ready")
+                        live.diagnostics.persist(state: state, force: true)
                     }
                     return
                 }
@@ -752,7 +804,7 @@ struct MacRootView: View {
             Task { await MacScrollbarInspection.inspectSidebarIfRequested(feed: current, workspace: workspace) }
         }
         if ProcessInfo.processInfo.arguments.contains("-CorralInspectZoom") {
-            Task { await MacZoomInspection.run(zoom: zoom, workspace: workspace, feed: current, showSettings: { openSettings() }) }
+            Task { await MacZoomInspection.run(zoom: zoom, workspace: workspace, feed: current, showSettings: { commands.openSettings(pane: .general) }) }
         }
         if ProcessInfo.processInfo.arguments.contains("-CorralInspectNotifications") {
             Task { await MacNotificationInspection.run(feed: current, workspace: workspace) }
@@ -877,16 +929,11 @@ struct MacRootView: View {
     }
 
     private var savedPanes: [String: [String]] {
-        guard let data = restoredPanesByHost.data(using: .utf8) else { return [:] }
-        return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
+        panesPersistence.savedPanes()
     }
 
     private func persistPanes(_ keys: [String], hostID: String) {
-        var saved = savedPanes
-        saved[hostID] = keys
-        if let data = try? JSONEncoder().encode(saved) {
-            restoredPanesByHost = String(decoding: data, as: UTF8.self)
-        }
+        panesPersistence.persistNow(keys, hostID)
     }
 
     private func restorePanes(from feed: HostSessionFeed) {
@@ -929,6 +976,207 @@ struct MacRootView: View {
 private struct FeedConnectionKey: Hashable {
     let hostID: String?
     let epoch: Int
+}
+
+/// Non-observed bridge so `MacRootView` can read/flush `@SceneStorage`
+/// without owning the property wrapper (which invalidates `NavigationSplitView`
+/// on every pane write).
+@MainActor
+private final class ScenePanesBridge {
+    var savedPanes: () -> [String: [String]] = { [:] }
+    var persistNow: ([String], String) -> Void = { _, _ in }
+}
+
+/// Isolated bottom feedback overlay so CLI sync status and workspace toasts
+/// never invalidate `MacRootView` or its `NavigationSplitView`.
+private struct MacTransientFeedbackOverlay: View {
+    @Environment(MacWorkspace.self) private var workspace
+    @State private var cliSync = MacCLISync.shared
+
+    var body: some View {
+        Group {
+            if let feedback = workspace.transientFeedback {
+                transientCapsule(
+                    isBusy: feedback.isBusy,
+                    title: transientFeedbackText(for: feedback),
+                    canCancel: false
+                )
+            } else if let banner = cliSync.banner {
+                transientCapsule(
+                    isBusy: banner.isBusy,
+                    title: Text(verbatim: banner.message),
+                    canCancel: banner.canCancel
+                )
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: workspace.transientFeedback)
+        .animation(.easeInOut(duration: 0.18), value: cliSync.banner)
+    }
+
+    @ViewBuilder
+    private func transientCapsule(isBusy: Bool, title: Text, canCancel: Bool) -> some View {
+        HStack(spacing: 6) {
+            if isBusy {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            title
+                .interfaceFont(.system(size: 12, weight: .medium))
+            if canCancel {
+                Button("action.cancel") { cliSync.cancel() }
+                    .buttonStyle(.borderless)
+                    .interfaceFont(.system(size: 12, weight: .medium))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .shadow(color: Color.black.opacity(0.12), radius: 8, y: 2)
+        .padding(.bottom, 16)
+        .allowsHitTesting(canCancel)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    private func transientFeedbackText(for feedback: MacWorkspace.TransientFeedback) -> Text {
+        switch feedback {
+        case .exporting: Text("mac.session.exporting")
+        case .copied: Text("mac.session.exported")
+        case .copiedCorralID: Text("session.actions.copied_corral_id")
+        case .stopping: Text("sessions.status.stopping")
+        case .stopped: Text("sessions.status.stopped")
+        case .stoppingBatch(let count): Text("mac.sessions.stopping \(count)")
+        case .stoppedBatch(let count): Text("mac.sessions.stopped \(count)")
+        }
+    }
+}
+
+/// Zero-layout leaf observer that keeps menu-bar command availability, Dock
+/// badge and `@SceneStorage` pane persistence out of `MacRootView`'s body.
+/// Defers menu-bar and persistence work past the active switch frame so
+/// clicking a session in the sidebar never pays for menu/storage updates.
+private struct MacRootWorkspaceSync: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(MacWorkspace.self) private var workspace
+    @Environment(MacCommandCenter.self) private var commands
+    @SceneStorage("corral.mac.panesByHost") private var restoredPanesByHost = ""
+    @State private var syncState = SyncState()
+
+    private final class SyncState {
+        var persistTask: Task<Void, Never>?
+        var commandSyncPending = false
+    }
+
+    let feed: HostSessionFeed?
+    let canCreateSession: Bool
+    let canUseTerminal: Bool
+    let canShowQuotas: Bool
+    let restoringHostID: String?
+    @Binding var autoFocusKey: String?
+    let panesPersistence: ScenePanesBridge
+
+    private var focusedAgentPaneMode: MacWorkspace.PaneMode? {
+        guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key) else { return nil }
+        return workspace.mode(for: key)
+    }
+
+    private var focusedSessionIsPinned: Bool {
+        guard let key = workspace.focusedKey else { return false }
+        return workspace.layout.isPinned(key)
+    }
+
+    private var openInSplitAvailable: Bool {
+        guard canCreateSession, let key = commands.sidebarSelection,
+              let session = feed?.listStore.session(for: key) else { return false }
+        return !workspace.paneKeys.isEmpty && workspace.canAddSessionToSplit(session)
+    }
+
+    private var restartAvailable: Bool {
+        guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key), canCreateSession else { return false }
+        return appModel.client?.hostCapabilities.sessionRestart == true
+    }
+
+    private func decodeSavedPanes() -> [String: [String]] {
+        guard let data = restoredPanesByHost.data(using: .utf8) else { return [:] }
+        return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
+    }
+
+    private func writeSavedPanes(_ keys: [String], hostID: String) {
+        var saved = decodeSavedPanes()
+        guard saved[hostID] != keys else { return }
+        saved[hostID] = keys
+        if let data = try? JSONEncoder().encode(saved) {
+            restoredPanesByHost = String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    private func scheduleCommandSync() {
+        guard !syncState.commandSyncPending else { return }
+        syncState.commandSyncPending = true
+        DispatchQueue.main.async {
+            syncState.commandSyncPending = false
+            syncCommandsNow()
+        }
+    }
+
+    private func syncCommandsNow() {
+        if commands.canCreateSession != canCreateSession { commands.canCreateSession = canCreateSession }
+        if commands.canUseTerminal != canUseTerminal { commands.canUseTerminal = canUseTerminal }
+        if commands.canShowQuotas != canShowQuotas { commands.canShowQuotas = canShowQuotas }
+        let hasFocused = workspace.focusedKey != nil
+        if commands.hasFocusedPane != hasFocused { commands.hasFocusedPane = hasFocused }
+        let mode = focusedAgentPaneMode
+        if commands.focusedPaneMode != mode { commands.focusedPaneMode = mode }
+        let pinned = focusedSessionIsPinned
+        if commands.focusedSessionPinned != pinned { commands.focusedSessionPinned = pinned }
+        let count = workspace.paneKeys.count
+        if commands.paneCount != count { commands.paneCount = count }
+        let splitAvail = openInSplitAvailable
+        if commands.canOpenInSplit != splitAvail { commands.canOpenInSplit = splitAvail }
+        let restartAvail = restartAvailable
+        if commands.canRestartSession != restartAvail { commands.canRestartSession = restartAvail }
+        let history = workspace.navigation.host.history
+        if commands.canGoBack != history.canGoBack { commands.canGoBack = history.canGoBack }
+        if commands.canGoForward != history.canGoForward { commands.canGoForward = history.canGoForward }
+    }
+
+    var body: some View {
+        let _ = {
+            panesPersistence.savedPanes = { decodeSavedPanes() }
+            panesPersistence.persistNow = { keys, hostID in
+                syncState.persistTask?.cancel()
+                writeSavedPanes(keys, hostID: hostID)
+            }
+            commands.onSidebarSelectionChange = { scheduleCommandSync() }
+        }()
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: workspace.paneKeys, initial: true) { _, keys in
+                if let key = autoFocusKey, !keys.contains(key) { autoFocusKey = nil }
+                scheduleCommandSync()
+                if restoringHostID == nil, let hostID = workspace.hostID {
+                    syncState.persistTask?.cancel()
+                    syncState.persistTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled else { return }
+                        writeSavedPanes(keys, hostID: hostID)
+                    }
+                }
+            }
+            .onChange(of: canCreateSession) { _, _ in scheduleCommandSync() }
+            .onChange(of: canUseTerminal) { _, _ in scheduleCommandSync() }
+            .onChange(of: canShowQuotas) { _, _ in scheduleCommandSync() }
+            .onChange(of: workspace.focusedKey, initial: true) { _, _ in scheduleCommandSync() }
+            .onChange(of: focusedAgentPaneMode) { _, _ in scheduleCommandSync() }
+            .onChange(of: focusedSessionIsPinned) { _, _ in scheduleCommandSync() }
+            .onChange(of: openInSplitAvailable) { _, _ in scheduleCommandSync() }
+            .onChange(of: restartAvailable) { _, _ in scheduleCommandSync() }
+            .onChange(of: workspace.navigation.host.history) { _, _ in scheduleCommandSync() }
+            .onDisappear { syncState.persistTask?.cancel() }
+    }
 }
 
 #if DEBUG

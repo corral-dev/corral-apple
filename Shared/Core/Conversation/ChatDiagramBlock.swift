@@ -42,6 +42,12 @@ nonisolated struct ChatDiagramBlock: Equatable, Sendable {
         return result
     }
 
+    /// Fast linear gate before Foundation Markdown parsing: unfenced messages
+    /// can only hold a diagram when the whole message matches `infer(_:)`.
+    static func hasFenceMarker(_ source: String) -> Bool {
+        source.contains("```") || source.contains("~~~")
+    }
+
     static func closedFence(_ source: String) -> Bool {
         let lines = source.components(separatedBy: .newlines)
         guard lines.count >= 3 else { return false }

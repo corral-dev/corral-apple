@@ -313,6 +313,30 @@ final class SessionListStoreTests: XCTestCase {
         XCTAssertEqual(store.session(for: "claude:a")?.title, "After restart")
     }
 
+    func testInitialColdStartEpochPreservesCachedVersionForUnchangedFastPath() throws {
+        let store = SessionListStore()
+        let saved = SessionListSnapshot(
+            version: "hash-abc123",
+            sessions: [try session(key: "claude:cached", title: "Cached")]
+        )
+        SessionListCache.save(hostID: "cold-start-host", snapshot: saved)
+        SessionListCache.flushPendingWrites()
+
+        store.loadPersisted(hostID: "cold-start-host")
+        XCTAssertFalse(store.hasAcceptedServerRevision)
+        XCTAssertEqual(store.version, "hash-abc123")
+
+        store.beginConnectionEpoch(preserveCachedVersion: true)
+        XCTAssertEqual(store.version, "hash-abc123")
+
+        store.applyListResponse(
+            SessionsListResponse(sessions: [], version: "hash-abc123", unchanged: true, revision: 42),
+            persist: false
+        )
+        XCTAssertTrue(store.hasAcceptedServerRevision)
+        XCTAssertEqual(store.session(for: "claude:cached")?.title, "Cached")
+    }
+
     func testReturnToSameHostDoesNotReloadOlderDiskSnapshot() throws {
         let store = SessionListStore()
         store.loadPersisted(hostID: "host-a")
@@ -879,6 +903,70 @@ final class SessionListStoreTests: XCTestCase {
             return false
         })
         XCTAssertEqual(store.waitingCount, 1)
+    }
+
+    func testIconBadgeCountsRedAndYellowIndependently() {
+        let store = SessionListStore()
+        let unread = SessionSummary(key: "pi:unread", title: "Unseen result", mtime: 100, attention: .unread)
+        let dual = SessionSummary(key: "claude:dual", title: "Waiting with a result", mtime: 100,
+                                  attention: .waiting, marker: " UnRead ")
+        store.updateSessions([
+            unread, unread, dual,
+            SessionSummary(key: "claude:waiting", title: "Yellow", attention: .waiting),
+            SessionSummary(key: "codex:working", title: "Green", attention: .working),
+            SessionSummary(key: "kimi:hidden", runtime: "kimi", attention: .unread),
+        ])
+        XCTAssertEqual(store.appIconBadgeCount, 4)
+        store.searchQuery = "Yellow"
+        store.applySearchHits([SessionSummary(key: "pi:search-only", attention: .unread)], query: "Yellow")
+        XCTAssertEqual(store.appIconBadgeCount, 4, "Search must not change the app-wide badge")
+        XCTAssertTrue(store.markReadLocally(key: dual.key))
+        XCTAssertEqual(store.appIconBadgeCount, 3)
+        XCTAssertEqual(store.waitingCount, 2, "Clearing red must preserve yellow")
+        store.applySessionEvent(dual)
+        XCTAssertEqual(store.appIconBadgeCount, 3, "The pre-read server echo must not restore the badge")
+        XCTAssertTrue(store.markReadLocally(key: unread.key))
+        XCTAssertEqual(store.appIconBadgeCount, 2, "Yellow still counts after all red dots clear")
+        XCTAssertFalse(store.markReadLocally(key: unread.key))
+        store.applySessionEvent(SessionSummary(key: unread.key, mtime: 101, marker: "unread"))
+        XCTAssertEqual(store.appIconBadgeCount, 3)
+        store.removeSession(key: unread.key)
+        XCTAssertEqual(store.appIconBadgeCount, 2)
+    }
+
+    func testIconBadgeObservesTheEndOfWaitingAfterTheRedDotClears() {
+        let store = SessionListStore()
+        let key = "claude:both"
+        store.updateSessions([SessionSummary(key: key, mtime: 100, attention: .waiting, marker: "unread")])
+        XCTAssertEqual(store.appIconBadgeCount, 2)
+        XCTAssertTrue(store.markReadLocally(key: key))
+        XCTAssertEqual(store.appIconBadgeCount, 1)
+        let changes = Counter()
+        withObservationTracking { _ = store.appIconBadgeCount } onChange: { changes.increment() }
+        store.applySessionEvent(SessionSummary(key: key, mtime: 101, attention: .working))
+        XCTAssertEqual(store.appIconBadgeCount, 0)
+        XCTAssertEqual(changes.value, 1, "Ending a wait must invalidate the system badge even without a red dot")
+    }
+
+    func testIconBadgeRestoresFromTheSelectedHostCache() {
+        let store = SessionListStore()
+        store.loadPersisted(hostID: "badge-host")
+        let dual = SessionSummary(key: "pi:both", attention: .waiting, marker: "unread")
+        store.updateSessions([dual])
+        SessionListCache.flushPendingWrites()
+
+        let reopened = SessionListStore()
+        reopened.loadPersisted(hostID: "badge-host")
+        XCTAssertEqual(reopened.appIconBadgeCount, 2)
+        reopened.loadPersisted(hostID: "badge-other-host")
+        XCTAssertEqual(reopened.appIconBadgeCount, 0)
+        reopened.loadPersisted(hostID: "badge-host")
+        XCTAssertEqual(reopened.appIconBadgeCount, 2)
+        XCTAssertTrue(reopened.markReadLocally(key: dual.key))
+        SessionListCache.flushPendingWrites()
+        let acknowledged = SessionListStore()
+        acknowledged.loadPersisted(hostID: "badge-host")
+        XCTAssertEqual(acknowledged.appIconBadgeCount, 1)
     }
 
     func testHostConfirmationEndsLocalReadHold() {

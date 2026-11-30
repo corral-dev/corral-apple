@@ -147,6 +147,8 @@ struct SelectableAttributedText: View {
     var sourceMarkdown: String? = nil
     /// Optional handler for `.link` taps; returning a closure intercepts the link.
     var linkHandler: ((URL) -> (() -> Void)?)? = nil
+    /// Keeps Markdown chrome (code cards/highlighting) legible inside user bubbles.
+    var isUserBubble: Bool = false
 
     @Environment(\.sessionTextScale) private var sessionTextScale
     @Environment(\.interfaceScale) private var interfaceScale
@@ -163,7 +165,8 @@ struct SelectableAttributedText: View {
             autoFollowBottom: autoFollowBottom,
             onMoreBelowChange: onMoreBelowChange,
             sourceMarkdown: sourceMarkdown,
-            linkHandler: linkHandler
+            linkHandler: linkHandler,
+            isUserBubble: isUserBubble
         )
         .accessibilityLabel(Text(String(attributed.characters)))
     }
@@ -179,16 +182,22 @@ private struct SelectableTextView: UIViewRepresentable {
     let onMoreBelowChange: ((Bool) -> Void)?
     let sourceMarkdown: String?
     let linkHandler: ((URL) -> (() -> Void)?)?
+    let isUserBubble: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
     func makeUIView(context: Context) -> UITextView {
-        // Match the detached sizer's native TextKit 1 layout. Viewport-based
-        // estimated heights in TextKit 2 change a capped bubble's scroll range
-        // while the reader moves through long mixed Markdown/media content.
-        let view = EdgeFadeTextView(usingTextLayoutManager: false)
+        // Explicit TextKit 1 stack backed by `ChatMarkdownLayoutManager` so
+        // iOS shares the same code cards, pills, quote bars and exact sizer
+        // geometry as macOS without TextKit 2 estimated-height drift.
+        let storage = NSTextStorage()
+        let layout = ChatMarkdownLayoutManager()
+        let container = NSTextContainer(size: .zero)
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        let view = EdgeFadeTextView(frame: .zero, textContainer: container)
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         view.isOpaque = false
@@ -317,7 +326,12 @@ private struct SelectableTextView: UIViewRepresentable {
 
     @MainActor
     private static let sizerTextView: UITextView = {
-        let sizer = UITextView(usingTextLayoutManager: false)
+        let storage = NSTextStorage()
+        let layout = ChatMarkdownLayoutManager()
+        let container = NSTextContainer(size: .zero)
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        let sizer = UITextView(frame: .zero, textContainer: container)
         sizer.backgroundColor = .clear
         sizer.isOpaque = false
         sizer.isEditable = false
@@ -388,7 +402,14 @@ private struct SelectableTextView: UIViewRepresentable {
             }
             mutable.setAttributes(next, range: range)
         }
+        ChatMarkdownDecorator.applyInPlaceStyles(
+            to: mutable,
+            source: attributed,
+            bodyFont: font,
+            isUser: isUserBubble
+        )
         MobileMarkdownTable.apply(to: mutable, source: attributed, bodyFont: font, foreground: foreground)
+        ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
         return mutable
     }
 
@@ -474,6 +495,8 @@ struct SelectableAttributedText: View {
     var sourceMarkdown: String? = nil
     /// Kept in sync with the iOS interface; macOS uses `MacPathLinks`.
     var linkHandler: ((URL) -> (() -> Void)?)? = nil
+    /// Keeps Markdown chrome (code cards/highlighting) legible inside user bubbles.
+    var isUserBubble: Bool = false
 
     @Environment(\.sessionTextScale) private var sessionTextScale
     @Environment(\.interfaceScale) private var interfaceScale
@@ -866,7 +889,7 @@ private enum MacMessageTextRenderer {
     }
 
     static func convert(_ attributed: AttributedString, font: NSFont, foreground: NSColor,
-                        workingDirectory: String? = nil) -> NSAttributedString {
+                        workingDirectory: String? = nil, isUser: Bool = false) -> NSAttributedString {
         let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
         let full = NSRange(location: 0, length: mutable.length)
         guard full.length > 0 else { return mutable }
@@ -902,7 +925,9 @@ private enum MacMessageTextRenderer {
         }
         for (range, resolved) in fonts { mutable.addAttribute(.font, value: resolved, range: range) }
         for range in colorless { mutable.addAttribute(.foregroundColor, value: foreground, range: range) }
+        ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: isUser)
         MacMarkdownTable.apply(to: mutable, source: attributed, bodyFont: font)
+        ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
         MacPathLinks.apply(to: mutable, workingDirectory: workingDirectory)
         return mutable
     }
@@ -981,7 +1006,8 @@ struct MacConversationTextSelection: ViewModifier {
             return MacMessageTextRenderer.convert(
                 rendered, font: font,
                 foreground: source.isUser ? style.userForeground : style.foreground,
-                workingDirectory: workingDirectory
+                workingDirectory: workingDirectory,
+                isUser: source.isUser
             )
         }
         return content

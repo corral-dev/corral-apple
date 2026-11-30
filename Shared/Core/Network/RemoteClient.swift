@@ -60,6 +60,7 @@ final class RemoteClient: NSObject {
         }
     }
     var isUsable: Bool { state == .ready && controlConfirmed }
+    let conversationTailWarmup = ConversationTailWarmup()
     var candidateRound = 0
     var recoveryCheckTask: Task<Bool, Never>?
     var upgradeTask: Task<Void, Never>?
@@ -82,7 +83,11 @@ final class RemoteClient: NSObject {
     /// 当前这一轮数据面自动重绑已尝试次数（含进行中的退避）。
     var dataPlaneRebindAttempt = 0
     /// Host feature flags from the last successful control-plane hello.
-    var hostCapabilities: HostCapabilities = .empty
+    var hostCapabilities: HostCapabilities = .empty {
+        didSet {
+            if oldValue != hostCapabilities { notifyStateChangeHandlers() }
+        }
+    }
     /// Active runtimes from the last successful control-plane hello.
     var hostRuntimes: [RuntimeEntry] = [] {
         didSet {
@@ -203,7 +208,7 @@ final class RemoteClient: NSObject {
 
     /// Open-source default: no shared relay. Use the URL from pairing (`r=`)
     /// or an operator-configured host entry. Never bake a maintainer hostname here.
-    static let defaultRelayURL = ""
+    nonisolated static let defaultRelayURL = ""
 
     func connect(relayURL: URL, hostID: String, hostPublicKey: Data) async throws {
         let host = HostInfo(
@@ -409,6 +414,59 @@ final class RemoteClient: NSObject {
         Task { await self.rebindDataPlane() }
     }
 
+    /// Adopts a control plane + authenticated `hello` (and in-flight/completed data plane)
+    /// already established by `LaunchHandshakePrewarmer` off the main thread.
+    func adoptPrewarmedBootstrap(
+        _ boot: LaunchHandshakePrewarmer.AuthenticatedBootstrap,
+        host: HostInfo,
+        includeLocal: Bool
+    ) throws -> HelloResponse {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectHost = host
+        refreshReconnectHostFromStore()
+        reconnectIncludeLocal = includeLocal
+        bonjourHints = []
+        terminalConnectionError = nil
+        candidateRound = 1
+        allowReconnect = true
+        hostPublicKey = (reconnectHost ?? host).publicKeyData
+        if webSocket != nil || dataWebSocket != nil {
+            teardownSocket(keepSubscriptions: true)
+        }
+        diagnose(.raceStarted)
+        webSocket = boot.controlWin.webSocket
+        urlSession = boot.controlWin.urlSession
+        channelID = boot.controlWin.channelID
+        activeTransport = boot.controlWin.transport
+        state = .ready
+        hasBeenReady = true
+        lastHelloName = boot.deviceName
+        let adoptedPlane = boot.controlPlane
+        controlPlane = adoptedPlane
+        startReceiveLoop(plane: adoptedPlane, isControl: true)
+        diagnose(.raceWon, durationMs: boot.raceDurationMs)
+        if boot.controlWin.transport == .local, let hint = boot.controlWin.localHint,
+           let hostID = reconnectHost?.hostID, reconnectHost?.lastLocalHint != hint {
+            Task { @MainActor in
+                guard self.isCurrentPlane(adoptedPlane, isControl: true) else { return }
+                HostStore.shared.rememberLastLocalHint(hostID: hostID, hint: hint)
+                if var updated = self.reconnectHost {
+                    updated.lastLocalHint = hint
+                    self.reconnectHost = updated
+                }
+            }
+        }
+        try applyHelloResponse(
+            boot.hello,
+            payload: boot.helloPayload,
+            source: adoptedPlane,
+            name: boot.deviceName,
+            prewarmedDataTask: boot.dataPlaneTask
+        )
+        return boot.hello
+    }
+
     private func adopt(_ win: HandshakeRace.Win) {
         guard allowReconnect else {
             // disconnect() already happened; a late winner must not resurrect the client.
@@ -430,7 +488,8 @@ final class RemoteClient: NSObject {
         let adoptedPlane = PlaneIO(win: win)
         controlPlane = adoptedPlane
         startReceiveLoop(plane: adoptedPlane, isControl: true)
-        if win.transport == .local, let hint = win.localHint, let hostID = reconnectHost?.hostID {
+        if win.transport == .local, let hint = win.localHint,
+           let hostID = reconnectHost?.hostID, reconnectHost?.lastLocalHint != hint {
             Task { @MainActor in
                 guard self.isCurrentPlane(adoptedPlane, isControl: true) else { return }
                 HostStore.shared.rememberLastLocalHint(hostID: hostID, hint: hint)

@@ -92,15 +92,20 @@ import SwiftUI
     /// /tmp/corral-pairing-*.png.
     static func renderStates(appModel: AppModel) {
         let corral = URL(fileURLWithPath: "/opt/homebrew/bin/corral")
-        let fullWindowStates: [(String, MacLocalHostSetup.State)] = [
-            ("ready", .ready(corral: corral)), ("install", .needsInstall(brew: corral)),
-            ("homebrew", .needsHomebrew), ("installing", .running(.installing)),
-            ("failed", .failed("Error: No available formula with the name \"x0c/tap/corral\".")),
-            ("hidden", .hidden),
+        let fullWindowStates: [(String, MacLocalHostSetup.State, String?)] = [
+            ("ready", .ready(corral: corral), nil),
+            ("install", .needsInstall(brew: corral), nil),
+            ("script", .needsScriptInstall, nil),
+            ("homebrew", .needsHomebrew, nil),
+            ("installing", .running(.installing), nil),
+            ("failed", .failed("Error: No available formula with the name \"x0c/tap/corral\"."), "Full stderr output..."),
+            ("hidden", .hidden, nil),
         ]
-        for (name, state) in fullWindowStates {
+        for (name, state, details) in fullWindowStates {
             for dark in [false, true] {
-                let view = MacPairingView(localSetup: MacLocalHostSetup(inspectionState: state))
+                let view = MacPairingView(
+                    localSetup: MacLocalHostSetup(inspectionState: state, inspectionErrorDetails: details)
+                )
                     .modifier(MacZoomContent())
                     .tint(Palette.accent)
                     .environment(\.controlActiveState, .key)

@@ -237,7 +237,8 @@ struct MessageBubbleView: View, Equatable {
                         autoFollowBottom: message.isStreaming,
                         onMoreBelowChange: { hasMoreBelow = $0 },
                         sourceMarkdown: body,
-                        linkHandler: fileLinkHandler
+                        linkHandler: fileLinkHandler,
+                        isUserBubble: isUser
                     )
                     .environment(\.sessionTextScale, sessionTextScale)
                     #if os(macOS)

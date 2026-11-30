@@ -147,6 +147,102 @@ final class ConversationPresentationTests: XCTestCase {
         XCTAssertEqual(client.diagnosticState.subscriptions, 0)
     }
 
+    func testRecentUnreadPreviewWarmsCanonicalBodyBeforeTheDetailWatchReplies() async throws {
+        let client = client(), owner = ConversationPresentation()
+        let hostID = "test-\(UUID())", key = "pi:preview"
+        let previousRoot = ConversationTailCache.directoryOverride
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(hostID)
+        ConversationTailCache.directoryOverride = directory
+        defer {
+            owner.dismiss()
+            client.disconnect()
+            ConversationTailCache.flushPendingWrites()
+            ConversationTailCache.directoryOverride = previousRoot
+            try? FileManager.default.removeItem(at: directory)
+        }
+        ConversationTailCache.save(ConversationHistoryBudget.snapshot(
+            hostID: hostID, sessionKey: key,
+            messages: [RichMessage(seq: 1, role: "assistant", text: "Previous result", delivery: .sent)],
+            hasMoreHistory: false, generation: 16
+        ))
+        let hint = SessionSummary(key: key, mtime: Date().timeIntervalSince1970,
+                                  attention: .unread, lastAgent: "New result")
+        client.warmRecentConversationTail([hint])
+        XCTAssertTrue(client.pendingRequests.isEmpty, "Do not prefetch on the control plane")
+        _ = client.installPlaneForTesting(isControl: false)
+        client.dataPlaneConfirmed = true
+        client.warmRecentConversationTail([hint])
+        let warmRequest = try await request(WireProtocol.mSessionMessages, on: client)
+        XCTAssertEqual(client.diagnosticState.subscriptions, 0, "A list hint must not start a conversation watch")
+        reply(warmRequest, on: client, data: [
+            "messages": [["seq": 2, "role": "assistant", "text": "New result, with the full answer"]],
+            "generation": 16, "oldest_seq": 2, "newest_seq": 2, "has_more": true,
+        ])
+        let deadline = ContinuousClock.now + .seconds(1)
+        while client.conversationTailWarmup.page(for: key) == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(ConversationTailCache.load(hostID: hostID, sessionKey: key)?.newestSequence, 1,
+                       "Speculation must not overwrite the persistent browsing cache")
+        let store = owner.present(sessionKey: key, hostID: hostID, client: client, live: false, attention: .unread)
+        XCTAssertEqual(store.timelineItems.count, 2)
+        XCTAssertEqual(store.messages.map(\.text), ["Previous result", "New result, with the full answer"],
+                       "First render must have the canonical body before the detail RPC starts")
+        let watch = try await request(WireProtocol.mSessionWatch, on: client)
+        XCTAssertEqual(store.messages.last?.text, "New result, with the full answer")
+        reply(watch, on: client, data: [
+            "messages": [["seq": 1, "role": "assistant", "text": "Previous result"]],
+            "generation": 16, "oldest_seq": 1, "newest_seq": 1, "resume": "tail",
+        ])
+        let prompts = try await request(WireProtocol.mSessionPrompts, on: client)
+        reply(prompts, on: client, data: ["prompts": []])
+        XCTAssertEqual(store.messages.last?.text, "New result, with the full answer", "A slower reply must not rewind the tail")
+        store.applySnapshot(try RemoteJSONDecoder.decode(SessionMessagesResponse.self, from: [
+            "messages": [["seq": 1, "role": "assistant", "text": "Replacement history"]],
+            "generation": 17, "oldest_seq": 1, "newest_seq": 1, "resume": "tail",
+        ]))
+        XCTAssertEqual(store.messages.map(\.text), ["Replacement history"])
+        owner.dismiss()
+        let unwatch = try await request(WireProtocol.mSessionUnwatch, on: client)
+        reply(unwatch, on: client, data: [:])
+    }
+
+    func testSpeculativeTailCannotReplaceNewerCachedGeneration() async throws {
+        let client = client()
+        defer { client.disconnect() }
+        let previousRoot = ConversationTailCache.directoryOverride
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        ConversationTailCache.directoryOverride = directory
+        defer {
+            ConversationTailCache.flushPendingWrites()
+            ConversationTailCache.directoryOverride = previousRoot
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let key = "pi:replaced", hostID = "test-host"
+        ConversationTailCache.save(ConversationHistoryBudget.snapshot(
+            hostID: hostID, sessionKey: key,
+            messages: [RichMessage(seq: 1, role: "assistant", text: "Current history", delivery: .sent)],
+            hasMoreHistory: false, generation: 18
+        ))
+        let hint = SessionSummary(key: key, mtime: Date().timeIntervalSince1970,
+                                  attention: .unread, lastAgent: "Previous generation")
+        client.conversationTailWarmup.offer([hint]) { _, _ in
+            try RemoteJSONDecoder.decode(SessionMessagesResponse.self, from: [
+                "messages": [["seq": 20, "role": "assistant", "text": "Previous generation"]],
+                "generation": 17, "oldest_seq": 20, "newest_seq": 20,
+            ])
+        }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while client.conversationTailWarmup.page(for: key) == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNotNil(client.conversationTailWarmup.page(for: key))
+        let store = ConversationStore(sessionKey: key, client: client, live: false, hostID: hostID)
+        XCTAssertEqual(store.messages.map(\.text), ["Current history"])
+        client.disconnect()
+        XCTAssertNil(client.conversationTailWarmup.page(for: key))
+    }
+
     func testInitialWatchSelfHealsOnHostStartingError() async throws {
         let client = client(), owner = ConversationPresentation()
         defer { owner.dismiss(); client.disconnect() }

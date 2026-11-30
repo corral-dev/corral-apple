@@ -33,20 +33,25 @@ struct NotificationSoundPicker: View {
 }
 
 /// System sounds follow the ringer/silent switch and alert volume, matching
-/// how the notification itself will sound.
-@MainActor
-private enum NotificationSoundPreview {
-    private static var ids: [NotificationSound: SystemSoundID] = [:]
+/// how the notification itself will sound. Sound registration (`AudioServicesCreateSystemSoundID`)
+/// performs synchronous CoreAudio IPC and audio decoding, so it runs on a serial
+/// background queue to never stall the main thread.
+private nonisolated enum NotificationSoundPreview {
+    private static let queue = DispatchQueue(label: "com.x0c.corral.sound-preview", qos: .userInitiated)
+    private nonisolated(unsafe) static var ids: [NotificationSound: SystemSoundID] = [:]
 
     static func play(_ sound: NotificationSound) {
-        if let id = ids[sound] {
+        let fileName = sound.fileName
+        queue.async {
+            if let id = ids[sound] {
+                AudioServicesPlaySystemSound(id)
+                return
+            }
+            guard let url = Bundle.main.url(forResource: fileName, withExtension: nil) else { return }
+            var id: SystemSoundID = 0
+            guard AudioServicesCreateSystemSoundID(url as CFURL, &id) == kAudioServicesNoError else { return }
+            ids[sound] = id
             AudioServicesPlaySystemSound(id)
-            return
         }
-        guard let url = Bundle.main.url(forResource: sound.fileName, withExtension: nil) else { return }
-        var id: SystemSoundID = 0
-        guard AudioServicesCreateSystemSoundID(url as CFURL, &id) == kAudioServicesNoError else { return }
-        ids[sound] = id
-        AudioServicesPlaySystemSound(id)
     }
 }

@@ -8,6 +8,9 @@ import AppKit
     func open()
 }
 
+extension ChatCodeHeaderAttachment: MacMessageMediaAttachment {}
+extension ChatCodeFooterAttachment: MacMessageMediaAttachment {}
+
 #if DEBUG
 /// Phase-2 first-scroll attribution: where does a newly realized row's
 /// layout-phase time go? Main-thread only (AppKit representable path).
@@ -84,13 +87,18 @@ enum MacChatScrollGeometryProbe {
 /// layout engine and no cross-message `.containerBreak` / synthetic paragraph break.
 @MainActor
 final class MacSingleTextEngine {
+    private struct SizeKey: Hashable {
+        let widthBits: UInt64
+        let hugWidth: Bool
+    }
+
     let storage = NSTextStorage()
-    let layout = NSLayoutManager()
+    let layout: NSLayoutManager = ChatMarkdownLayoutManager()
     let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
     private(set) var text = NSAttributedString()
     private var defaultFont = NSFont.systemFont(ofSize: 14)
-    private var sizes: [CGFloat: CGSize] = [:]
-    private var widths: [CGFloat] = []
+    private var sizes: [SizeKey: CGSize] = [:]
+    private var keys: [SizeKey] = []
 
     init() {
         container.lineFragmentPadding = 0
@@ -105,23 +113,25 @@ final class MacSingleTextEngine {
         defaultFont = font
         storage.setAttributedString(next)
         sizes.removeAll(keepingCapacity: true)
-        widths.removeAll(keepingCapacity: true)
+        keys.removeAll(keepingCapacity: true)
     }
 
     /// Measures and lays out this block directly on its drawing container.
-    /// When the text hugs narrower than `proposalWidth` (e.g. short user bubbles),
-    /// the container settles at `fittedWidth` so `NSTextTable`/attachments match
-    /// the exact width the mounted `NSTextView` receives.
-    func size(forProposalWidth width: CGFloat, font: NSFont? = nil) -> CGSize {
+    /// When `hugWidth` is true (short user bubbles), the container settles at
+    /// `fittedWidth` so `NSTextTable`/attachments match the exact width the
+    /// mounted `NSTextView` receives. Full-width assistant blocks skip the
+    /// second pass because their drawing width is always `proposalWidth`.
+    func size(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> CGSize {
         let effectiveFont = font ?? defaultFont
         if let font, font != defaultFont {
             defaultFont = font
             sizes.removeAll(keepingCapacity: true)
-            widths.removeAll(keepingCapacity: true)
+            keys.removeAll(keepingCapacity: true)
         }
-        widths.removeAll { $0 == width }
-        widths.append(width)
-        if let cached = sizes[width] {
+        let key = SizeKey(widthBits: Double(width).bitPattern, hugWidth: hugWidth)
+        keys.removeAll { $0 == key }
+        keys.append(key)
+        if let cached = sizes[key] {
             if abs(container.size.width - cached.width) > 0.01 || container.size.height != CGFloat.greatestFiniteMagnitude {
                 container.size = NSSize(width: cached.width, height: CGFloat.greatestFiniteMagnitude)
                 layout.ensureLayout(for: container)
@@ -134,20 +144,26 @@ final class MacSingleTextEngine {
             container.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
         }
         layout.ensureLayout(for: container)
-        let fittedWidth = min(ceil(max(measuredContentWidth(), 1)), width)
-        if abs(fittedWidth - width) > 0.01 {
-            container.size.width = fittedWidth
-            layout.ensureLayout(for: container)
+        let targetWidth: CGFloat
+        if hugWidth {
+            let fittedWidth = min(ceil(max(measuredContentWidth(), 1)), width)
+            if abs(fittedWidth - width) > 0.01 {
+                container.size.width = fittedWidth
+                layout.ensureLayout(for: container)
+            }
+            targetWidth = fittedWidth
+        } else {
+            targetWidth = width
         }
         let finalUsed = layout.usedRect(for: container)
         let height = finalUsed.maxY > 0 ? finalUsed.maxY : layout.defaultLineHeight(for: effectiveFont)
         let result = CGSize(
-            width: fittedWidth,
+            width: targetWidth,
             height: ceil(height)
         )
-        sizes[width] = result
-        if widths.count > 12 {
-            sizes.removeValue(forKey: widths.removeFirst())
+        sizes[key] = result
+        if keys.count > 12 {
+            sizes.removeValue(forKey: keys.removeFirst())
         }
         return result
     }
@@ -166,15 +182,19 @@ final class MacSingleTextEngine {
                 var lineRight = usedRect.maxX
                 let character = layout.characterIndexForGlyph(at: fragmentGlyphs.location)
                 if character < storage.length,
-                   let paragraph = storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle,
-                   !paragraph.textBlocks.isEmpty {
-                    var blockRight = lineRect.maxX
-                    for block in paragraph.textBlocks {
-                        blockRight += block.width(for: .padding, edge: .maxX)
-                            + block.width(for: .border, edge: .maxX)
-                            + block.width(for: .margin, edge: .maxX)
+                   let paragraph = storage.attribute(.paragraphStyle, at: character, effectiveRange: nil) as? NSParagraphStyle {
+                    if paragraph.tailIndent < 0 {
+                        lineRight = max(lineRight, usedRect.maxX - paragraph.tailIndent)
                     }
-                    lineRight = max(lineRight, blockRight)
+                    if !paragraph.textBlocks.isEmpty {
+                        var blockRight = lineRect.maxX
+                        for block in paragraph.textBlocks {
+                            blockRight += block.width(for: .padding, edge: .maxX)
+                                + block.width(for: .border, edge: .maxX)
+                                + block.width(for: .margin, edge: .maxX)
+                        }
+                        lineRight = max(lineRight, blockRight)
+                    }
                 }
                 maxX = max(maxX, lineRight)
             }
@@ -201,6 +221,25 @@ final class MacSingleTextEngine {
 final class MacDirectMessageTextView: NSTextView {
     weak var document: MacConversationTextDocument?
     var messageID: Int?
+
+    /// Offloads CoreAnimation's `CABackingStoreUpdate_` (`CGDisplayList`
+    /// glyph rasterization, which is especially expensive on wide-color/10-bit
+    /// displays when `isHidden` transitions mark the backing layer dirty) to
+    /// CoreAnimation's background render thread while keeping `draw(_:)` display-
+    /// list recording on the main actor.
+    func configureAsyncBackingLayer() {
+        if layerContentsRedrawPolicy != .onSetNeedsDisplay {
+            layerContentsRedrawPolicy = .onSetNeedsDisplay
+        }
+        if let layer {
+            if !layer.drawsAsynchronously {
+                layer.drawsAsynchronously = true
+            }
+            if layer.contentsFormat != .RGBA8Uint {
+                layer.contentsFormat = .RGBA8Uint
+            }
+        }
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard isText(at: event) else { return paneSessionContextMenu() }
@@ -233,11 +272,28 @@ final class MacDirectMessageTextView: NSTextView {
     /// message blocks. Word/paragraph clicks, modified clicks and links keep
     /// native handling.
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 1, isText(at: event), let storage = textStorage {
-            let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
-            if index < storage.length, let diagram = storage.attribute(.attachment, at: index, effectiveRange: nil) as? any MacMessageMediaAttachment {
-                diagram.open()
-                return
+        if event.clickCount == 1, let storage = textStorage, let layout = layoutManager, let container = textContainer {
+            let local = convert(event.locationInWindow, from: nil)
+            let point = NSPoint(x: local.x - textContainerOrigin.x, y: local.y - textContainerOrigin.y)
+            let glyph = layout.glyphIndex(for: point, in: container)
+            let glyphRange = layout.glyphRange(for: container)
+            if NSLocationInRange(glyph, glyphRange) {
+                let charIndex = layout.characterIndexForGlyph(at: glyph)
+                if charIndex < storage.length,
+                   let media = storage.attribute(.attachment, at: charIndex, effectiveRange: nil) as? any MacMessageMediaAttachment {
+                    let lineRect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    if lineRect.contains(point) {
+                        media.open()
+                        if media is ChatCodeHeaderAttachment {
+                            needsDisplay = true
+                            Task { @MainActor [weak self] in
+                                try? await Task.sleep(for: .seconds(1.55))
+                                self?.needsDisplay = true
+                            }
+                        }
+                        return
+                    }
+                }
             }
         }
         guard event.clickCount == 1,
@@ -254,6 +310,7 @@ final class MacDirectMessageTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        configureAsyncBackingLayer()
         // When another block in the same conversation holds firstResponder during
         // a cross-message selection, paint the active selection highlight color
         // uniformly instead of AppKit's inactive gray on sibling blocks.
@@ -508,8 +565,8 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
     }
 
     /// Single-authority measurement directly on the block's own drawing container.
-    func size(for id: Int, proposalWidth: CGFloat, font: NSFont? = nil) -> CGSize? {
-        byID[id]?.engine.size(forProposalWidth: proposalWidth, font: font ?? style?.font)
+    func size(for id: Int, proposalWidth: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> CGSize? {
+        byID[id]?.engine.size(forProposalWidth: proposalWidth, font: font ?? style?.font, hugWidth: hugWidth)
     }
 
     func container(for id: Int) -> NSTextContainer? { byID[id]?.engine.container }

@@ -65,8 +65,11 @@ enum PendingCommandStore {
     static var directoryOverride: URL?
     /// Serializes file access off the caller (often MainActor) thread.
     /// Writes are async; reads are sync on the same queue so a read observes
-    /// all previously queued writes.
+    /// all previously queued writes. An in-memory cache keyed by URL avoids
+    /// re-reading and JSON-decoding disk on every cold session open.
     private static let io = DispatchQueue(label: "com.x0c.corral.pending-commands", qos: .utility)
+    private nonisolated(unsafe) static var cachedURL: URL?
+    private nonisolated(unsafe) static var cachedFile: StoreFile?
 
     private struct StoreFile: Codable, Equatable {
         var commands: [PendingCommandRecord]
@@ -155,8 +158,8 @@ enum PendingCommandStore {
     }
 
     private static func loadFile() -> StoreFile {
-        guard fileURL() != nil else { return StoreFile(commands: []) }
-        return io.sync { readUnqueued() }
+        guard let url = fileURL() else { return StoreFile(commands: []) }
+        return io.sync { readUnqueued(at: url) }
     }
 
     private static func saveFile(_ file: StoreFile) {
@@ -166,31 +169,40 @@ enum PendingCommandStore {
         // atomic read-modify-write instead of this path.
         let data = try? JSONEncoder().encode(file)
         guard let data else { return }
-        io.async { write(data, to: url) }
+        io.async {
+            cachedURL = url
+            cachedFile = file
+            write(data, to: url)
+        }
     }
 
     /// Atomic read-modify-write on the serial queue (no lost updates).
     private static func mutate(_ transform: (inout StoreFile) -> Void) {
+        guard let url = fileURL() else { return }
         io.sync {
-            var file = readUnqueued()
+            var file = readUnqueued(at: url)
             transform(&file)
-            if let data = try? JSONEncoder().encode(file) { writeUnqueued(data) }
+            cachedURL = url
+            cachedFile = file
+            if let data = try? JSONEncoder().encode(file) { write(data, to: url) }
         }
     }
 
-    private static func readUnqueued() -> StoreFile {
-        guard let url = fileURL(),
-              let data = try? Data(contentsOf: url),
+    private static func readUnqueued(at url: URL) -> StoreFile {
+        if cachedURL == url, let cachedFile {
+            return cachedFile
+        }
+        guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(StoreFile.self, from: data)
         else {
-            return StoreFile(commands: [])
+            cachedURL = url
+            let empty = StoreFile(commands: [])
+            cachedFile = empty
+            return empty
         }
+        cachedURL = url
+        cachedFile = decoded
         return decoded
-    }
-
-    private static func writeUnqueued(_ data: Data) {
-        guard let url = fileURL() else { return }
-        write(data, to: url)
     }
 
     private nonisolated static func write(_ data: Data, to url: URL) {

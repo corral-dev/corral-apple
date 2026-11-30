@@ -10,11 +10,15 @@ import Observation
 final class ConversationStore {
     private(set) var messages: [RichMessage] = [] {
         didSet {
+            tailDirty = true
             refreshTimeline()
         }
     }
     private var forkMessages: [RichMessage]? {
-        didSet { refreshTimeline() }
+        didSet {
+            tailDirty = true
+            refreshTimeline()
+        }
     }
     /// Source history stays visible until the destination supplies its own usable tail.
     /// Destination local sends remain visible during that interval.
@@ -90,7 +94,11 @@ final class ConversationStore {
     private(set) var loadError: String?
     private(set) var isLoading = false
     private(set) var isLoadingHistory = false
-    private(set) var hasMoreHistory = false
+    private(set) var hasMoreHistory = false {
+        didSet {
+            if hasMoreHistory != oldValue { tailDirty = true }
+        }
+    }
     private(set) var oldestSequence = 0
     private(set) var newestSequence = 0
     private(set) var attention: AttentionKind = .none
@@ -137,7 +145,15 @@ final class ConversationStore {
     /// 将一批实时增量收敛为一次提示选项查询，避免每条消息都占用同一条远程连接。
     @ObservationIgnored private var promptRefreshTask: Task<Void, Never>?
     /// 上次成功应用到的历史代次；重连时带给开发机，对不上则改取尾部。
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var generation = 0 {
+        didSet {
+            if generation != oldValue { tailDirty = true }
+        }
+    }
+    /// Set whenever persisted tail inputs change; avoids redundant disk writes
+    /// when a warm pane suspends without receiving new messages.
+    @ObservationIgnored private var tailDirty = false
+    @ObservationIgnored private var appliedWarmedTail = false
     @ObservationIgnored private var lifecycleRevision = 0
     @ObservationIgnored private var snapshotRevision = 0
     @ObservationIgnored private var promptRequestRevision = 0
@@ -249,6 +265,19 @@ final class ConversationStore {
         self.attention = attention
         self.hostID = hostID
         loadPersistedTail()
+        applyWarmedTailIfAvailable()
+    }
+
+    /// Adopt a real host page before rendering a cold or retained pane. A
+    /// speculative result may advance a known generation, never replace it.
+    func applyWarmedTailIfAvailable() {
+        guard eventTask == nil, forkMessages == nil,
+              let page = client?.conversationTailWarmup.page(for: sessionKey),
+              page.newestSeq > newestSequence,
+              newestSequence == 0 || generation == page.generation else { return }
+        applySnapshot(page)
+        extractOptionsFromMessages()
+        appliedWarmedTail = true
     }
 
     /// Paint cached tail immediately so reopen never flash-empty.
@@ -278,6 +307,7 @@ final class ConversationStore {
         generation = snapshot.generation
         restoreLocalSeqCursor()
         extractOptionsFromMessages()
+        tailDirty = false
     }
 
     /// Called after session.copy succeeds and before navigation opens the new detail.
@@ -426,10 +456,13 @@ final class ConversationStore {
             loadError = nil
         }
 
-        // 先挂订阅再发 watch，避免服务端首批推送落在订阅登记之前被丢掉。
+        applyWarmedTailIfAvailable()
+        let shouldResumeWarmTail = appliedWarmedTail
+        appliedWarmedTail = false
+        // Install the local subscriber synchronously before sending the watch.
         ensureEventSubscription(client)
         registerReadyHandler(client)
-        await pullSnapshot(client)
+        await pullSnapshot(client, resumeCursor: shouldResumeWarmTail)
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
         await reconcilePendingCommands(client)
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
@@ -452,8 +485,8 @@ final class ConversationStore {
     func stop() async {
         hasStopped = true
         lifecycleRevision &+= 1
-        isLoading = false
-        isLoadingHistory = false
+        if isLoading { isLoading = false }
+        if isLoadingHistory { isLoadingHistory = false }
         persistTail()
         if let readyHandlerID {
             client?.removeReadyHandler(readyHandlerID)
@@ -850,9 +883,10 @@ final class ConversationStore {
 
     private func ensureEventSubscription(_ client: RemoteClient) {
         guard eventTask == nil else { return }
+        let events = client.subscribe(channel: WireProtocol.sessionChannel(sessionKey: sessionKey))
         eventTask = Task { [weak self] in
             guard let self else { return }
-            for await event in client.subscribe(channel: WireProtocol.sessionChannel(sessionKey: sessionKey)) {
+            for await event in events {
                 if Task.isCancelled { break }
                 await self.handle(event)
             }
@@ -1008,6 +1042,14 @@ final class ConversationStore {
     }
 
     func applySnapshot(_ watch: SessionMessagesResponse) {
+        // A normal tail reply may arrive after a newer same-generation live
+        // event or warmed page. It must not replace that newer visible tail.
+        // Authoritative resets and new generations still replace it.
+        if watch.kind != "history_reset", watch.resume != "replay",
+           watch.generation > 0, watch.generation == generation,
+           max(watch.newestSeq, watch.messages.last?.seq ?? 0) < newestSequence {
+            return
+        }
         withBatchedTimelineUpdate {
             let previousGeneration = generation
             let applied = ConversationWatchApply.apply(
@@ -1564,7 +1606,8 @@ final class ConversationStore {
     }
 
     private func persistTail() {
-        guard !hostID.isEmpty else { return }
+        guard !hostID.isEmpty, tailDirty else { return }
+        tailDirty = false
         // Persist every synchronized official page (incl. Load earlier), then bound + recompute cursors.
         // Keep tool bodies out of the reopen cache so warm paint stays text-first.
         let slimMessages = messages.map { message in

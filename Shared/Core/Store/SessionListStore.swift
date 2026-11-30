@@ -36,6 +36,9 @@ final class SessionListStore {
     private(set) var sections: [Section] = []
     private(set) var windowSessions: [SessionSummary] = []
     private(set) var waitingCount: Int = 0
+    private(set) var unreadCount: Int = 0
+    /// Red unread and yellow waiting are independent dots, even on the same row.
+    var appIconBadgeCount: Int { unreadCount + waitingCount }
     private(set) var windowRevision: UInt64 = 0
     private(set) var version: String = ""
     var searchQuery: String = "" {
@@ -144,12 +147,20 @@ final class SessionListStore {
         rebuildSections()
     }
 
+    /// Whether this store has already accepted a live host revision in this process.
+    var hasAcceptedServerRevision: Bool { acceptedRevision > 0 }
+
     /// Host revisions are process-local. A replacement connection starts a new
     /// ordering epoch without discarding offline rows or titles.
-    func beginConnectionEpoch() {
+    /// On initial cold start (`preserveCachedVersion: true`), retain the cached
+    /// content-hash `version` so the first `sessions.watch` can return `unchanged: true`
+    /// and skip full list serialization/decoding/redraw when nothing changed.
+    func beginConnectionEpoch(preserveCachedVersion: Bool = false) {
         acceptedRevision = 0
         revisionByKey.removeAll()
-        version = ""
+        if !preserveCachedVersion {
+            version = ""
+        }
     }
 
     func applyListResponse(_ response: SessionsListResponse, persist: Bool = true) {
@@ -549,12 +560,14 @@ final class SessionListStore {
         if nextWindow != windowSessions {
             windowSessions = nextWindow
             windowRevision &+= 1
-        }
-        let nextWaiting = nextWindow.reduce(0) { count, session in
-            count + (SessionPresentation.activityMarker(for: session) == .waiting ? 1 : 0)
-        }
-        if nextWaiting != waitingCount {
-            waitingCount = nextWaiting
+            var nextWaiting = 0
+            var nextUnread = 0
+            for session in nextWindow {
+                if SessionPresentation.activityMarker(for: session) == .waiting { nextWaiting += 1 }
+                if SessionPresentation.hasUnread(for: session) { nextUnread += 1 }
+            }
+            if nextWaiting != waitingCount { waitingCount = nextWaiting }
+            if nextUnread != unreadCount { unreadCount = nextUnread }
         }
         let needle = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = needle.isEmpty ? nextWindow : filteredSessions
@@ -636,7 +649,7 @@ private extension SessionSummary {
     /// The same row with only the red unread state removed. A waiting/working
     /// activity behind the red overlay is preserved untouched.
     func clearingUnread() -> SessionSummary {
-        let isUnreadMarker = marker?.lowercased() == "unread"
+        let isUnreadMarker = marker?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unread"
         return SessionSummary(
             key: key, runtime: runtime, sessionID: sessionID, shortID: shortID,
             title: title, cwd: cwd, cwdDisplay: cwdDisplay, mtime: mtime, time: time,

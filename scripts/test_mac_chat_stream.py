@@ -34,6 +34,7 @@ SOURCES = [
     "Shared/Core/Conversation/ChatDiagramBlock.swift", "Shared/Core/Conversation/ChatFileReference.swift",
     "Shared/Core/Conversation/HostPasteAttachment.swift",
     "Shared/UI/Chat/ChatScrollView.swift", "Shared/UI/Chat/ChatMarkdown.swift",
+    "Shared/UI/Chat/ChatMarkdownVisuals.swift",
     "Shared/UI/Chat/MacMarkdownTable.swift", "Shared/UI/Chat/MacConversationTable.swift",
     "Shared/UI/Chat/MacPathLinks.swift", "Shared/UI/Chat/MacConversationTextDocument.swift", "Shared/UI/Chat/SelectableAttributedText.swift",
     "Shared/UI/Chat/MessageBubbleView.swift", "macOS/Design/MacMotion.swift",

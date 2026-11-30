@@ -1,79 +1,143 @@
+import Observation
 import SwiftUI
 import UserNotifications
 
-/// Native toolbar tabs, each sized to its complete grouped form.
-struct MacSettingsView: View {
-    private enum Pane: String {
-        case general, notifications, machines
+/// Isolated observable owner for the active settings category and window
+/// visibility (shared between the main window's deep-link requests and the
+/// dedicated `Window(id: "settings")` scene).
+@MainActor
+@Observable
+final class MacSettingsState {
+    private static let storageKey = "corral.mac.settingsPane"
+
+    var isVisible = false
+    var pane: MacSettingsPane {
+        didSet {
+            guard pane != oldValue else { return }
+            UserDefaults.standard.set(pane.rawValue, forKey: Self.storageKey)
+        }
     }
 
-    @AppStorage("corral.mac.settingsPane") private var selection = Pane.general
+    init() {
+        let raw = UserDefaults.standard.string(forKey: Self.storageKey) ?? ""
+        pane = MacSettingsPane(rawValue: raw) ?? .general
+    }
+}
+
+enum MacSettingsPane: String, CaseIterable, Identifiable {
+    case general
+    case notifications
+    case machines
+    case plugins
+
+    var id: String { rawValue }
+
+    var titleKey: LocalizedStringKey {
+        switch self {
+        case .general: "mac.settings.general"
+        case .notifications: "settings.notifications"
+        case .machines: "nav.hosts"
+        case .plugins: "settings.plugins"
+        }
+    }
+
+    @ViewBuilder
+    var sidebarLabel: some View {
+        switch self {
+        case .general: Label("mac.settings.general", systemImage: "gearshape")
+        case .notifications: Label("settings.notifications", systemImage: "bell")
+        case .machines: Label("nav.hosts", systemImage: "desktopcomputer")
+        case .plugins: Label("settings.plugins", systemImage: "puzzlepiece.extension")
+        }
+    }
+}
+
+/// Left category list for full-window settings (shared between main split view
+/// and empty-host fallback wrapper).
+struct MacSettingsSidebar: View {
+    @Bindable var state: MacSettingsState
 
     var body: some View {
-        TabView(selection: $selection) {
-            Tab("mac.settings.general", systemImage: "gearshape", value: Pane.general) {
-                MacGeneralSettings()
-                    .modifier(MacZoomContent())
-            }
-            Tab("settings.notifications", systemImage: "bell", value: Pane.notifications) {
-                MacNotificationSettings()
-                    .modifier(MacZoomContent())
-            }
-            Tab("nav.hosts", systemImage: "desktopcomputer", value: Pane.machines) {
-                MacMachinesSettings()
-                    .modifier(MacZoomContent())
-            }
+        List(MacSettingsPane.allCases, selection: $state.pane) { pane in
+            pane.sidebarLabel
+                .tag(pane)
         }
-        .interfaceFrame(width: 480)
-        .fixedSize(horizontal: false, vertical: true)
+        .listStyle(.sidebar)
+    }
+}
+
+/// Centered grouped-Form settings detail view.
+struct MacSettingsDetail: View {
+    let state: MacSettingsState
+
+    @Environment(\.interfaceScale) private var interfaceScale
+
+    var body: some View {
+        ScrollView {
+            paneContent
+                .scrollContentBackground(.hidden)
+                .scrollDisabled(true)
+                .frame(maxWidth: 680 * interfaceScale)
+                .padding(.horizontal, 8 * interfaceScale)
+                .padding(.vertical, 8 * interfaceScale)
+                .frame(maxWidth: .infinity)
+        }
+        .background(Color(.windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var paneContent: some View {
+        switch state.pane {
+        case .general:
+            MacGeneralSettings()
+        case .notifications:
+            MacNotificationSettings()
+        case .machines:
+            MacMachinesSettings()
+        case .plugins:
+            MacPluginsSettings(isActive: state.isVisible)
+        }
+    }
+}
+
+/// Dedicated spacious `NavigationSplitView` settings window (`Window(id: "settings")`).
+struct MacSettingsView: View {
+    let state: MacSettingsState
+
+    @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            MacSettingsSidebar(state: state)
+                .navigationSplitViewColumnWidth(
+                    min: 190 * interfaceScale,
+                    ideal: 216 * interfaceScale,
+                    max: 250 * interfaceScale
+                )
+        } detail: {
+            MacSettingsDetail(state: state)
+                .navigationTitle(state.pane.titleKey)
+        }
+        .navigationSplitViewStyle(.balanced)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.windowBackgroundColor))
+        .background {
+            Button("") { dismissWindow(id: "settings") }
+                .keyboardShortcut(.escape, modifiers: [])
+                .hidden()
+        }
+        .onAppear { state.isVisible = true }
+        .onDisappear { state.isVisible = false }
     }
 }
 
 private struct MacGeneralSettings: View {
-    @Environment(AppModel.self) private var appModel
-    @Environment(MacInterfaceZoom.self) private var zoom
-    @AppStorage(MacWorkspace.newSessionModeKey) private var newSessionMode = MacWorkspace.PaneMode.chat
-
     var body: some View {
-        @Bindable var model = appModel
         Form {
-            Section("settings.display") {
-                Picker("settings.language", selection: $model.appLanguage) {
-                    ForEach(AppLanguage.allCases) { language in
-                        Text(language.title).tag(language)
-                    }
-                }
-                Picker("settings.appearance", selection: $model.appAppearance) {
-                    ForEach(AppAppearance.allCases) { appearance in
-                        Text(appearance.title).tag(appearance)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Picker("mac.zoom.size", selection: Binding(
-                    get: { zoom.percentage }, set: { zoom.setPercentage($0) }
-                )) {
-                    ForEach(Array(stride(from: MacInterfaceZoom.minimum, through: MacInterfaceZoom.maximum,
-                                         by: MacInterfaceZoom.step)), id: \.self) { percentage in
-                        Text(verbatim: "\(percentage)%").tag(percentage)
-                    }
-                }
-                if zoom.persistenceFailed {
-                    Text("mac.zoom.save_failed").foregroundStyle(.red)
-                }
-                Picker("settings.session_text_size", selection: $model.sessionTextSize) {
-                    ForEach(SessionTextSize.allCases) { size in
-                        Text(size.title).tag(size)
-                    }
-                }
-                Picker("mac.settings.new_session_view", selection: $newSessionMode) {
-                    Text("mac.pane.chat").tag(MacWorkspace.PaneMode.chat)
-                    Text("mac.pane.terminal").tag(MacWorkspace.PaneMode.terminal)
-                }
-                .pickerStyle(.segmented)
-            }
-            Section("settings.connection") {
-                Toggle("hosts.prefer_direct", isOn: $model.preferDirectConnection)
-            }
+            MacDisplaySettingsSection()
+            MacConnectionSettingsSection()
             #if CORRAL_DIRECT_DOWNLOAD
             MacUpdateSettings()
             #endif
@@ -81,7 +145,73 @@ private struct MacGeneralSettings: View {
                 MacSettingsAboutRow()
             }
         }
-        .modifier(MacSettingsFormStyle())
+        .formStyle(.grouped)
+        .toggleStyle(.switch)
+    }
+}
+
+private struct MacDisplaySettingsSection: View {
+    @Environment(AppModel.self) private var appModel
+    @AppStorage(MacWorkspace.newSessionModeKey) private var newSessionMode = MacWorkspace.PaneMode.chat
+
+    var body: some View {
+        @Bindable var model = appModel
+        Section("settings.display") {
+            Picker("settings.language", selection: $model.appLanguage) {
+                ForEach(AppLanguage.allCases) { language in
+                    Text(language.title).tag(language)
+                }
+            }
+            Picker("settings.appearance", selection: $model.appAppearance) {
+                ForEach(AppAppearance.allCases) { appearance in
+                    Text(appearance.title).tag(appearance)
+                }
+            }
+            .pickerStyle(.segmented)
+            MacZoomPickerRow()
+            Picker("settings.session_text_size", selection: $model.sessionTextSize) {
+                ForEach(SessionTextSize.allCases) { size in
+                    Text(size.title).tag(size)
+                }
+            }
+            Picker("mac.settings.new_session_view", selection: $newSessionMode) {
+                Text("mac.pane.chat").tag(MacWorkspace.PaneMode.chat)
+                Text("mac.pane.terminal").tag(MacWorkspace.PaneMode.terminal)
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+}
+
+private struct MacZoomPickerRow: View {
+    @Environment(MacInterfaceZoom.self) private var zoom
+
+    private static let percentages = Array(
+        stride(from: MacInterfaceZoom.minimum, through: MacInterfaceZoom.maximum, by: MacInterfaceZoom.step)
+    )
+
+    var body: some View {
+        Picker("mac.zoom.size", selection: Binding(
+            get: { zoom.percentage }, set: { zoom.setPercentage($0) }
+        )) {
+            ForEach(Self.percentages, id: \.self) { percentage in
+                Text(verbatim: "\(percentage)%").tag(percentage)
+            }
+        }
+        if zoom.persistenceFailed {
+            Text("mac.zoom.save_failed").foregroundStyle(.red)
+        }
+    }
+}
+
+private struct MacConnectionSettingsSection: View {
+    @Environment(AppModel.self) private var appModel
+
+    var body: some View {
+        @Bindable var model = appModel
+        Section("settings.connection") {
+            Toggle("hosts.prefer_direct", isOn: $model.preferDirectConnection)
+        }
     }
 }
 
@@ -123,7 +253,8 @@ private struct MacNotificationSettings: View {
                 }
             }
         }
-        .modifier(MacSettingsFormStyle())
+        .formStyle(.grouped)
+        .toggleStyle(.switch)
         .task { await notifications.refreshAuthorization() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await notifications.refreshAuthorization() } }
@@ -191,11 +322,23 @@ private struct MacMachinesSettings: View {
                 }
             }
         }
-        .modifier(MacSettingsFormStyle())
+        .formStyle(.grouped)
+        .toggleStyle(.switch)
         .task(id: selectedHost?.hostID) {
-            fingerprint = (try? HostStore.shared.devicePublicKeyHex()) ?? ""
-            customName = selectedHost.flatMap { HostStore.shared.host(for: $0.hostID)?.customName } ?? ""
+            if fingerprint.isEmpty {
+                fingerprint = Self.loadDeviceFingerprint()
+            }
+            customName = selectedHost?.customName ?? ""
         }
+    }
+
+    private static var cachedFingerprint: String?
+
+    private static func loadDeviceFingerprint() -> String {
+        if let cachedFingerprint { return cachedFingerprint }
+        let hex = (try? HostStore.shared.devicePublicKeyHex()) ?? ""
+        if !hex.isEmpty { cachedFingerprint = hex }
+        return hex
     }
 
     private func saveCustomName(_ host: HostInfo) {
@@ -204,28 +347,11 @@ private struct MacMachinesSettings: View {
     }
 }
 
-/// The system Form owns rows and control alignment; only its viewport is fitted.
-private struct MacSettingsFormStyle: ViewModifier {
-    @State private var contentHeight: CGFloat?
-
-    func body(content: Content) -> some View {
-        content
-            .formStyle(.grouped)
-            .toggleStyle(.switch)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                ceil(geometry.contentSize.height)
-            } action: { _, height in
-                if height > 0 { contentHeight = height }
-            }
-            .scrollDisabled(true)
-            .frame(height: contentHeight)
-    }
-}
-
 private struct MacSettingsAboutRow: View {
     #if CORRAL_DIRECT_DOWNLOAD
     @State private var updater = MacUpdater.shared
     #endif
+    private static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 
     var body: some View {
         HStack(spacing: 10) {
@@ -235,7 +361,7 @@ private struct MacSettingsAboutRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: "Corral").fontWeight(.medium)
-                Text(verbatim: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                Text(verbatim: Self.appVersion)
                     .interfaceFont(.subheadline)
                     .foregroundStyle(.secondary)
             }

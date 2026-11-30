@@ -31,13 +31,14 @@ nonisolated struct TerminalTheme: Equatable, Sendable {
 
 /// Closed, payload-free correlation for terminal control and complete screens.
 nonisolated enum TerminalDiagnosticOperation: String, Codable, Sendable {
-    case attach, resize, resync
+    case attach, resize, resync, prompt
 
     @MainActor var method: String {
         switch self {
         case .attach: WireProtocol.mTerminalAttach
         case .resize: WireProtocol.mTerminalResize
         case .resync: WireProtocol.mTerminalResync
+        case .prompt: WireProtocol.mTerminalPrompt
         }
     }
 }
@@ -241,14 +242,32 @@ final class RemoteTerminalStream {
     /// prompt list was fetched: the same seq must still carry the same prompt.
     func navigatePrompt(seq: Int, historyGeneration: Int, text: String? = nil) async -> TerminalPromptOutcome {
         let request = UUID()
+        let started = ContinuousClock.now
         let inputRevision = input.revision
         promptNavigation = request
+        func recordPrompt(_ result: TerminalDiagnosticContext.Result, stage: String, error: (any Error)? = nil) {
+            let ms = started.duration(to: .now).milliseconds
+            client?.traceTerminal(
+                TerminalDiagnosticContext(
+                    streamID: diagnosticID,
+                    operation: .prompt,
+                    requestID: request,
+                    result: result,
+                    attempt: 1,
+                    snapshotRevision: snapshotRevision
+                ),
+                durationMs: ms,
+                error: error,
+                stage: stage
+            )
+        }
         // Owner requirement (2026-10-17): a prompt jump stays in the live
         // terminal — never switch to the chat renderer, never show a History
         // preview or Return to live terminal control. Guarded native location
         // is host-owned and never submits.
         guard let client, client.hostCapabilities.terminalPrompt else {
             debugTrace("terminal prompt: host lacks terminal_prompt")
+            recordPrompt(.failed, stage: "prompt_no_capability")
             return .failed
         }
         func superseded() -> Bool {
@@ -267,6 +286,7 @@ final class RemoteTerminalStream {
         if superseded() { return .superseded }
         guard phase == .live, synced else {
             debugTrace("terminal prompt: stream not live (\(phase), synced \(synced))")
+            recordPrompt(.failed, stage: "prompt_not_live")
             return .failed
         }
         let mine = generation
@@ -276,6 +296,7 @@ final class RemoteTerminalStream {
             let value = try await client.call("terminal.prompt", params: params)
             if superseded() || generation != mine { return .superseded }
             guard let payload = value as? [String: Any], let query = payload["query"] as? String else {
+                recordPrompt(.failed, stage: "prompt_bad_payload")
                 return .failed
             }
             let occurrence = payload["occurrence"] as? Int ?? 0
@@ -287,13 +308,18 @@ final class RemoteTerminalStream {
                 if superseded() || generation != mine { return .superseded }
                 // The host suppresses intermediate editor frames and emits
                 // the verified native viewport through its ordered snapshot.
+                recordPrompt(.acknowledged, stage: "prompt_native_landed")
                 return .landed
             }
-            if sink?.terminalRevealPrompt(query, occurrence: occurrence, total: total) == true { return .landed }
+            if sink?.terminalRevealPrompt(query, occurrence: occurrence, total: total) == true {
+                recordPrompt(.acknowledged, stage: "prompt_local_landed")
+                return .landed
+            }
             // A resolve never moves the host. Fetch its retained terminal text
             // through the existing ordered snapshot barrier, without agent keys.
             guard payload["offset"] as? Int != nil else {
                 debugTrace("terminal prompt: no offset and no direct capability")
+                recordPrompt(.failed, stage: "prompt_no_direct")
                 return .failed
             }
             var seen = snapshotRevision
@@ -302,10 +328,14 @@ final class RemoteTerminalStream {
                 if superseded() || generation != mine { return .superseded }
                 if snapshotRevision != seen {
                     seen = snapshotRevision
-                    if sink?.terminalRevealPrompt(query, occurrence: occurrence, total: total) == true { return .landed }
+                    if sink?.terminalRevealPrompt(query, occurrence: occurrence, total: total) == true {
+                        recordPrompt(.acknowledged, stage: "prompt_resync_landed")
+                        return .landed
+                    }
                 }
                 try? await Task.sleep(for: .milliseconds(50))
             }
+            recordPrompt(.exhausted, stage: "prompt_resync_timeout")
             return .failed
         } catch let error as RemoteCallError {
             // This auxiliary action never changes stream/input error state.
@@ -315,11 +345,15 @@ final class RemoteTerminalStream {
             // retry once on the current history, otherwise report it.
             if error.code == "stale", let text,
                let current = await currentGeneration(seq: seq, text: text), current != historyGeneration {
+                recordPrompt(.started, stage: "prompt_stale_retry", error: error)
                 return await navigatePrompt(seq: seq, historyGeneration: current)
             }
-            return error.code == "absent" ? .absent : .failed
+            let outcome: TerminalPromptOutcome = error.code == "absent" ? .absent : .failed
+            recordPrompt(.failed, stage: error.code == "absent" ? "prompt_host_absent" : "prompt_host_\(error.code)", error: error)
+            return outcome
         } catch {
             debugTrace("terminal prompt: call failed \(error)")
+            if !superseded() { recordPrompt(.failed, stage: "prompt_rpc_error", error: error) }
             return superseded() ? .superseded : .failed
         }
     }

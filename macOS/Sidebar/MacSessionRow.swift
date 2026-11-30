@@ -5,14 +5,20 @@ import SwiftUI
 /// Line 1 is the assistant glyph, title, status dot and compact time; line 2
 /// is the project (omitted when the enclosing group already names it) and the
 /// preview. See docs/design/MACOS_CLIENT_DESIGN.md, sidebar density redesign.
-struct MacSessionRow: View {
-    @Environment(\.interfaceScale) private var interfaceScale
-    @Environment(\.sidebarRowSize) private var rowSize
-    @Environment(\.sidebarNow) private var now
+struct MacSessionRow: View, Equatable {
     let session: SessionSummary
     /// Present for every host split member, even when its peers are filtered out.
     var splitHelp: String?
+    /// Primary workflow run initiated by this session, when present.
+    var attachedWorkflow: WorkflowRunSummary? = nil
     var isSelected = false
+    /// Passed explicitly so `.equatable()` can short-circuit all unchanged
+    /// sidebar rows when selection moves between two sessions.
+    var interfaceScale: CGFloat = 1
+    var rowSize: SidebarRowSize = .medium
+    var nowMinute: Int = Int(Date().timeIntervalSince1970 / 60)
+
+    private var now: Date { Date(timeIntervalSince1970: Double(nowMinute) * 60) }
 
     var body: some View {
         let preview = SessionPresentation.preview(for: session)
@@ -22,7 +28,7 @@ struct MacSessionRow: View {
 
             VStack(alignment: .leading, spacing: MacSidebarMetrics.lineSpacing * interfaceScale) {
                 HStack(spacing: Space.xs * interfaceScale) {
-                    Text(SessionPresentation.displayTitle(for: session))
+                    Text(verbatim: SessionPresentation.displayTitle(for: session))
                         .interfaceFont(.system(size: 14))
                         .foregroundStyle(Color(nsColor: .labelColor))
                         .fontWeight(needsPerson ? .semibold : nil)
@@ -44,6 +50,17 @@ struct MacSessionRow: View {
                             .imageScale(.small)
                             .help(Text(verbatim: splitHelp))
                             .accessibilityLabel(Text("mac.session.in_split"))
+                    }
+                    if let wf = attachedWorkflow {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .imageScale(.small)
+                            .foregroundStyle(
+                                wf.isActive || wf.isProblem
+                                    ? MacWorkflowFormatting.statusColor(wf.status, counts: wf.counts)
+                                    : Color(nsColor: .secondaryLabelColor)
+                            )
+                            .help(Text(verbatim: "\(wf.name) · \(wf.counts.completed)/\(wf.counts.total)"))
+                            .accessibilityLabel(Text("workflows.section.workflows"))
                     }
                     secondaryLine(preview: preview)
                         .truncationMode(.tail)
@@ -77,21 +94,32 @@ struct MacSessionRow: View {
     /// Project then preview; a blank string keeps the line when both are empty.
     /// The project uses semibold green ink before the secondary preview.
     private func secondaryLine(preview: String) -> Text {
-        let project = visibleProject
-        switch (project, preview.isEmpty) {
-        case (nil, true): return Text(verbatim: " ")
-        case (nil, false): return Text(preview)
-        case (let project?, true): return project
-        case (let project?, false): return Text("\(project)    \(Text(preview))")
+        let projectName = resolvedProjectName
+        switch (projectName, preview.isEmpty) {
+        case (nil, true):
+            return Text(verbatim: " ")
+        case (nil, false):
+            return Text(verbatim: preview)
+        case (let name?, true):
+            return Text(verbatim: name)
+                .fontWeight(.semibold)
+                .foregroundStyle(Palette.sessionProject(selected: isSelected))
+        case (let name?, false):
+            var attributed = AttributedString(name)
+            attributed.inlinePresentationIntent = nil
+            attributed.font = Font.system(size: 12 * interfaceScale, weight: .semibold)
+            attributed.foregroundColor = Palette.sessionProject(selected: isSelected)
+            attributed.append(AttributedString("    \(preview)"))
+            return Text(attributed)
         }
     }
 
-    private var visibleProject: Text? {
+    private var resolvedProjectName: String? {
         let name = SessionPresentation.projectName(from: session)
         switch name {
-        case "~": return Text("sessions.project.home").fontWeight(.semibold).foregroundStyle(Palette.sessionProject(selected: isSelected))
-        case "": return Text("sessions.project.unknown").fontWeight(.semibold).foregroundStyle(Palette.sessionProject(selected: isSelected))
-        default: return Text(verbatim: name).fontWeight(.semibold).foregroundStyle(Palette.sessionProject(selected: isSelected))
+        case "~": return String(localized: "sessions.project.home")
+        case "": return String(localized: "sessions.project.unknown")
+        default: return name
         }
     }
 

@@ -106,6 +106,51 @@ final class SessionUserPromptsTests: XCTestCase {
         XCTAssertEqual(merged.map(\.seq), [83, -2])
     }
 
+    func testMergedPromptsUseTimeRatherThanArrivalOrder() {
+        let host = [
+            RichMessage(seq: 11, role: "user", text: "18:06", timestamp: 366),
+            RichMessage(seq: 14, role: "user", text: "18:10", timestamp: 610),
+            RichMessage(seq: 18, role: "user", text: "18:27", timestamp: 1620),
+            RichMessage(seq: 21, role: "user", text: "18:42", timestamp: 2521),
+        ]
+        let loaded = [
+            RichMessage(seq: -1, role: "user", text: "18:05 earlier", timestamp: 302, localAfterSeq: 18),
+            RichMessage(seq: -2, role: "user", text: "18:05 later", timestamp: 340, localAfterSeq: 18),
+            RichMessage(seq: -3, role: "user", text: "18:42", timestamp: 2520, localAfterSeq: 18),
+            RichMessage(seq: 21, role: "user", text: "18:42", timestamp: 2521),
+        ]
+
+        let merged = ConversationMessagePolicy.userPrompts(loaded: loaded, session: host)
+        XCTAssertEqual(merged.map(\.seq), [-1, -2, 11, 14, 18, 21])
+    }
+
+    func testImagePromptShowsOnceWhenRuntimeStoresMediaSeparately() {
+        let earlier = RichMessage(seq: 146, role: "user", text: "Earlier prompt", timestamp: 294)
+        let echo = RichMessage(
+            seq: -1, role: "user", text: "Check this screenshot", delivery: .sent, timestamp: 301.8,
+            localAfterSeq: 146, localImageData: [Data([0xFF, 0xD8])]
+        )
+        let official = RichMessage(seq: 147, role: "user", text: echo.text, timestamp: 302)
+        let loaded = [earlier, echo, official]
+        for hostPrompts in [[], [earlier], [earlier, official]] {
+            let prompts = ConversationMessagePolicy.userPrompts(loaded: loaded, session: hostPrompts)
+            XCTAssertEqual(prompts.map(\.seq), [146, 147])
+        }
+        XCTAssertEqual(ConversationMessageMerge.combining([echo], with: [official]).map(\.seq), [-1, 147])
+    }
+
+    func testLoadedOnlyPromptsKeepEqualTimeOrderAndUntimedSlots() {
+        let messages = [
+            RichMessage(seq: 5, role: "user", text: "Second at time 100", timestamp: 100),
+            RichMessage(seq: 1, role: "user", text: "Late entry", timestamp: 300),
+            RichMessage(seq: 2, role: "user", text: "No time"),
+            RichMessage(seq: 3, role: "user", text: "First at time 100", timestamp: 100),
+            RichMessage(seq: 4, role: "user", text: "Invalid time", timestamp: .infinity),
+        ]
+
+        XCTAssertEqual(ConversationMessagePolicy.userPrompts(from: messages).map(\.seq), [3, 2, 5, 4, 1])
+    }
+
     func testHelloDecodesUserPromptsCapability() throws {
         let hello = try RemoteJSONDecoder.decode(HelloResponse.self, from: [
             "paired": true, "capabilities": ["user_prompts": true],

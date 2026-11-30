@@ -8,10 +8,26 @@ struct SessionModeRequest: Equatable {
     let mode: SessionDetailMode
 }
 
+#if os(macOS)
+private struct MacSessionTextScaleOverrideKey: EnvironmentKey {
+    static let defaultValue: CGFloat? = nil
+}
+
+extension EnvironmentValues {
+    var macSessionTextScaleOverride: CGFloat? {
+        get { self[MacSessionTextScaleOverrideKey.self] }
+        set { self[MacSessionTextScaleOverrideKey.self] = newValue }
+    }
+}
+#endif
+
 struct SessionDetailView: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(AppModel.self) private var appModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @Environment(\.macSessionTextScaleOverride) private var macSessionTextScaleOverride
+    #endif
     #if os(iOS)
     @Environment(\.colorScheme) private var colorScheme
     #endif
@@ -37,6 +53,7 @@ struct SessionDetailView: View {
         onModeChange: ((SessionDetailMode) -> Void)? = nil,
         metadataStore: SessionListStore? = nil,
         injectedStore: ConversationStore? = nil,
+        injectedImageLoader: ChatImageLoader? = nil,
         composerFocusRequest: Int = 0,
         onComposerFocusChange: ((Bool) -> Void)? = nil,
         scrollRequest: ChatScrollRequest? = nil,
@@ -48,6 +65,7 @@ struct SessionDetailView: View {
     ) {
         self.injectedStore = injectedStore
         _conversationStore = State(initialValue: injectedStore)
+        _imageLoader = State(initialValue: injectedImageLoader)
         self.composerFocusRequest = composerFocusRequest
         self.onComposerFocusChange = onComposerFocusChange
         self.scrollRequest = scrollRequest
@@ -284,12 +302,14 @@ struct SessionDetailView: View {
             guard !effectiveHostID.isEmpty else { return }
             appModel.followUpQueue.updateSnapshot(snapshot, hostID: effectiveHostID, sessionKey: sessionKey)
         }
+        #if os(iOS)
         .task(id: runtimeCatalogClientID) {
             // Invalidate before starting: a cancelled predecessor may still be
             // unwinding its RPC when a ready replacement task begins.
             runtimeCatalog.reset()
             await loadRuntimes()
         }
+        #endif
         .task(id: scrollRequest) {
             // A request made before this view existed (terminal → chat) waits
             // one frame for the timeline to lay out.
@@ -483,9 +503,9 @@ struct SessionDetailView: View {
         let hostID = appModel.selectedHost?.hostID
             ?? appModel.connectedHostID
             ?? ""
-        draftHostID = hostID
+        if draftHostID != hostID { draftHostID = hostID }
         if !didLoadDraft {
-            if let saved = ComposerDraftStore.load(hostID: hostID, sessionKey: session.key) {
+            if let saved = ComposerDraftStore.load(hostID: hostID, sessionKey: session.key), saved != draft {
                 draft = saved
             }
             didLoadDraft = true
@@ -495,9 +515,11 @@ struct SessionDetailView: View {
         if imageLoader == nil {
             imageLoader = ChatImageLoader(client: appModel.client, hostID: hostID, sessionKey: session.key)
         }
+        #if os(iOS)
         if fileLoader == nil {
             fileLoader = ChatFileLoader(client: appModel.client, hostID: hostID, sessionKey: session.key)
         }
+        #endif
         if let conversationStore { return conversationStore }
         let client = appModel.client
         let conv = ConversationStore(
@@ -540,7 +562,7 @@ struct SessionDetailView: View {
         #if os(iOS)
         CGFloat(liveChatZoomScale ?? appModel.mobileChatZoomScale)
         #else
-        appModel.sessionTextSize.scale
+        macSessionTextScaleOverride ?? appModel.sessionTextSize.scale
         #endif
     }
 
@@ -1156,8 +1178,8 @@ struct SessionDetailView: View {
         isActionBusy = true
         defer { isActionBusy = false }
         do {
-            let path = try await SessionActionsMenu.exportPath(sourceKey: sessionKey, client: client)
-            PlatformPasteboard.copy(path)
+            let content = try await SessionActionsMenu.exportClipboard(sourceKey: sessionKey, client: client)
+            PlatformPasteboard.copy(content)
             HapticFeedback.shared.emit(.success, operationID: operationID, scope: hapticScope)
             showTransientNotice(.exported)
         } catch {

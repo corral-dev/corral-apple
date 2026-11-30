@@ -189,11 +189,12 @@ final class MotionRecorder: NSObject {
 nonisolated final class MainThreadStallProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var stalls: [(at: Double, ms: Double)] = []
+    private var subThresholdDelays: [(at: Double, ms: Double)] = []
     private var running = false
     private var start = Date()
 
     func begin() {
-        lock.lock(); stalls = []; running = true; start = Date(); lock.unlock()
+        lock.lock(); stalls = []; subThresholdDelays = []; running = true; start = Date(); lock.unlock()
         Thread.detachNewThread { [self] in
             while true {
                 lock.lock(); let go = running; lock.unlock()
@@ -203,8 +204,11 @@ nonisolated final class MainThreadStallProbe: @unchecked Sendable {
                 DispatchQueue.main.async { done.signal() }
                 done.wait()
                 let late = Date().timeIntervalSince(posted) * 1000
+                let offset = posted.timeIntervalSince(start) * 1000
                 if late > 20 {
-                    lock.lock(); stalls.append((posted.timeIntervalSince(start) * 1000, late)); lock.unlock()
+                    lock.lock(); stalls.append((offset, late)); lock.unlock()
+                } else if late > 8 {
+                    lock.lock(); subThresholdDelays.append((offset, late)); lock.unlock()
                 }
                 Thread.sleep(forTimeInterval: 0.004)
             }
@@ -212,12 +216,32 @@ nonisolated final class MainThreadStallProbe: @unchecked Sendable {
     }
 
     func end() -> [String: Any] {
-        lock.lock(); running = false; let found = stalls; lock.unlock()
-        return [
+        end(splitAtMs: nil)
+    }
+
+    /// Returns the standard stall metrics plus optional split into pre/post
+    /// display stalls (stalls starting at or after `splitAtMs`) and >8 ms
+    /// sub-threshold delays so warm switches are visible below the 20 ms gate.
+    func end(splitAtMs: Double?) -> [String: Any] {
+        lock.lock()
+        running = false
+        let found = stalls
+        let sub = subThresholdDelays
+        lock.unlock()
+        var result: [String: Any] = [
             "mainStalls": found.map { "\(Int($0.at))+\(Int($0.ms))" },
             "maxMainStallMs": Int(found.map(\.ms).max() ?? 0),
             "mainStallTotalMs": Int(found.map(\.ms).reduce(0, +)),
         ]
+        if let splitAtMs, splitAtMs >= 0 {
+            let post = found.filter { $0.at >= splitAtMs }
+            result["postDisplayStalls"] = post.map { "\(Int($0.at))+\(Int($0.ms))" }
+            result["postDisplayMaxStallMs"] = Int(post.map(\.ms).max() ?? 0)
+            let allOver8 = found + sub
+            result["maxDelayOver8Ms"] = Int(allOver8.map(\.ms).max() ?? 0)
+            result["delaysOver8Ms"] = allOver8.map { "\(Int($0.at))+\(Int($0.ms))" }
+        }
+        return result
     }
 }
 

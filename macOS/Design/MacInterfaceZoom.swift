@@ -10,7 +10,8 @@ final class MacInterfaceZoom {
     static let step = 10
     private(set) var percentage: Int
     private(set) var persistenceFailed = false
-    private let fileURL: URL
+    @ObservationIgnored private let fileURL: URL
+    @ObservationIgnored private let ioQueue = DispatchQueue(label: "com.x0c.corral.interface-zoom", qos: .utility)
 
     var scale: CGFloat { CGFloat(percentage) / 100 }
     var canIncrease: Bool { percentage < Self.maximum }
@@ -31,13 +32,18 @@ final class MacInterfaceZoom {
         guard next != percentage || persistenceFailed else { return }
         let focus = MacZoomFocusSnapshot.capture()
         percentage = next
+        if persistenceFailed { persistenceFailed = false }
         focus?.restoreAfterLayout()
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(next).write(to: fileURL, options: .atomic)
-            persistenceFailed = false
-        } catch {
-            persistenceFailed = true
+        let url = fileURL
+        ioQueue.async { [weak self] in
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(next).write(to: url, options: .atomic)
+            } catch {
+                Task { @MainActor [weak self] in
+                    self?.persistenceFailed = true
+                }
+            }
         }
     }
 

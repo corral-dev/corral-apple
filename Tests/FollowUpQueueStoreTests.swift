@@ -6,6 +6,45 @@ final class FollowUpQueueStoreTests: XCTestCase {
     private let hostID = "host-1"
     private let sessionKey = "codex:session-1"
 
+    func testBackgroundReceiptWaitsForDeliveryAndSurvivesTransientQueryError() async throws {
+        var statusQueries = 0
+        try await FollowUpDeliveryReceipt.confirm(
+            ["status": "accepted"], timeout: .seconds(1), interval: .zero
+        ) {
+            statusQueries += 1
+            switch statusQueries {
+            case 1: throw RemoteClient.ConnectionError.notConnected
+            case 2: return ["status": "dispatching"]
+            default: return ["status": "delivered"]
+            }
+        }
+        XCTAssertEqual(statusQueries, 3)
+    }
+
+    func testBackgroundAcceptedReceiptCanBeRejectedOrRemainUnconfirmed() async {
+        do {
+            try await FollowUpDeliveryReceipt.confirm(
+                ["status": "accepted"], timeout: .seconds(1), interval: .zero
+            ) { ["receipt": ["status": "rejected", "detail": "Could not resume session"]] }
+            XCTFail("Acceptance alone cannot complete the queue item")
+        } catch CommandDeliveryError.rejected(let detail) {
+            XCTAssertEqual(detail, "Could not resume session")
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        do {
+            try await FollowUpDeliveryReceipt.confirm(
+                ["status": "dispatching"], timeout: .zero, interval: .zero
+            ) { XCTFail("No query after the deadline"); return [:] as [String: String] }
+            XCTFail("An expired receipt must leave the item reviewable")
+        } catch CommandDeliveryError.unconfirmed {
+            // Expected. No text was resubmitted.
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
     func testShouldQueueFollowUpTracksBusyWaitingSendingAndExistingQueue() {
         let store = FollowUpQueueStore(
             idleSettleDuration: .milliseconds(25),

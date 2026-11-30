@@ -18,6 +18,7 @@ final class State {
     var revision = 0
     var navigation = 0
     var focus = "b"
+    var acceptsActivationClicks = false
 }
 
 struct Fixture: View {
@@ -33,6 +34,9 @@ struct Fixture: View {
             Section("Today") {
                 ForEach(state.rows, id: \.self) { key in
                     Text("Session \(key) / \(state.revision)")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.interaction, Rectangle())
+                        .allowsWindowActivationEvents(state.acceptsActivationClicks ? true : nil)
                         .background(NativeSidebarSelection(selectedState: {
                             guard state.rows.contains(key) else { return nil }
                             return state.selection.contains(key)
@@ -80,7 +84,22 @@ struct Fixture: View {
             precondition(keys() == expected, "\(label): native \(keys()) != \(expected)")
             print("PASS \(label): model/native \(expected.sorted())")
         }
+        func expectActivationClicks(_ accepted: Bool) {
+            let outline = table()
+            let results = descendants(host).compactMap {
+                ($0 as? NativeSidebarSelection.SelectionAppearanceView)?.debugAcceptsActivationClick(in: outline)
+            }
+            precondition(!window.isKeyWindow && !NSApp.isActive, "Fixture must start inactive")
+            precondition(results.count == state.rows.count && results.allSatisfy { $0 == accepted },
+                         "Expected acceptsFirstMouse=\(accepted) on mounted cells; got \(results)")
+            print("PASS mounted native row hit targets accept activation clicks: \(accepted)")
+        }
         expect("initial current session", ["b"])
+        expectActivationClicks(false)
+        state.acceptsActivationClicks = true
+        state.generation += 1
+        expect("activation opt-in preserves current selection", ["b"])
+        expectActivationClicks(true)
         let responder = window.firstResponder
         let offset = table().enclosingScrollView!.contentView.bounds.origin
         table().selectRowIndexes([], byExtendingSelection: false)

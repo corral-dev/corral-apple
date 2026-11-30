@@ -15,18 +15,26 @@ struct MarkdownFileViewerInspection: View {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let rootURL = dir.appendingPathComponent("CORE_PROFILE.md")
         let domainURL = dir.appendingPathComponent("DOMAIN_RULES.md")
+        let assetsDir = dir.appendingPathComponent("assets", isDirectory: true)
+        try? FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        let sampleImageURL = assetsDir.appendingPathComponent("architecture.png")
+        if let pngData = Self.makeSampleImagePNG() {
+            try? pngData.write(to: sampleImageURL, options: .atomic)
+        }
 
         let rootMarkdown = """
         # Core Profile
 
         Owner profile for **Corral** remote workflows. See [Remote Guide](https://example.com/docs) for external references or open [Domain Rules](DOMAIN_RULES.md#L5) in Layer 2.
 
+        ![Architecture diagram](assets/architecture.png)
+
         ## Domain Rules
 
         - Keep native iOS controls (`Button(role: .close)`)
         - [x] Intercept `file://` and relative path links
         - [x] Support multi-layer document navigation with back stack
-        - [ ] Inline image previews inside local folders
+        - [x] Inline image previews inside local folders
 
         > Remote files are downloaded over the data plane with hop-chain containment checks.
 
@@ -95,6 +103,33 @@ struct MarkdownFileViewerInspection: View {
             "DOMAIN_RULES.md": domainLoaded,
             "CORE_PROFILE.md": rootLoaded,
         ]
+    }
+
+    private static func makeSampleImagePNG() -> Data? {
+        let size = CGSize(width: 640, height: 240)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { ctx in
+            UIColor.systemIndigo.withAlphaComponent(0.16).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let card = CGRect(x: 32, y: 36, width: 576, height: 168)
+            let path = UIBezierPath(roundedRect: card, cornerRadius: 20)
+            UIColor.systemBlue.setFill()
+            path.fill()
+            let title = "Embedded Markdown Image" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 32, weight: .semibold),
+                .foregroundColor: UIColor.white,
+            ]
+            let textSize = title.size(withAttributes: attrs)
+            title.draw(
+                at: CGPoint(
+                    x: card.midX - textSize.width / 2,
+                    y: card.midY - textSize.height / 2
+                ),
+                withAttributes: attrs
+            )
+        }
+        return image.pngData()
     }
 
     var body: some View {

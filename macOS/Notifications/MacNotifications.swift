@@ -26,8 +26,8 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var ledgerLoadTask: Task<NotificationLedger?, Never>?
     @ObservationIgnored private let ledgerWriter = DispatchQueue(label: "com.x0c.corral.notification-ledger", qos: .utility)
     @ObservationIgnored private let center = UNUserNotificationCenter.current()
-    @ObservationIgnored private var ledgerURL: URL { AppStorageLocation.appDirectory.appendingPathComponent("notification-ledger.json") }
-    @ObservationIgnored private var preferencesURL: URL { AppStorageLocation.appDirectory.appendingPathComponent("notifications.json") }
+    @ObservationIgnored private lazy var ledgerURL: URL = AppStorageLocation.appDirectory.appendingPathComponent("notification-ledger.json", isDirectory: false)
+    @ObservationIgnored private lazy var preferencesURL: URL = AppStorageLocation.appDirectory.appendingPathComponent("notifications.json", isDirectory: false)
 
     private override init() {
         super.init()
@@ -39,6 +39,10 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
             aborted = values["aborted"] ?? true
             transient = values["transient"] ?? false
         }
+    }
+
+    private func startLedgerPreloadIfNeeded() {
+        guard !ledgerLoaded, ledgerLoadTask == nil else { return }
         let url = ledgerURL
         ledgerLoadTask = Task.detached(priority: .utility) {
             guard let data = try? Data(contentsOf: url) else { return nil }
@@ -48,6 +52,7 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     private func ensureLedgerLoaded() async {
         guard !ledgerLoaded else { return }
+        startLedgerPreloadIfNeeded()
         if let saved = await ledgerLoadTask?.value {
             ledger.merge(saved)
         }
@@ -55,28 +60,46 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         ledgerLoadTask = nil
     }
 
+    /// Returns the already-bootstrapped feed for `hostID`, allowing Frame 0 to
+    /// mount `MacSidebar` synchronously without a transient `ProgressView`.
+    func existingFeed(for hostID: String) -> HostSessionFeed? {
+        guard let feed, feed.host.hostID == hostID else { return nil }
+        return feed
+    }
+
     func configure(model: AppModel) {
+        let alreadyConfigured = self.model === model
         self.model = model
         center.delegate = self
-        Task.detached(priority: .utility) { Self.installSounds() }
-        let reply = UNTextInputNotificationAction(
-            identifier: "REPLY", title: String(localized: "composer.send"), options: [.foreground],
-            textInputButtonTitle: String(localized: "composer.send"),
-            textInputPlaceholder: String(localized: "composer.placeholder")
-        )
-        center.setNotificationCategories([UNNotificationCategory(
-            identifier: "CORRAL_WAITING", actions: [reply], intentIdentifiers: [], options: []
-        )])
-        Task {
-            await refreshAuthorization()
-            if let request = pendingOpen.request {
-                await open(hostID: request.hostID, key: request.sessionKey)
-            }
+        guard !alreadyConfigured else { return }
+        applyAppIconBadge(feed?.listStore.appIconBadgeCount ?? 0)
+        if let request = pendingOpen.request {
+            Task { await open(hostID: request.hostID, key: request.sessionKey) }
+        }
+        // Defer non-critical sound verification, category registration, authorization
+        // query, and 340KB ledger decode past initial launch rendering.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled, let self else { return }
+            let reply = UNTextInputNotificationAction(
+                identifier: "REPLY", title: String(localized: "composer.send"), options: [.foreground],
+                textInputButtonTitle: String(localized: "composer.send"),
+                textInputPlaceholder: String(localized: "composer.placeholder")
+            )
+            self.center.setNotificationCategories([UNNotificationCategory(
+                identifier: "CORRAL_WAITING", actions: [reply], intentIdentifiers: [], options: []
+            )])
+            self.startLedgerPreloadIfNeeded()
+            Task.detached(priority: .background) { Self.installSounds() }
+            await self.refreshAuthorization()
         }
     }
 
     func refreshAuthorization() async {
-        authorization = await center.notificationSettings().authorizationStatus
+        let next = await center.notificationSettings().authorizationStatus
+        if authorization != next {
+            authorization = next
+        }
     }
 
     func setEnabled(_ value: Bool) async {
@@ -100,13 +123,19 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// Non-blocking cache-first feed bootstrap: loads cached sessions synchronously
     /// while network activation proceeds in the background `ready` task.
     func startSessionFeed(host: HostInfo, model: AppModel) -> (feed: HostSessionFeed, ready: Task<Void, Never>) {
-        if let feed, feed.host.hostID == host.hostID, feed.isActive,
-           model.client?.reconnectHost?.hostID == host.hostID,
-           feedClientIdentity == model.clientIdentity {
-            return (feed, startTask ?? Task {})
+        if let feed, feed.host.hostID == host.hostID {
+            // Reuse an already-bootstrapped launch feed while its initial connect/watch
+            // task is in flight, or when still bound to the same active client.
+            if let startTask, feedClientIdentity == nil || feedClientIdentity == model.clientIdentity {
+                let sameOrUnboundClient = model.client == nil
+                    || model.client?.reconnectHost?.hostID == host.hostID
+                if sameOrUnboundClient {
+                    return (feed, startTask)
+                }
+            }
         }
         let previous = feed
-        stopFeed()
+        deactivateFeed()
         // Never block a machine switch on the old feed's unwatch RPC: bound
         // the wait and let the new feed activate immediately. Different hosts
         // subscribe on independent channels, so teardown and activation may overlap.
@@ -127,7 +156,8 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
             await self.deliver(session, kind: kind, hostID: host.hostID)
         }
         current.loadCacheIfNeeded()
-        let task = Task { [weak self] in
+        observeAppIconBadge(for: current)
+        let task = Task(priority: .userInitiated) { [weak self] in
             await current.activate(appModel: model)
             guard let self, self.feed === current else { return }
             self.feedClientIdentity = model.clientIdentity
@@ -144,7 +174,32 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         return current
     }
 
+    private func observeAppIconBadge(for current: HostSessionFeed) {
+        guard feed === current else { return }
+        let count = withObservationTracking {
+            current.listStore.appIconBadgeCount
+        } onChange: { [weak self, weak current] in
+            // Observation fires before the write. Re-arm on the main actor and
+            // read the latest count, ignoring callbacks from a replaced feed.
+            Task { @MainActor in
+                guard let current else { return }
+                self?.observeAppIconBadge(for: current)
+            }
+        }
+        applyAppIconBadge(count)
+    }
+
+    private func applyAppIconBadge(_ count: Int) {
+        // The feed can bootstrap before SwiftUI has finished launching AppKit.
+        NSApp?.dockTile.badgeLabel = count > 0 ? count.formatted() : nil
+    }
+
     func stopFeed() {
+        deactivateFeed()
+        applyAppIconBadge(0)
+    }
+
+    private func deactivateFeed() {
         startTask?.cancel()
         feedTask?.cancel()
         feed?.deactivate()
@@ -201,9 +256,12 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         let directory = library.appendingPathComponent("Sounds", isDirectory: true)
         try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
         for sound in NotificationSound.allCases {
-            guard let source = Bundle.main.url(forResource: sound.fileName, withExtension: nil),
-                  let data = try? Data(contentsOf: source) else { continue }
+            guard let source = Bundle.main.url(forResource: sound.fileName, withExtension: nil) else { continue }
             let target = directory.appendingPathComponent(sound.fileName)
+            let sourceSize = (try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
+            let targetSize = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -2
+            if sourceSize > 0 && sourceSize == targetSize { continue }
+            guard let data = try? Data(contentsOf: source) else { continue }
             if (try? Data(contentsOf: target)) != data { try? data.write(to: target, options: .atomic) }
         }
     }
@@ -238,15 +296,25 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     func resolvePending(feed: HostSessionFeed, workspace: MacWorkspace) async {
         guard let request = pendingOpen.request, request.hostID == feed.host.hostID,
-              let model, model.isConnected(to: feed.host), let client = model.client else { return }
+              workspace.hostID == request.hostID else { return }
         let ticket = pendingOpen.ticket
-        do {
-            let session: SessionSummary
-            if let cached = feed.listStore.session(for: request.sessionKey) { session = cached }
-            else {
-                session = try await client.call(WireProtocol.mSessionGet,
-                    params: ["key": request.sessionKey], as: SessionSummary.self)
+        feed.loadCacheIfNeeded()
+        // Open cached sessions immediately without waiting for network reconnect.
+        if let cached = feed.listStore.session(for: request.sessionKey) {
+            guard ActiveRuntimeVisibility.isListVisible(cached) else {
+                pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
+                failure = String(localized: "notification.unavailable")
+                return
             }
+            feed.listStore.rememberOpened(cached)
+            workspace.open(cached.key, sessions: feed.listStore.windowSessions, takeKeys: true)
+            pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
+            return
+        }
+        guard let model, model.isConnected(to: feed.host), let client = model.client else { return }
+        do {
+            let session = try await client.call(WireProtocol.mSessionGet,
+                params: ["key": request.sessionKey], as: SessionSummary.self)
             guard ticket == pendingOpen.ticket, model.client === client,
                   model.isConnected(to: feed.host), workspace.hostID == request.hostID else { return }
             guard ActiveRuntimeVisibility.isListVisible(session) else {
@@ -254,14 +322,19 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
                 failure = String(localized: "notification.unavailable")
                 return
             }
+            if session.key != request.sessionKey {
+                feed.listStore.migrateSession(from: request.sessionKey, to: session.key)
+            }
             feed.listStore.patchSession(session)
             feed.listStore.rememberOpened(session)
             workspace.open(session.key, sessions: feed.listStore.windowSessions, takeKeys: true)
             pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
         } catch {
             guard ticket == pendingOpen.ticket, model.client === client else { return }
-            pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
-            failure = String(localized: "notification.unavailable")
+            if NotificationReply.classifyLookupError(error) == .unavailable {
+                pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
+                failure = String(localized: "notification.unavailable")
+            }
         }
     }
 

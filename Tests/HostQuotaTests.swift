@@ -134,4 +134,63 @@ struct HostQuotaTests {
         HostStore.shared.removeHost(hostID: hostID)
         #expect(HostQuotaCache.load(hostID: hostID) == nil)
     }
+
+    @Test("SubswapSnapshot.latestUpdatedAt prefers latest account cachedAt over generatedAt")
+    func latestUpdatedAtResolution() {
+        let older = Date(timeIntervalSince1970: 1_764_150_000)
+        let newer = Date(timeIntervalSince1970: 1_764_150_120)
+        let generated = Date(timeIntervalSince1970: 1_764_150_300)
+
+        let withAccounts = SubswapSnapshot(
+            generatedAt: generated,
+            providerOrder: ["claude"],
+            accounts: [
+                AccountSnapshot(
+                    id: "a1",
+                    provider: "claude",
+                    providerDisplayName: "Claude",
+                    displayLabel: "a1",
+                    active: true,
+                    billing: "subscription",
+                    manualOnly: false,
+                    fetchState: "ready",
+                    cachedAt: older,
+                    quotas: []
+                ),
+                AccountSnapshot(
+                    id: "a2",
+                    provider: "claude",
+                    providerDisplayName: "Claude",
+                    displayLabel: "a2",
+                    active: false,
+                    billing: "subscription",
+                    manualOnly: false,
+                    fetchState: "ready",
+                    cachedAt: newer,
+                    quotas: []
+                ),
+            ]
+        )
+        #expect(withAccounts.latestUpdatedAt == newer)
+
+        let noCachedAt = SubswapSnapshot(
+            generatedAt: generated,
+            providerOrder: [],
+            accounts: []
+        )
+        #expect(noCachedAt.latestUpdatedAt == generated)
+        #expect(SubswapSnapshot.empty.latestUpdatedAt == nil)
+    }
+
+    @Test("QuotaTimestampFormatter formats just-now, minutes-ago, and clock times")
+    func quotaTimestampFormatting() {
+        let now = Date(timeIntervalSince1970: 1_764_150_000)
+        let justNow = QuotaTimestampFormatter.label(for: now.addingTimeInterval(-12), now: now)
+        let fiveMin = QuotaTimestampFormatter.label(for: now.addingTimeInterval(-305), now: now)
+        let twoHours = QuotaTimestampFormatter.label(for: now.addingTimeInterval(-7_200), now: now)
+        #expect(!justNow.isEmpty)
+        #expect(fiveMin.contains("5"))
+        #expect(!twoHours.isEmpty)
+        #expect(justNow != fiveMin)
+    }
 }

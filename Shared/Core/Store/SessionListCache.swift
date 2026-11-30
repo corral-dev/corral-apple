@@ -19,6 +19,19 @@ enum SessionListCache {
         return SessionListWriter.shared.load(at: url)
     }
 
+    /// Decode the persisted snapshot off-main during early process launch so the
+    /// first frame's synchronous `load(hostID:)` hits memory in microseconds.
+    nonisolated static func preload(hostID: String) {
+        let safe = String(hostID.map { character in
+            character.isLetter || character.isNumber || character == "-" ? character : "_"
+        })
+        guard !safe.isEmpty,
+              let folder = AppStorageLocation.appDirectoryIfAvailable?
+                  .appendingPathComponent("session-lists", isDirectory: true) else { return }
+        let url = folder.appendingPathComponent("\(safe).json")
+        SessionListWriter.shared.preload(at: url)
+    }
+
     static func save(hostID: String, snapshot: SessionListSnapshot) {
         guard let url = fileURL(hostID: hostID) else { return }
         SessionListWriter.shared.schedule(snapshot, at: url)
@@ -59,13 +72,29 @@ nonisolated final class SessionListWriter: @unchecked Sendable {
     private let readQueue = DispatchQueue(label: "com.x0c.corral.session-lists.read", qos: .utility)
     private let lock = NSLock()
     private var pending: [URL: Pending] = [:]
+    private var preloaded: [URL: SessionListSnapshot] = [:]
     private var revision: UInt64 = 0
     private var drainScheduled = false
+
+    func preload(at url: URL) {
+        lock.lock()
+        let alreadyHave = pending[url] != nil || preloaded[url] != nil
+        lock.unlock()
+        guard !alreadyHave else { return }
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(SessionListSnapshot.self, from: data) else { return }
+        lock.lock()
+        if pending[url] == nil {
+            preloaded[url] = decoded
+        }
+        lock.unlock()
+    }
 
     func schedule(_ snapshot: SessionListSnapshot, at url: URL) {
         lock.lock()
         revision &+= 1
         pending[url] = Pending(snapshot: snapshot, revision: revision)
+        preloaded[url] = nil
         let needsDrain = !drainScheduled
         drainScheduled = true
         lock.unlock()
@@ -77,8 +106,10 @@ nonisolated final class SessionListWriter: @unchecked Sendable {
     func load(at url: URL) -> SessionListSnapshot? {
         lock.lock()
         let snapshot = pending[url]?.snapshot
+        let cached = preloaded.removeValue(forKey: url)
         lock.unlock()
         if let snapshot { return snapshot }
+        if let cached { return cached }
         return readQueue.sync {
             guard let data = try? Data(contentsOf: url) else { return nil }
             return try? JSONDecoder().decode(SessionListSnapshot.self, from: data)
@@ -88,6 +119,7 @@ nonisolated final class SessionListWriter: @unchecked Sendable {
     func remove(at url: URL) {
         lock.lock()
         pending[url] = nil
+        preloaded[url] = nil
         lock.unlock()
         // An older in-flight write must finish before unpairing deletes the file.
         queue.sync { try? FileManager.default.removeItem(at: url) }

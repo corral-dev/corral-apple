@@ -55,6 +55,28 @@ final class RemoteClientLifecycleTests: XCTestCase {
         }
     }
 
+    func testPromptNavigationDiagnosticsRecordStageWithoutPayloads() throws {
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 3, count: 32))
+        defer { client.disconnect() }
+        let stream = UUID(), request = UUID()
+        client.traceTerminal(
+            TerminalDiagnosticContext(streamID: stream, operation: .prompt, requestID: request,
+                result: .failed, attempt: 1, snapshotRevision: 4),
+            durationMs: 18.5,
+            error: nil,
+            stage: "prompt_host_unavailable"
+        )
+        let report = client.diagnostics.report(state: client.diagnosticState)
+        let encoded = try JSONEncoder().encode(report)
+        let decoded = try JSONDecoder().decode(ClientDiagnosticReport.self, from: encoded)
+        let record = try XCTUnwrap(decoded.events.last)
+        XCTAssertEqual(record.event, .terminal)
+        XCTAssertEqual(record.stage, "prompt_host_unavailable")
+        XCTAssertEqual(record.terminal?.operation, .prompt)
+        XCTAssertEqual(record.terminal?.result, .failed)
+        XCTAssertEqual(record.terminal?.requestID, request)
+    }
+
     func testSlowRequestCarriesMethod() {
         let recorder = ClientDiagnostics()
         recorder.trackPending([7: "session.watch"])

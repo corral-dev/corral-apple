@@ -4,13 +4,13 @@ import SwiftUI
 
 /// Debug-only acceptance through the public native menu and Settings action.
 struct MacUpdateInspection: ViewModifier {
-    @Environment(\.openSettings) private var openSettings
+    let commands: MacCommandCenter
 
     func body(content: Content) -> some View {
         content.task {
             let arguments = CommandLine.arguments
             if arguments.contains("-CorralInspectUpdateSettings") {
-                openSettings()
+                commands.openSettings(pane: .general)
             }
             if arguments.contains("-CorralInspectUpdateCheck") {
                 try? await Task.sleep(for: .seconds(1))

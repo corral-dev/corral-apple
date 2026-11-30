@@ -6,7 +6,20 @@ import SwiftUI
 @MainActor
 @Observable
 final class MacPaneLifetime {
-    private(set) var isPresented = false
+    /// Non-observed for chat panes so hiding/revealing a warm surface never
+    /// invalidates its nested SwiftUI view graph or marks `deferredLayout`.
+    @ObservationIgnored private(set) var isPresented = false
+    /// Observed only by `MacTerminalPaneSlot` when a pane has actually visited
+    /// terminal mode; chat-only panes never write or observe it.
+    private(set) var terminalIsPresented = false
+    @ObservationIgnored var tracksTerminalPresentation = false {
+        didSet {
+            if tracksTerminalPresentation, terminalIsPresented != isPresented {
+                terminalIsPresented = isPresented
+            }
+        }
+    }
+    @ObservationIgnored var onPresentationChange: ((Bool) -> Void)?
     @ObservationIgnored private weak var store: ConversationStore?
     @ObservationIgnored private var suspension: Task<Void, Never>?
     @ObservationIgnored private var lease = 0
@@ -18,12 +31,20 @@ final class MacPaneLifetime {
     func present() -> Int {
         lease &+= 1
         isPresented = true
+        if tracksTerminalPresentation, !terminalIsPresented {
+            terminalIsPresented = true
+        }
+        onPresentationChange?(true)
         return lease
     }
 
     func suspend(lease: Int) {
         guard self.lease == lease, isPresented else { return }
         isPresented = false
+        if tracksTerminalPresentation, terminalIsPresented {
+            terminalIsPresented = false
+        }
+        onPresentationChange?(false)
         guard let store else { return }
         let previous = suspension
         suspension = Task {
@@ -67,10 +88,10 @@ extension EnvironmentValues {
 /// remain hidden at their measured size and suspend their subscriptions.
 @MainActor
 final class MacPaneSurfaceCache {
-    static let maxDormant = 4
-    /// Aggregate warm-pane payload. Four panes under their individual 4 MiB
-    /// limits could otherwise retain 16 MiB of tool bodies and prompts.
-    static let maxDormantBytes = 12 * 1024 * 1024
+    static let maxDormant = 8
+    /// Aggregate warm-pane payload across retained dormant panes; immediately
+    /// released under system memory pressure.
+    static let maxDormantBytes = 24 * 1024 * 1024
 
     final class Entry {
         let lifetime = MacPaneLifetime()
@@ -82,6 +103,9 @@ final class MacPaneSurfaceCache {
         /// Bounded by `retainedKeys` (visible + at most `maxDormant` eligible);
         /// eviction and host reset release them with the entry.
         var store: ConversationStore?
+        /// Type-erased `ChatImageLoader` retained with the entry so cold mounts
+        /// supply a non-nil loader on frame 0 without triggering a renderKey reflow.
+        var imageLoaderStorage: AnyObject?
         /// The conversation's native text network (glyphs, views,
         /// measurements), owned here instead of by a view so teardown keeps
         /// it. Released with the entry.
@@ -104,6 +128,10 @@ final class MacPaneSurfaceCache {
         }
     }
     private var entries: [String: Entry] = [:]
+    /// Optional factory configured by `MacWorkspace` so cold mounts hydrate
+    /// their `ConversationStore` before constructing `MacPaneView`, skipping an
+    /// empty `ProgressView` frame and redundant SwiftUI layout pass.
+    var makeStore: ((SessionSummary, AppModel, SessionListStore?) -> ConversationStore)?
 
     func entry(for key: String) -> Entry {
         if let entry = entries[key] { return entry }
@@ -131,14 +159,25 @@ final class MacPaneSurfaceCache {
             window.makeFirstResponder(nil)
         }
         entry.lifetime.suspend(lease: lease)
+        #if DEBUG
+        let hideStart = ContinuousClock.now
         entry.view.isHidden = true
+        MacSwitchPhaseTimers.recordHide(hideStart.duration(to: .now))
+        #else
+        entry.view.isHidden = true
+        #endif
         if keepingMounted {
-            entry.document?.releaseDetachedViews()
+            // Defer detached-view cleanup off the active switch frame.
+            DispatchQueue.main.async { [weak entry] in
+                guard let entry, !entry.lifetime.isPresented, entry.view.isHidden else { return }
+                entry.document?.releaseDetachedViews()
+            }
         } else {
             entry.view.removeFromSuperview()
             entry.view.rootView = AnyView(EmptyView())
             entry.configuration = nil
             entry.store = nil
+            entry.imageLoaderStorage = nil
             entry.document = nil
             if entries[key] === entry { entries[key] = nil }
         }
@@ -237,8 +276,9 @@ class MacPaneHostingView: NSHostingView<AnyView>, MacSessionContextMenuProviding
 struct MacPaneSurface: NSViewRepresentable {
     @Environment(AppModel.self) private var appModel
     @Environment(MacWorkspace.self) private var workspace
+    @Environment(HostWorkflowFeed.self) private var workflowFeed: HostWorkflowFeed?
+    @Environment(HostSessionFeed.self) private var sessionFeed: HostSessionFeed?
     @Environment(\.interfaceScale) private var interfaceScale
-    @Environment(\.macVisiblePaneKeys) private var visibleKeys
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
@@ -253,17 +293,18 @@ struct MacPaneSurface: NSViewRepresentable {
     var allowsClose = true
     var autoFocusComposer = false
     var isPresented = true
+    /// Known split slot size for cold mounts so first layout starts at the
+    /// final pane width instead of (0, 0).
+    var estimatedSize: CGSize = .zero
     struct Configuration: Equatable {
         let session: SessionSummary
         let client: ObjectIdentifier?
         let metadata: ObjectIdentifier?
+        let workflowFeed: ObjectIdentifier?
+        let sessionFeed: ObjectIdentifier?
         let allowsClose: Bool
         let autoFocusComposer: Bool
         let interfaceScale: CGFloat
-        /// Excluded from equality: a pane add/remove must not rebuild every
-        /// visible pane's root view. Pane content reads focus and the live
-        /// pane roster from the workspace, so it needs no rebuilt root.
-        let visibleKeys: [String]
         let colorScheme: ColorScheme
         let locale: Locale
         let calendar: Calendar
@@ -273,24 +314,6 @@ struct MacPaneSurface: NSViewRepresentable {
         let controlSize: ControlSize
         let dynamicTypeSize: DynamicTypeSize
         let reduceMotion: Bool
-
-        static func == (lhs: Configuration, rhs: Configuration) -> Bool {
-            lhs.session == rhs.session
-                && lhs.client == rhs.client
-                && lhs.metadata == rhs.metadata
-                && lhs.allowsClose == rhs.allowsClose
-                && lhs.autoFocusComposer == rhs.autoFocusComposer
-                && lhs.interfaceScale == rhs.interfaceScale
-                && lhs.colorScheme == rhs.colorScheme
-                && lhs.locale == rhs.locale
-                && lhs.calendar == rhs.calendar
-                && lhs.timeZone == rhs.timeZone
-                && lhs.layoutDirection == rhs.layoutDirection
-                && lhs.font == rhs.font
-                && lhs.controlSize == rhs.controlSize
-                && lhs.dynamicTypeSize == rhs.dynamicTypeSize
-                && lhs.reduceMotion == rhs.reduceMotion
-        }
     }
 
     final class Coordinator {
@@ -344,11 +367,17 @@ struct MacPaneSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let coordinator = context.coordinator
         let entry = coordinator.entry
-        let mount = Mount(frame: NSRect(origin: .zero, size: entry.view.bounds.size))
+        let initialSize = entry.view.bounds.size.width > 1 && entry.view.bounds.size.height > 1
+            ? entry.view.bounds.size
+            : (estimatedSize.width > 1 && estimatedSize.height > 1 ? estimatedSize : entry.view.bounds.size)
+        let mount = Mount(frame: NSRect(origin: .zero, size: initialSize))
         mount.workspace = workspace
         mount.entry = entry
         mount.key = session.key
         // Never attach a width-tracking native text network to a zero frame.
+        if entry.view.bounds.size.width <= 1, initialSize.width > 1 {
+            entry.view.frame = NSRect(origin: .zero, size: initialSize)
+        }
         entry.view.removeFromSuperview()
         mount.addSubview(entry.view)
         update(coordinator)
@@ -383,12 +412,30 @@ struct MacPaneSurface: NSViewRepresentable {
                                   lease: coordinator.lease, keepingMounted: true)
     }
 
+    private static func prepareTextViewsForReveal(_ view: NSView) {
+        if let tv = view as? MacDirectMessageTextView {
+            tv.configureAsyncBackingLayer()
+        }
+        for sub in view.subviews {
+            prepareTextViewsForReveal(sub)
+        }
+    }
+
     private func update(_ coordinator: Coordinator) {
         let entry = coordinator.entry
         if isPresented, !entry.lifetime.isPresented {
             coordinator.cache.present(entry)
             coordinator.lease = entry.lease
+            if entry.view.window != nil, entry.view.bounds.width > 1 {
+                Self.prepareTextViewsForReveal(entry.view)
+            }
+            #if DEBUG
+            let revealStart = ContinuousClock.now
             entry.view.isHidden = false
+            MacSwitchPhaseTimers.recordReveal(revealStart.duration(to: .now))
+            #else
+            entry.view.isHidden = false
+            #endif
         } else if isPresented, coordinator.lease != entry.lease {
             // A renamed pane's new mount adopts the presented host; its old
             // mount is dismantled and must not keep the hiding lease.
@@ -400,8 +447,9 @@ struct MacPaneSurface: NSViewRepresentable {
         let configuration = Configuration(
             session: session, client: appModel.clientIdentity,
             metadata: metadataStore.map(ObjectIdentifier.init),
+            workflowFeed: workflowFeed.map(ObjectIdentifier.init), sessionFeed: sessionFeed.map(ObjectIdentifier.init),
             allowsClose: allowsClose, autoFocusComposer: autoFocusComposer,
-            interfaceScale: interfaceScale, visibleKeys: visibleKeys, colorScheme: colorScheme,
+            interfaceScale: interfaceScale, colorScheme: colorScheme,
             locale: locale, calendar: calendar, timeZone: timeZone, layoutDirection: layoutDirection,
             font: font, controlSize: controlSize, dynamicTypeSize: dynamicTypeSize, reduceMotion: reduceMotion)
         guard entry.configuration != configuration else { return }
@@ -415,14 +463,21 @@ struct MacPaneSurface: NSViewRepresentable {
                 .environment(workspace)
                 .environment(\.locale, menuLocale))
         }
+        let initialWidth = estimatedSize.width > 1 ? estimatedSize.width : (entry.lastFrame?.width ?? 0)
+        if entry.store == nil || (appModel.clientIdentity != nil && entry.store?.clientIdentity != appModel.clientIdentity),
+           let created = coordinator.cache.makeStore?(session, appModel, metadataStore) {
+            entry.store = created
+            entry.lifetime.bind(created)
+        }
         entry.view.rootView = AnyView(MacPaneView(session: session, metadataStore: metadataStore,
                     allowsClose: allowsClose, autoFocusComposer: autoFocusComposer,
-                    retainedStore: entry.store?.clientIdentity == appModel.clientIdentity ? entry.store : nil,
-                    retainedPaneWidth: entry.lastFrame?.width ?? 0)
+                    retainedStore: entry.store?.clientIdentity == appModel.clientIdentity || appModel.clientIdentity == nil ? entry.store : nil,
+                    retainedPaneWidth: initialWidth)
             .environment(appModel)
             .environment(workspace)
+            .environment(workflowFeed)
+            .environment(sessionFeed)
             .environment(\.macPaneLifetime, entry.lifetime)
-            .environment(\.macVisiblePaneKeys, visibleKeys)
             .environment(\.interfaceScale, interfaceScale)
             .environment(\.colorScheme, colorScheme)
             .environment(\.locale, locale)
@@ -434,3 +489,35 @@ struct MacPaneSurface: NSViewRepresentable {
             .environment(\.dynamicTypeSize, dynamicTypeSize))
     }
 }
+
+#if DEBUG
+/// Lightweight unsampled attribution of native hide/reveal work per switch.
+@MainActor
+enum MacSwitchPhaseTimers {
+    static var totalHideMs: Double = 0
+    static var totalRevealMs: Double = 0
+    static var totalHideCount: Int = 0
+    static var totalRevealCount: Int = 0
+
+    static func reset() {
+        totalHideMs = 0
+        totalRevealMs = 0
+        totalHideCount = 0
+        totalRevealCount = 0
+    }
+
+    static func recordHide(_ duration: Duration) {
+        totalHideMs += milliseconds(duration)
+        totalHideCount &+= 1
+    }
+
+    static func recordReveal(_ duration: Duration) {
+        totalRevealMs += milliseconds(duration)
+        totalRevealCount &+= 1
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
+    }
+}
+#endif

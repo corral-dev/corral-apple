@@ -83,6 +83,7 @@ let package = Package(
                 "HandshakeRaceTests.swift",
                 "HostCustomNameTests.swift",
                 "HostQuotaTests.swift",
+                "PluginModelsTests.swift",
                 "LanDiscoveryTests.swift",
                 "NativeQuestionTests.swift",
                 "NotificationLedgerTests.swift",
@@ -119,6 +120,7 @@ let package = Package(
                 "TerminalColorSchemeTests.swift",
                 "TerminalInputPassiveTests.swift",
                 "ClientPerformanceTests.swift",
+                "WorkflowGraphLayoutTests.swift",
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),

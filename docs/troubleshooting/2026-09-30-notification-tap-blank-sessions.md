@@ -68,9 +68,55 @@ still returns it from a direct `session.get`:
   visibility-matrix cases (five actives, case-insensitivity, unknown/nil
   fallback stay visible).
 
+## Split-container ownership & instant navigation (2026-11-29)
+
+Root-cause audit of delayed and "only navigates after returning to session list"
+notification taps identified three structural defects in the 2026-09-30 design:
+1. Gating session-leg routing on `SessionListView.isActiveList`: on iPhone's
+   collapsed `NavigationSplitView`, opening any conversation triggers
+   `SessionListView.onDisappear`, setting `isActiveList = false`. Tapping a
+   notification while inside another conversation (or behind a sheet) was
+   ignored until the user manually tapped Back to return to the list; tapping a
+   notification for the already-open session stayed unconsumed and yanked the
+   user back in when they pressed Back.
+2. Async cache hydration and list-first boot: `SessionSplitView` initialized
+   `selection = nil` and deferred `loadCacheIfNeeded()` to `SessionListView`'s
+   async `bootstrap()`, causing every cold-launch or cross-host tap to flash the
+   session list first.
+3. Uncached sessions blocked on `sessions.list`: `SessionListView` did not
+   observe `connectedHostID` directly and refused to navigate until the full
+   `sessions.list` RPC finished.
+
+Correction: move the session leg from `SessionListView` into the always-mounted
+`SessionSplitView`, bind `NavigationSplitView(columnVisibility:preferredCompactColumn:)`
+and drive `preferredCompactColumn = .detail` alongside `selection` (on iPhone,
+programmatic `selection` without `preferredCompactColumn` leaves the collapsed
+split view stuck on `.sidebar`, reproduced on the paired iPhone immediately after the
+first refactor). Keep `SessionSplitView.init()` 100% pure (peek read-only,
+never call `consumePendingOpen` in `init()`, because SwiftUI re-runs `init()` on
+parent body re-renders while discarding `@State(initialValue:)` on already-mounted
+views — confirmed via on-device `notification-tap-trace.log` where Tap 2 and Tap 3
+had their tickets eaten inside `split.init`). Make `PushRegistrar` `@Observable`
+and register its delegate in `willFinishLaunchingWithOptions`, hydrate disk
+snapshots synchronously on resolve, dismiss sheets on tap, open cached sessions
+immediately, and open uncached sessions into an in-place conversation placeholder
+backed by an immediate `session.get` on connect (with in-place `not_found`/dormant/retry
+recovery and clean cancellation on Back / `.detail -> .sidebar` outside the
+programmatic-navigation bounce guard). See `IOS_OPTIMIZATION_PROGRAM.md`
+"Notification-tap navigation" and the shared Apple recipe in
+`~/Codes/_standards/workspace-docs/swift-docs/client-backend-integration.md`
+("APNs 客户端集成全套").
+
 ## Verification
 
-- Portable suite green; localization check green; Release generic build green.
-  No on-device tap proof in this session (device limits in the report).
+- 2026-09-30: Portable suite green; localization check green; Release generic
+  build green (no on-device tap proof in that session).
+- 2026-11-29 (`ea00bfb`): Portable `swift test` green (including
+  `NotificationTapRoutingTests` metadata/dedupe coverage); `check_localizations.py`
+  green (887 usages); signed `Corral` iOS Release (`1.0.228 (249)`) installed to
+  the paired iPhone and `CorralMac` Release (`1.0.5 (199)`) installed to
+  `/Applications/Corral.app`; on-device `notification-tap-trace.log` diagnosed
+  the `SessionSplitView.init()` ticket-consumption bug and owner verified
+  notification-tap navigation working on the paired iPhone.
 
 <!-- 该文档整理/压缩于 2026-10-20 -->

@@ -19,11 +19,29 @@ struct IOSQuotasSheet: View {
                 .navigationTitle("quotas.title")
                 .inlineNavigationTitle()
                 .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 1) {
+                            Text("quotas.title")
+                                .font(.headline)
+                            if let updatedAt = feed.updatedAt {
+                                TimelineView(.periodic(from: .now, by: 15)) { context in
+                                    Text(QuotaTimestampFormatter.label(for: updatedAt, now: context.date))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                            }
+                        }
+                    }
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             Task { await feed.manualRefresh() }
                         } label: {
-                            Label("quotas.refresh", systemImage: "arrow.clockwise")
+                            if feed.isRefreshing {
+                                ProgressView()
+                            } else {
+                                Label("quotas.refresh", systemImage: "arrow.clockwise")
+                            }
                         }
                         .disabled(feed.isRefreshing)
                         .accessibilityLabel(Text("quotas.refresh"))

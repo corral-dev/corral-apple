@@ -81,3 +81,43 @@ enum HostQuotaPresentationState: Equatable, Sendable {
     case failed(String)
     case ready(SubswapSnapshot)
 }
+
+nonisolated extension SubswapSnapshot {
+    /// Real latest upstream quota observation time across accounts, falling back to `generatedAt`.
+    var latestUpdatedAt: Date? {
+        if let latest = accounts.compactMap(\.cachedAt).max(), latest > .distantPast {
+            return latest
+        }
+        return generatedAt > .distantPast ? generatedAt : nil
+    }
+}
+
+nonisolated enum QuotaTimestampFormatter {
+    static func label(
+        for date: Date,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) -> String {
+        let age = max(0, now.timeIntervalSince(date))
+        if age < 60 {
+            return String(localized: "quotas.updated.just_now", defaultValue: "Updated just now")
+        }
+        if age < 3_600 {
+            let minutes = max(1, Int(age / 60))
+            return String(
+                localized: "quotas.updated.minutes_ago",
+                defaultValue: "Updated \(minutes) min ago"
+            )
+        }
+        let formatted: String
+        if calendar.isDate(date, inSameDayAs: now) {
+            formatted = date.formatted(date: .omitted, time: .shortened)
+        } else {
+            formatted = date.formatted(date: .abbreviated, time: .shortened)
+        }
+        return String(
+            localized: "quotas.updated.at",
+            defaultValue: "Updated \(formatted)"
+        )
+    }
+}

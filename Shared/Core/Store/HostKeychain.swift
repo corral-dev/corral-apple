@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 
 nonisolated enum HostKeychainError: Error, Sendable {
@@ -35,10 +36,27 @@ nonisolated enum HostKeychain {
     static let notificationSoundService = "sh.corral.notification.sound"
     static let notificationSoundAccount = "preset"
 
+    /// Process-local cache for the immutable device X25519 private key so repeated
+    /// or post-preload reads never block MainActor on securityd IPC.
+    private static let cachedDeviceKey = OSAllocatedUnfairLock<Data?>(initialState: nil)
+
+    static func preloadDevicePrivateKey() {
+        if cachedDeviceKey.withLock({ $0 != nil }) { return }
+        if let key = try? readDevicePrivateKey() {
+            cachedDeviceKey.withLock { $0 = key }
+        }
+    }
+
     static func readDevicePrivateKey() throws -> Data? {
+        if let cached = cachedDeviceKey.withLock({ $0 }) {
+            return cached
+        }
         let data = try readGeneric(service: deviceService, account: deviceAccount)
         guard data == nil || data?.count == 32 else {
             throw HostKeychainError.invalidKeyLength
+        }
+        if let data {
+            cachedDeviceKey.withLock { $0 = data }
         }
         return data
     }
@@ -46,6 +64,7 @@ nonisolated enum HostKeychain {
     static func saveDevicePrivateKey(_ key: Data) throws {
         guard key.count == 32 else { throw HostKeychainError.invalidKeyLength }
         try saveGeneric(service: deviceService, account: deviceAccount, data: key)
+        cachedDeviceKey.withLock { $0 = key }
     }
 
     static func saveHostPublicKey(hostID: String, publicKey: Data) throws {

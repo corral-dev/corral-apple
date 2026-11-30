@@ -6,6 +6,22 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.6 (200)
+
+### English
+
+- Start faster, open recent unread conversations more quickly, and keep the app responsive when switching sessions, opening Settings, or resizing the sidebar.
+- Open a session with one click when the Corral window is inactive, jump directly to the session from a notification, and count unread and waiting sessions on the app icon.
+- Open workflows from their sessions and resume paused or interrupted runs. Reflect host plugin changes without reconnecting; show usage limits when the host's Subswap plugin is available.
+- Improve Markdown rendering for code, tables, and mixed-language text. Keep prompt history in chronological order and avoid duplicate entries after sending images.
+
+### 简体中文
+
+- 加快启动和最近未读对话的打开速度，减少切换会话、打开设置或拖动侧栏时的卡顿。
+- Corral 窗口在后台时，点一次会话就能打开；点击通知可直达对应会话；应用图标同时统计未读和等待处理的会话。
+- 从对应会话打开工作流，可继续暂停或中断的运行。主机插件状态变化无需重连即可生效；主机启用 Subswap 插件后可查看用量限额。
+- 改善 Markdown 代码、表格和中英文混排的显示。输入历史按发送时间排列，发送图片后不再重复记录同一条输入。
+
 ## Mac 1.0.5 (199)
 
 ### English

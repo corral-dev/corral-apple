@@ -45,6 +45,7 @@ enum MacSessionSwitchInspection {
                 && workspace.mode(for: $0.key) == .chat
         }.prefix(8))
         var measurements: [[String: Any]] = []
+        var lastMountedPaneCount: [String: Int] = [:]
         for count in [1, 2, 4] where candidates.count >= count * 2 {
           for cycle in 0..<4 {
             for index in 0..<2 {
@@ -52,6 +53,12 @@ enum MacSessionSwitchInspection {
                 guard let session = chosen.first else { continue }
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
+                let switchKind: String = {
+                    let allWarmSameWidth = chosen.allSatisfy { lastMountedPaneCount[$0.key] == count }
+                    if allWarmSameWidth { return "warm" }
+                    let anyPrevious = chosen.contains { lastMountedPaneCount[$0.key] != nil }
+                    return anyPrevious ? "cold-resize" : "cold-new"
+                }()
                 for session in chosen {
                     stores[session.key] = nil
                     preparationMs[session.key] = nil
@@ -60,6 +67,7 @@ enum MacSessionSwitchInspection {
                 SessionListStore.resetSectionCounters()
                 MacTextRowSwitchCounters.reset()
                 SwitchBodyCounters.reset()
+                MacSwitchPhaseTimers.reset()
                 let clock = ContinuousClock()
                 let started = clock.now
                 let stall = MainThreadStallProbe()
@@ -74,30 +82,41 @@ enum MacSessionSwitchInspection {
                 let selectionMs = milliseconds(started.duration(to: clock.now))
                 var visible = false
                 var firstVisibleMs = -1.0
+                var realizedContentMs = -1.0
                 for _ in 0..<2000 {
-                    if chosen.allSatisfy({ session in
-                        let store = workspace.paneSurfaces.store(for: session.key) ?? stores[session.key]
-                        return store?.timelineItems.isEmpty == false
-                            && (workspace.paneFrames[session.key] != nil || workspace.paneSurfaces.isMounted(session.key))
-                    }),
+                    if firstVisibleMs < 0,
+                       chosen.allSatisfy({ session in
+                           let store = workspace.paneSurfaces.store(for: session.key) ?? stores[session.key]
+                           return store?.timelineItems.isEmpty == false
+                               && (workspace.paneFrames[session.key] != nil || workspace.paneSurfaces.isMounted(session.key))
+                       }),
                        let content = NSApp.windows.first(where: { $0.title == "Corral" && $0.isVisible })?.contentView {
-                        // First paint gate (user-perceived): state is ready and the
-                        // window will draw visible rows on its next frame. The
-                        // forced full layout below measures the worst case, not
-                        // what the next display link actually draws.
                         firstVisibleMs = milliseconds(started.duration(to: clock.now))
                         if !noForce {
                             content.layoutSubtreeIfNeeded()
                             content.displayIfNeeded()
                         }
                         visible = true
+                    }
+                    if visible,
+                       chosen.allSatisfy({ session in
+                           Self.hasRealizedContent(
+                               workspace.paneSurfaces.existingEntry(for: session.key)?.view,
+                               store: workspace.paneSurfaces.store(for: session.key) ?? stores[session.key]
+                           )
+                       }) {
+                        realizedContentMs = milliseconds(started.duration(to: clock.now))
                         break
                     }
                     try? await Task.sleep(for: .milliseconds(2))
                 }
+                for session in chosen { lastMountedPaneCount[session.key] = count }
                 let displayMs = milliseconds(started.duration(to: clock.now))
-                try? await Task.sleep(for: .milliseconds(200))
-                var record = stall.end()
+                // Observe 350 ms after realized content so post-display prep or
+                // deferred layout stalls are attributed separately.
+                try? await Task.sleep(for: .milliseconds(350))
+                let splitPoint = realizedContentMs >= 0 ? realizedContentMs : firstVisibleMs
+                var record = stall.end(splitAtMs: splitPoint >= 0 ? splitPoint : nil)
                 if rendering {
                     zoom.setPercentage([100, 150, 80, 120][cycle])
                     if let window, let originalSize {
@@ -148,8 +167,14 @@ enum MacSessionSwitchInspection {
                 record["cycle"] = cycle
                 record["sessionIndex"] = index
                 record["panes"] = count
+                record["switchKind"] = switchKind
                 record["selectionMs"] = selectionMs
                 record["firstVisibleMs"] = firstVisibleMs
+                record["realizedContentMs"] = realizedContentMs
+                record["hideMs"] = MacSwitchPhaseTimers.totalHideMs
+                record["revealMs"] = MacSwitchPhaseTimers.totalRevealMs
+                record["hideCount"] = MacSwitchPhaseTimers.totalHideCount
+                record["revealCount"] = MacSwitchPhaseTimers.totalRevealCount
                 record["displayMs"] = displayMs
                 record["preparationMs"] = preparationMs[session.key] ?? -1
                 record["messages"] = chosen.reduce(0) {
@@ -192,6 +217,28 @@ enum MacSessionSwitchInspection {
 
     static func milliseconds(_ duration: Duration) -> Double {
         Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
+    }
+
+    /// Lightweight check that the pane's native conversation table actually has
+    /// realized, visible row content (without forcing layout or display).
+    static func hasRealizedContent(_ root: NSView?, store: ConversationStore?) -> Bool {
+        guard let root, !root.isHiddenOrHasHiddenAncestor, !root.bounds.isEmpty else { return false }
+        func findVisibleText(_ view: NSView) -> Bool {
+            if view.isHidden { return false }
+            if let text = view as? MacDirectMessageTextView {
+                return !text.visibleRect.isEmpty && text.bounds.height > 1
+            }
+            for child in view.subviews where findVisibleText(child) {
+                return true
+            }
+            return false
+        }
+        if findVisibleText(root) { return true }
+        if let store, let info = MacChatScrollGeometryProbe.latest[ObjectIdentifier(store)],
+           let ids = info["visibleIDs"] as? [String], !ids.isEmpty {
+            return true
+        }
+        return false
     }
 
     /// Fast trackpad flicks delivered to the pane's own scroll view (no

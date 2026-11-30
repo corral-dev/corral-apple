@@ -134,6 +134,7 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
     private var scheme = TerminalColorScheme.dark
     private var touchInteraction: TerminalTouchInteraction?
     private var wheelBytes: [UInt8]?
+    private var focusReleasePending = false
     private var isPinching = false
     private var pinchStartFontSize: CGFloat?
     private var pendingFontHostReconcile = false
@@ -208,11 +209,24 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
         self.presented = presented
         isHidden = !presented
         accessibilityElementsHidden = !presented
+        scheduleFocusReleaseIfNeeded()
         if !presented {
-            if isFirstResponder { _ = resignFirstResponder() }
             touchInteraction?.reset()
             cancelPendingFit()
             cancelPendingSurfaceBackgroundSample()
+        }
+    }
+
+    private func scheduleFocusReleaseIfNeeded() {
+        guard !focusReleasePending, (!presented || !allowsInput), isFirstResponder else { return }
+        focusReleasePending = true
+        // Resigning asks SwiftUI to resolve the next responder. Do that after
+        // the representable update, and ignore a release superseded by a reveal.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.focusReleasePending = false
+            guard (!self.presented || !self.allowsInput), self.isFirstResponder else { return }
+            _ = self.resignFirstResponder()
         }
     }
 
@@ -233,7 +247,6 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
         self.allowsInput = allowsInput
         self.isAgent = isAgent
         setPresented(presented)
-        if !allowsInput && isFirstResponder { _ = resignFirstResponder() }
 
         let targetFontSize = CGFloat(MobileZoomPreferences.clampTerminalFontSize(Double(fontSize)))
         var didChangeFont = false

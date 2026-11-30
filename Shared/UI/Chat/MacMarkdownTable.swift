@@ -61,12 +61,12 @@ import AppKit
 /// links keep working. The phone reuses the projection with UIKit text tables.
 @MainActor
 enum MacMarkdownTable {
-    /// Horizontal cell padding; the first column starts flush with body text.
+    /// Horizontal cell padding; flush outer edges align cleanly with prose.
     private static let cellPadding: CGFloat = 10
-    private static let rowPadding: CGFloat = 5
+    private static let rowPadding: CGFloat = 7
     /// A long column wraps at this width so short columns keep their content width.
     private static let maxNaturalColumnWidth: CGFloat = 400
-    private static let spacingAround: CGFloat = 8
+    private static let spacingAround: CGFloat = 10
 
     private typealias Layout = MarkdownTableProjection.Layout
 
@@ -106,7 +106,9 @@ enum MacMarkdownTable {
             let column = index % columns
             widths[column] = max(widths[column], min(ceil(measured) + 2, maxNaturalColumnWidth))
         }
-        let padding = (0..<columns).map { $0 == 0 ? cellPadding : cellPadding * 2 }
+        let padding = (0..<columns).map { column -> CGFloat in
+            (column > 0 ? cellPadding : 0) + (column + 1 < columns ? cellPadding : 0)
+        }
         let natural = zip(widths, padding).reduce(CGFloat(0)) { $0 + $1.0 + $1.1 }
 
         let table = NSTextTable()
@@ -123,14 +125,19 @@ enum MacMarkdownTable {
                 let block = NSTextTableBlock(
                     table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1
                 )
-                block.setValue(widths[column] / natural * 100, type: .percentageValueType, for: .width)
+                block.setValue((widths[column] + padding[column]) / natural * 100, type: .percentageValueType, for: .width)
                 block.setWidth(rowPadding, type: .absoluteValueType, for: .padding, edge: .minY)
                 block.setWidth(rowPadding, type: .absoluteValueType, for: .padding, edge: .maxY)
-                block.setWidth(column == 0 ? 0 : cellPadding, type: .absoluteValueType, for: .padding, edge: .minX)
-                block.setWidth(cellPadding, type: .absoluteValueType, for: .padding, edge: .maxX)
-                // Quiet rules only: a firmer line under the header, hairlines between rows.
+                // Flush-left first column & flush-right last column align cleanly with
+                // surrounding prose without grey background patches or zebra stripes.
+                if column > 0 { block.setWidth(cellPadding, type: .absoluteValueType, for: .padding, edge: .minX) }
+                if column + 1 < columns { block.setWidth(cellPadding, type: .absoluteValueType, for: .padding, edge: .maxX) }
+                // Clean hairline rules only: 1 pt under header, 0.5 pt between rows.
                 block.setWidth(row == 0 ? 1 : 0.5, type: .absoluteValueType, for: .border, edge: .maxY)
-                block.setBorderColor(row == 0 ? .tertiaryLabelColor : .separatorColor, for: .maxY)
+                block.setBorderColor(
+                    row == 0 ? ChatMarkdownPalette.tableHeaderBorder : ChatMarkdownPalette.tableBorder,
+                    for: .maxY
+                )
 
                 let style = NSMutableParagraphStyle()
                 style.textBlocks = [block]

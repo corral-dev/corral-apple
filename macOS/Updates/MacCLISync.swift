@@ -35,10 +35,12 @@ final class MacCLISync {
     @ObservationIgnored private var bannerDismissTask: Task<Void, Never>?
     @ObservationIgnored private var launchTriggered = false
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var lastCompletedCheckAt: ContinuousClock.Instant?
+    @ObservationIgnored private static let freshStatusTTL: Duration = .seconds(60)
 
     private init() {}
 
-    func syncOnLaunch() {
+    func syncOnLaunch(hasPairedHosts: Bool = true) {
         guard !launchTriggered, !MacHostCommand.isSandboxed else { return }
         launchTriggered = true
         #if DEBUG
@@ -53,12 +55,43 @@ final class MacCLISync {
             return
         }
         #endif
-        startSync(allowMutate: true)
+        if hasPairedHosts {
+            // Defer login-shell PATH probing and CLI subprocesses past the initial
+            // launch window so they never compete with UI layout or first connect.
+            startSync(allowMutate: true, initialDelay: .seconds(2.5))
+        } else {
+            // First launch with no paired hosts: keep detection read-only so the
+            // welcome setup screen owns the explicit one-click install + connect
+            // flow without racing a second concurrent installer.
+            Task { await refreshStatus() }
+        }
+    }
+
+    var isMutating: Bool {
+        switch status {
+        case .installing, .upgrading:
+            return true
+        default:
+            return false
+        }
     }
 
     func refreshStatusIfIdle() async {
         guard activeTask == nil, !MacHostCommand.isSandboxed else { return }
+        if isResolvedStatus, let lastCompletedCheckAt,
+           ContinuousClock.now - lastCompletedCheckAt < Self.freshStatusTTL {
+            return
+        }
         await refreshStatus()
+    }
+
+    private var isResolvedStatus: Bool {
+        switch status {
+        case .synced, .ahead, .devInstall:
+            return true
+        default:
+            return false
+        }
     }
 
     func refreshStatus() async {
@@ -86,11 +119,15 @@ final class MacCLISync {
         Task { await refreshStatus() }
     }
 
-    private func startSync(allowMutate: Bool) {
+    private func startSync(allowMutate: Bool, initialDelay: Duration? = nil) {
         activeTask?.cancel()
         generation &+= 1
         let current = generation
         activeTask = Task { [weak self] in
+            if let initialDelay {
+                try? await Task.sleep(for: initialDelay)
+                guard !Task.isCancelled else { return }
+            }
             await self?.runSyncPass(allowMutate: allowMutate, generation: current)
             guard let self, self.generation == current else { return }
             self.activeTask = nil
@@ -105,7 +142,9 @@ final class MacCLISync {
         }
 
         let appVersion = MacHostCommand.appMarketingVersion
-        status = .checking
+        if !isResolvedStatus, status != .checking {
+            status = .checking
+        }
         let corralURL = await MacHostCommand.locateCorral()
         guard isCurrent() else { return }
 
@@ -117,7 +156,9 @@ final class MacCLISync {
         }
         guard isCurrent() else { return }
 
-        let brewURL = MacHostCommand.locateHomebrew()
+        let brewURL = await Task.detached(priority: .utility) {
+            MacHostCommand.locateHomebrew()
+        }.value
         let hasScriptPrereqs = inspected.snapshot == nil && brewURL == nil
             ? await MacHostCommand.hasScriptInstallPrerequisites()
             : false
@@ -133,14 +174,20 @@ final class MacCLISync {
 
         switch action {
         case .upToDate:
-            status = .synced(version: inspected.snapshot?.version ?? appVersion)
+            let next = Status.synced(version: inspected.snapshot?.version ?? appVersion)
+            if status != next { status = next }
+            lastCompletedCheckAt = .now
             if let corralURL {
                 await MacHostCommand.restartLocalRemoteIfOutdated(corral: corralURL, targetVersion: appVersion)
             }
         case .ahead(let cliVersion):
-            status = .ahead(cliVersion: cliVersion)
+            let next = Status.ahead(cliVersion: cliVersion)
+            if status != next { status = next }
+            lastCompletedCheckAt = .now
         case .devCheckout(let cliVersion):
-            status = .devInstall(version: cliVersion)
+            let next = Status.devInstall(version: cliVersion)
+            if status != next { status = next }
+            lastCompletedCheckAt = .now
         case .install(let targetVersion, let method):
             switch method {
             case .needsHomebrew:

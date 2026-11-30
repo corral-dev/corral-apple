@@ -193,6 +193,114 @@ final class ChatFileViewerTests: XCTestCase {
         XCTAssertNil(loader.viewerQuickLookURL)
     }
 
+    func testMarkdownFileViewerRendersEmbeddedLocalImages() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corral-md-img-\(UUID().uuidString)", isDirectory: true)
+        let assetsDir = tempDir.appendingPathComponent("assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let imageURL = assetsDir.appendingPathComponent("vivid.png")
+        let imgRenderer = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 120))
+        let solid = imgRenderer.image { ctx in
+            UIColor(red: 0.95, green: 0.15, blue: 0.25, alpha: 1.0).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 120))
+        }
+        try XCTUnwrap(solid.pngData()).write(to: imageURL)
+
+        let fileURL = tempDir.appendingPathComponent("IMAGES.md")
+        let markdown = """
+        # Image Test
+
+        ![Vivid Banner](assets/vivid.png)
+
+        ![](assets/vivid.png)
+        """
+        try Data(markdown.utf8).write(to: fileURL)
+
+        let loaded = LoadedChatFile(
+            id: "test-md-images",
+            localURL: fileURL,
+            name: "IMAGES.md",
+            displayPath: "~/IMAGES.md",
+            mime: "text/markdown",
+            size: markdown.utf8.count,
+            sha256: "img-test",
+            targetLine: nil
+        )
+        let link = ChatFileLink(
+            ref: fileURL.absoluteString,
+            displayName: "IMAGES.md",
+            targetLine: nil,
+            isMarkdown: true
+        )
+        let presentation = ChatFileLoader.MarkdownPresentation(
+            seq: 1,
+            link: link,
+            phase: .loaded(loaded)
+        )
+
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        defer { previousWindow?.makeKeyAndVisible() }
+
+        let viewer = MarkdownFileViewer(
+            presentation: presentation,
+            hostID: "test-host",
+            onRetry: {},
+            onDismiss: {}
+        )
+        let controller = UIHostingController(rootView: viewer)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        controller.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(700))
+        controller.view.layoutIfNeeded()
+
+        let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+        let snapshot = renderer.image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let cgImage = try XCTUnwrap(snapshot.cgImage)
+        let width = cgImage.width
+        let height = cgImage.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return XCTFail("Failed to allocate pixel inspection context")
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        var vividRedPixels = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = pixels[i]
+            let g = pixels[i + 1]
+            let b = pixels[i + 2]
+            if r > 200 && g < 80 && b < 100 {
+                vividRedPixels += 1
+            }
+        }
+        XCTAssertGreaterThan(
+            vividRedPixels,
+            2_000,
+            "Embedded PNG image should actually render visible pixels inside MarkdownFileViewer"
+        )
+    }
+
     private func findTextView(in root: UIView) -> UITextView? {
         if let tv = root as? UITextView { return tv }
         for subview in root.subviews {

@@ -6,62 +6,116 @@ import UserNotifications
 enum CorralMacEntry {
     static func main() {
         MacScrollerPreference.install()
+        LaunchPrewarmer.start()
         CorralMacApp.main()
+    }
+}
+
+/// Starts off-main I/O and encrypted WebSocket handshake racing at process entry
+/// before AppKit/SwiftUI finish spinning up the main window.
+private enum LaunchPrewarmer {
+    static func start() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CORRAL_INSPECTION_CONNECTION_ERROR"] != nil {
+            return
+        }
+        #endif
+        let preferDirect: Bool
+        if UserDefaults.standard.object(forKey: "corral.preferDirect") == nil {
+            preferDirect = true
+        } else {
+            preferDirect = UserDefaults.standard.bool(forKey: "corral.preferDirect")
+        }
+        let deviceName = UIDeviceName.current
+        let terminalTheme: TerminalTheme = {
+            let stored = AppAppearance.resolve(
+                stored: UserDefaults.standard.string(forKey: AppAppearance.storageKey)
+            )
+            let isDark: Bool
+            switch stored {
+            case .dark: isDark = true
+            case .light: isDark = false
+            case .system: isDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+            }
+            return (isDark ? TerminalColorScheme.dark : .light).theme
+        }()
+        Task.detached(priority: .userInitiated) {
+            let hosts = HostStore.preloadFromDisk()
+            guard let host = hosts.first else { return }
+            async let sessionWarm: Void = SessionListCache.preload(hostID: host.hostID)
+            HostKeychain.preloadDevicePrivateKey()
+            if let key = try? HostKeychain.readDevicePrivateKey() {
+                LaunchHandshakePrewarmer.prewarm(
+                    host: host,
+                    devicePrivateKey: key,
+                    includeLocal: preferDirect,
+                    deviceName: deviceName,
+                    terminalTheme: terminalTheme
+                )
+            }
+            _ = await sessionWarm
+        }
     }
 }
 
 struct CorralMacApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var appModel = AppModel()
+    @State private var appModel: AppModel
+    @State private var workspace: MacWorkspace
+    @State private var initialWorkflowFeed: HostWorkflowFeed?
     @State private var commands = MacCommandCenter()
+    @State private var settingsState = MacSettingsState()
     @State private var zoom = MacInterfaceZoom()
-    @State private var minimumWidth: CGFloat = Self.baseMinimumWidth
 
     /// One-pane floor once the sidebar has stepped aside; additional panes
     /// raise it through the split's `WindowMinimumWidthKey`.
     private static let baseMinimumWidth: CGFloat = MacSidebarSizing.baseWindowMinimum
 
-    /// Debug inspection captures keep precedence; otherwise the Settings choice
-    /// applies (nil follows the system appearance).
-    private var resolvedColorScheme: ColorScheme? {
-        #if DEBUG
-        InspectionLaunchOptions.forcedColorScheme ?? appModel.appAppearance.colorScheme
-        #else
-        appModel.appAppearance.colorScheme
-        #endif
-    }
-
-    /// The in-app language as a SwiftUI locale (system follows the OS).
-    /// Foundation `String(localized:)` strings pick the same language up from
-    /// AppleLanguages on the next launch.
-    private var resolvedLocale: Locale {
-        appModel.appLanguage.locale ?? Locale.autoupdatingCurrent
-    }
-
     init() {
         LaunchClock.markLaunch()
         ClientMemoryPressure.install()
-        #if CORRAL_DIRECT_DOWNLOAD
-        // Keep scheduled updates alive independently of menus and Settings.
-        _ = MacUpdater.shared
-        #endif
+        let model = AppModel()
+        _appModel = State(initialValue: model)
         // Install before launch finishes so a cold-launch notification tap is retained.
         UNUserNotificationCenter.current().delegate = MacNotifications.shared
+        let ws = MacWorkspace()
+        var workflowFeed: HostWorkflowFeed?
+        if let host = model.selectedHost {
+            let (feed, _) = MacNotifications.shared.startSessionFeed(host: host, model: model)
+            ws.selectHost(host.hostID)
+            ws.feed = feed
+            if model.hostCapabilities.hasWorkflowPlugin {
+                workflowFeed = HostWorkflowFeed(host: host)
+            }
+        }
+        _workspace = State(initialValue: ws)
+        _initialWorkflowFeed = State(initialValue: workflowFeed)
     }
 
     var body: some Scene {
         Window(Text(verbatim: "Corral"), id: "main") {
-            MacRootView()
+            MacWindowMinWidthContainer(baseMinimumWidth: Self.baseMinimumWidth) {
+                MacRootView(
+                    workspace: workspace,
+                    initialHost: appModel.selectedHost,
+                    initialCapabilities: appModel.hostCapabilities,
+                    initialWorkflowFeed: initialWorkflowFeed
+                )
+            }
                 .modifier(MacZoomScope(zoom: zoom))
-                .onAppear { MacNotifications.shared.configure(model: appModel) }
-                .task { MacCLISync.shared.syncOnLaunch() }
+                .onAppear {
+                    MacNotifications.shared.configure(model: appModel)
+                    #if CORRAL_DIRECT_DOWNLOAD
+                    MacUpdater.shared.scheduleDeferredStart()
+                    #endif
+                }
+                .task { MacCLISync.shared.syncOnLaunch(hasPairedHosts: !appModel.hosts.isEmpty) }
                 .environment(appModel)
                 .environment(commands)
+                .environment(settingsState)
                 .tint(Palette.accent)
                 .focusEffectDisabled()
-                .environment(\.locale, resolvedLocale)
-                .preferredColorScheme(resolvedColorScheme)
-                .frame(minWidth: minimumWidth, minHeight: 480)
+                .modifier(MacSceneAppearanceAndLocale(appModel: appModel))
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         appModel.handleSceneBecameActive()
@@ -70,9 +124,6 @@ struct CorralMacApp: App {
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     appModel.handleSceneBecameActive()
-                }
-                .onPreferenceChange(WindowMinimumWidthKey.self) { required in
-                    minimumWidth = max(Self.baseMinimumWidth, required)
                 }
                 #if DEBUG
                 .draftImageInspection()
@@ -91,7 +142,7 @@ struct CorralMacApp: App {
                     }
                 }
                 #if CORRAL_DIRECT_DOWNLOAD
-                .modifier(MacUpdateInspection())
+                .modifier(MacUpdateInspection(commands: commands))
                 #endif
                 .task { await MacResizeInspection.runIfRequested() }
                 .task { await MacSessionIdentityInspection.runIfRequested() }
@@ -114,15 +165,50 @@ struct CorralMacApp: App {
             #endif
         }
 
-        Settings {
-            MacSettingsView()
+        // Dedicated spacious NavigationSplitView Settings window (standard
+        // macOS System Settings / Xcode / Raycast pattern). Opening or closing
+        // it never mutates the main window's NSToolbar, .searchable field, or
+        // live split workspace.
+        Window(Text("nav.settings"), id: "settings") {
+            MacSettingsView(state: settingsState)
                 .modifier(MacZoomScope(zoom: zoom))
+                .modifier(MacZoomContent())
                 .environment(appModel)
-                .environment(\.locale, resolvedLocale)
-                .preferredColorScheme(resolvedColorScheme)
+                .environment(commands)
                 .tint(Palette.accent)
                 .focusEffectDisabled()
+                .modifier(MacSceneAppearanceAndLocale(appModel: appModel))
+                .frame(minWidth: 640, minHeight: 440)
         }
+        .defaultSize(width: 780, height: 680)
+        .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .windowToolbarStyle(.unified)
+    }
+}
+
+/// Applies appearance and locale in an isolated modifier scope so toggling them
+/// in Settings never re-evaluates `CorralMacApp.body` or `MacRootView.init`.
+private struct MacSceneAppearanceAndLocale: ViewModifier {
+    let appModel: AppModel
+
+    private var resolvedColorScheme: ColorScheme? {
+        #if DEBUG
+        InspectionLaunchOptions.forcedColorScheme ?? appModel.appAppearance.colorScheme
+        #else
+        appModel.appAppearance.colorScheme
+        #endif
+    }
+
+    private var resolvedLocale: Locale {
+        appModel.appLanguage.locale ?? Locale.autoupdatingCurrent
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.locale, resolvedLocale)
+            .preferredColorScheme(resolvedColorScheme)
     }
 }
 
@@ -148,8 +234,24 @@ final class MacCommandCenter {
     var openInSplitRequest = 0
     var restartRequest = 0
     var showQuotasRequest = 0
+    var openSettingsRequest = 0
+    var requestedSettingsPane: MacSettingsPane?
+
+    func openSettings(pane: MacSettingsPane? = nil) {
+        requestedSettingsPane = pane
+        openSettingsRequest += 1
+    }
     /// The sidebar's single selection; Session ▸ Open in Split acts on it.
-    var sidebarSelection: String?
+    /// Non-observed so sidebar clicks do not trigger a menu-bar transaction;
+    /// `MacRootWorkspaceSync` reconciles `canOpenInSplit` via `onSidebarSelectionChange`.
+    @ObservationIgnored var sidebarSelection: String? {
+        didSet {
+            if sidebarSelection != oldValue {
+                onSidebarSelectionChange?()
+            }
+        }
+    }
+    @ObservationIgnored var onSidebarSelectionChange: (() -> Void)?
     var canOpenInSplit = false
     var canRestartSession = false
     var paneCount = 0
@@ -171,8 +273,13 @@ final class MacCommandCenter {
 /// combination stays with the agent in terminal view.
 struct MacCommands: Commands {
     let center: MacCommandCenter
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("mac.settings.open") { openWindow(id: "settings") }
+                .keyboardShortcut(",", modifiers: .command)
+        }
         CommandGroup(replacing: .newItem) {
             Button("sessions.new") { center.newSessionRequest += 1 }
                 .keyboardShortcut("n", modifiers: .command)
@@ -249,5 +356,28 @@ struct MacCommands: Commands {
         case .terminal: "mac.pane.switch_to_chat"
         case nil: "mac.pane.toggle_view"
         }
+    }
+}
+
+/// Isolates `WindowMinimumWidthKey` updates from `CorralMacApp.body` so window
+/// minimum-width changes never re-evaluate the App scene or re-run `MacRootView.init`.
+private struct MacWindowMinWidthContainer<Content: View>: View {
+    let baseMinimumWidth: CGFloat
+    @ViewBuilder let content: () -> Content
+    @State private var minimumWidth: CGFloat
+
+    init(baseMinimumWidth: CGFloat, @ViewBuilder content: @escaping () -> Content) {
+        self.baseMinimumWidth = baseMinimumWidth
+        self.content = content
+        _minimumWidth = State(initialValue: baseMinimumWidth)
+    }
+
+    var body: some View {
+        content()
+            .frame(minWidth: minimumWidth, minHeight: 480)
+            .onPreferenceChange(WindowMinimumWidthKey.self) { required in
+                let next = max(baseMinimumWidth, required)
+                if abs(minimumWidth - next) >= 0.5 { minimumWidth = next }
+            }
     }
 }

@@ -179,6 +179,204 @@ final class ChatMarkdownTests: XCTestCase {
         XCTAssertFalse(text.contains("```"), "unclosed fence should be stabilized as a code block: \(text)")
     }
 
+    func testNestedListsTaskCheckboxesAndThematicBreaks() {
+        let source = """
+        Intro
+
+        ---
+
+        - top
+          - child
+            - grandchild
+        - [ ] todo item
+        - [x] done item
+        """
+        let attributed = ChatMarkdown.attributed(source)
+        let text = String(attributed.characters)
+        XCTAssertTrue(text.contains("•\ttop"), text)
+        XCTAssertTrue(text.contains("◦\tchild"), text)
+        XCTAssertTrue(text.contains("▪\tgrandchild"), text)
+        XCTAssertTrue(text.contains("☐\ttodo item"), text)
+        XCTAssertTrue(text.contains("☑\tdone item"), text)
+        XCTAssertFalse(text.contains("[ ] todo"), text)
+        XCTAssertFalse(text.contains("[x] done"), text)
+
+        let font = UIFont.systemFont(ofSize: 17)
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+        mutable.addAttribute(.font, value: font, range: NSRange(location: 0, length: mutable.length))
+        ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: false)
+
+        var sawRule = false
+        mutable.enumerateAttribute(.chatThematicBreak, in: NSRange(location: 0, length: mutable.length)) { val, _, _ in
+            if (val as? Bool) == true { sawRule = true }
+        }
+        XCTAssertTrue(sawRule, "thematic break should carry custom drawing attribute")
+    }
+
+    func testCodeCardHeaderSyntaxHighlightInlinePillsAndGFMAlert() {
+        let source = """
+        # Main Title
+
+        Use `let x = 1` here.
+
+        > [!WARNING]
+        > Watch out for nil.
+
+        ```swift
+        // greeting
+        func hello() -> String {
+            return "hi"
+        }
+        ```
+        """
+        let attributed = ChatMarkdown.attributed(source)
+        let font = UIFont.systemFont(ofSize: 17)
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+        mutable.addAttribute(.font, value: font, range: NSRange(location: 0, length: mutable.length))
+        ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: false)
+        ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
+
+        let full = NSRange(location: 0, length: mutable.length)
+        var sawInlineCode = false
+        var sawHeadingRule = false
+        var sawAlert: ChatAlertKind?
+        var headerAttachment: ChatCodeHeaderAttachment?
+        var sawSyntaxColor = false
+
+        mutable.enumerateAttributes(in: full) { attrs, _, _ in
+            if (attrs[.chatInlineCode] as? Bool) == true { sawInlineCode = true }
+            if (attrs[.chatHeadingRule] as? Bool) == true { sawHeadingRule = true }
+            if let q = attrs[.chatBlockQuote] as? ChatBlockQuoteDecoration, let kind = q.alertKind {
+                sawAlert = kind
+            }
+            if let att = attrs[.attachment] as? ChatCodeHeaderAttachment {
+                headerAttachment = att
+            }
+            if attrs[.chatCodeBlock] != nil, let color = attrs[.foregroundColor] as? UIColor,
+               color == ChatMarkdownPalette.syntaxKeyword || color == ChatMarkdownPalette.syntaxComment {
+                sawSyntaxColor = true
+            }
+        }
+
+        XCTAssertTrue(sawInlineCode, "inline code must be tagged for styling")
+        XCTAssertTrue(sawHeadingRule, "H1 must carry bottom hairline attribute")
+        XCTAssertEqual(sawAlert, .warning, "GFM alert marker should classify warning")
+        XCTAssertEqual(headerAttachment?.languageLabel, "swift")
+        XCTAssertTrue(headerAttachment?.rawCode.contains("func hello()") == true)
+        XCTAssertTrue(sawSyntaxColor, "Swift code block should receive syntax token colors")
+
+        // Copying across the whole message strips the zero-copy header attachment cleanly.
+        let plain = ChatDiagramAttachment.plainText(mutable, range: full)
+        XCTAssertNotNil(plain)
+        XCTAssertFalse(plain?.contains("swift\n") == true, "copy must never include header chrome: \(plain ?? "")")
+        XCTAssertTrue(plain?.contains("func hello()") == true, "copy must preserve actual code")
+    }
+
+    func testTableFollowedByListAndInlineCodePrefixDoNotCorruptBoundaries() {
+        let source = """
+        | 端 | 状态 |
+        |---|---|
+        | **Mac** | 已验证 `1.0.5 (199)` 与 `ready local data=True fresh` |
+        | **TUI (`cli/`)** | 无需改动。 |
+
+        - **剩余验收边界**：真机 `the paired iPhone` 实测。
+        - `PocketDesktopTest/check_ui.sh` (18/18)
+          - `PocketDesktopTest/very_long_path_name_for_wrapping_check/check_ui.sh` (18/18)
+        """
+        let attributed = ChatMarkdown.attributed(source)
+        let tables = MarkdownTableProjection.layouts(in: attributed)
+        XCTAssertEqual(tables.count, 1)
+        let fullStr = String(attributed.characters) as NSString
+        if let lastCell = tables.first?.cells.last {
+            let cellText = fullStr.substring(with: lastCell.range)
+            XCTAssertFalse(cellText.contains("•"), "list bullet after table must never be swallowed into table cell: \(cellText)")
+        }
+
+        let font = UIFont.systemFont(ofSize: 15)
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+        mutable.addAttribute(.font, value: font, range: NSRange(location: 0, length: mutable.length))
+        ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: false)
+
+        let ns = mutable.string as NSString
+        mutable.enumerateAttribute(.chatInlineCode, in: NSRange(location: 0, length: mutable.length)) { val, range, _ in
+            guard (val as? Bool) == true else { return }
+            let sub = ns.substring(with: range)
+            XCTAssertFalse(sub.hasPrefix("•\t") || sub.hasPrefix("◦\t") || sub.hasPrefix("▪\t"),
+                           "list bullet must never inherit .chatInlineCode: \(sub)")
+        }
+
+        // Verify wrapped inline code pill geometry never bleeds into headIndent or collides vertically.
+        let storage = NSTextStorage(attributedString: mutable)
+        let layout = ChatMarkdownLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 220, height: 10_000))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+
+        storage.enumerateAttribute(.chatInlineCode, in: NSRange(location: 0, length: storage.length)) { val, range, _ in
+            guard (val as? Bool) == true else { return }
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            let pills = layout.inlineCodePillRects(forGlyphRange: glyphs, in: container)
+            XCTAssertFalse(pills.isEmpty)
+            for idx in 1..<pills.count {
+                XCTAssertGreaterThanOrEqual(pills[idx].minY, pills[idx - 1].maxY - 0.1,
+                                            "wrapped inline code pills must not overlap vertically")
+            }
+        }
+    }
+
+    func testCJKInInlineCodeBoldItalicMultiParagraphListsAndQuotedCodeBlocks() {
+        let source = """
+        ## Heading with `code` and *italic*
+
+        点开 `✨ 构建 Corral 工作流能力` 和 ***bold italic*** 与 **`bold code`**。
+
+        1. First paragraph.
+
+           Continuation paragraph without second ordinal.
+
+        > Quoted intro
+        >
+        > ```swift
+        > // ✨ 中文注释
+        > let x = 1
+        > ```
+        """
+        let attributed = ChatMarkdown.attributed(source)
+        let renderedText = String(attributed.characters)
+        // Only one "1.\t" ordinal for the multi-paragraph list item.
+        XCTAssertEqual(renderedText.components(separatedBy: "1.\t").count - 1, 1, renderedText)
+
+        let font = UIFont.systemFont(ofSize: 15)
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+        ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: false)
+        ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
+
+        let full = NSRange(location: 0, length: mutable.length)
+        let ns = mutable.string as NSString
+
+        // Bridged NSInlinePresentationIntent must be stripped so system font fallback renders CJK/Emoji.
+        var foundIntent = false
+        mutable.enumerateAttribute(NSAttributedString.Key("NSInlinePresentationIntent"), in: full) { val, _, _ in
+            if val != nil { foundIntent = true }
+        }
+        XCTAssertFalse(foundIntent, "NSInlinePresentationIntent must be stripped after decoration")
+
+        // Quoted code block must not overlap .chatBlockQuote with .chatCodeBlock.
+        mutable.enumerateAttributes(in: full) { attrs, range, _ in
+            XCTAssertFalse(attrs[.chatBlockQuote] != nil && attrs[.chatCodeBlock] != nil,
+                           "blockquote and code block decorations must not overlap at \(ns.substring(with: range))")
+        }
+
+        // Bold + italic preserves italic trait.
+        let biRange = ns.range(of: "bold italic")
+        XCTAssertNotEqual(biRange.location, NSNotFound)
+        if let biFont = mutable.attribute(.font, at: biRange.location, effectiveRange: nil) as? UIFont {
+            XCTAssertTrue(biFont.fontDescriptor.symbolicTraits.contains(.traitItalic), "bold italic must retain italic")
+        }
+    }
+
     private func nsString(_ attributed: AttributedString) -> NSAttributedString {
         NSAttributedString(attributed)
     }

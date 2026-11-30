@@ -122,7 +122,7 @@ final class MacNavigationState {
 
     func selectHost(_ id: String?) {
         requestID = UUID()
-        isNavigating = false
+        if isNavigating { isNavigating = false }
         guard let id else { host = HostState(); return }
         if let existing = hosts[id] { host = existing }
         else { let created = HostState(); hosts[id] = created; host = created }
@@ -130,7 +130,7 @@ final class MacNavigationState {
 
     func visit(_ key: String?) {
         requestID = UUID()
-        isNavigating = false
+        if isNavigating { isNavigating = false }
         guard let key else { return }
         host.history.visit(key)
         let retained = Set(host.history.keys)

@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory(prefix='corral-context-menu-') as directory:
     sources = [
         'Shared/UI/Platform/MacSessionContextMenu.swift',
         'Shared/UI/Chat/MacPathLinks.swift',
+        'Shared/UI/Chat/ChatMarkdownVisuals.swift',
         'Shared/UI/Chat/MacConversationTextDocument.swift',
         'Shared/UI/Terminal/TerminalHostFeed.swift',
         'macOS/Terminal/StreamTerminalView.swift',

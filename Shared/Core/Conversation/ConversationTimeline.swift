@@ -22,7 +22,7 @@ enum ConversationMessagePolicy {
     /// 已被正式历史确认的本地气泡不再重复列出：自己发的一句在确认前后都是同一条
     /// 提问，不能因为回显与正式消息同时存在就变成两行（owner report 2026-11-15）。
     static func userPrompts(from messages: [RichMessage]) -> [RichMessage] {
-        ConversationMessageMerge.consumingLocalEchoes(humanPrompts(from: messages))
+        chronologicalPrompts(humanPrompts(from: messages))
     }
 
     /// 真人提示词过滤本身：只要真人 user 轮次、正文非空、不是运行时注入。
@@ -33,7 +33,7 @@ enum ConversationMessagePolicy {
             guard role == "user" else { continue }
             let text = message.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !text.isEmpty, !isInjectedUserPrompt(text) else { continue }
-            if let last = prompts.last,
+            if let last = prompts.last, last.isLocal == message.isLocal,
                (last.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") == text
             {
                 // 相邻同文折叠（Codex 等会把同一句写两遍）。
@@ -62,7 +62,26 @@ enum ConversationMessagePolicy {
         }
         // 本地回显在历史确认前也算一条提问；确认之后它是同一条，不是第二条。
         let local = humanPrompts(from: loaded.filter { $0.seq > newest || $0.seq < 0 })
-        return ConversationMessageMerge.consumingLocalEchoes(hosted + local)
+        return chronologicalPrompts(hosted + local)
+    }
+
+    private static func chronologicalPrompts(_ messages: [RichMessage]) -> [RichMessage] {
+        // Resolve echo identity before sorting. The prompt list is text-only;
+        // native media can live outside the confirmed prompt's body.
+        var prompts = ConversationMessageMerge.consumingLocalEchoes(messages, allowTextMatchWithoutAttachment: true)
+        let dated = prompts.enumerated().compactMap { index, prompt -> (index: Int, time: Double)? in
+            guard let time = prompt.timestamp, time.isFinite, time > 0 else { return nil }
+            return (index, time)
+        }
+        let ordered = dated.sorted { lhs, rhs in
+            lhs.time == rhs.time ? lhs.index < rhs.index : lhs.time < rhs.time
+        }
+        // Untimed rows keep their slots; moving a dated row never changes its seq.
+        let datedPrompts = ordered.map { prompts[$0.index] }
+        for (slot, prompt) in zip(dated, datedPrompts) {
+            prompts[slot.index] = prompt
+        }
+        return prompts
     }
 
     static func timelineItems(
@@ -227,7 +246,12 @@ nonisolated enum ConversationMessageMerge: Sendable {
     ///
     /// 正式消息按 seq 升序配对，本地气泡只认「发出之后」的正式用户消息
     /// （`localAfterSeq`），同一句连发不会互相抢占。
-    static func consumingLocalEchoes(_ messages: [RichMessage]) -> [RichMessage] {
+    static func consumingLocalEchoes(
+        _ messages: [RichMessage], allowTextMatchWithoutAttachment: Bool = false
+    ) -> [RichMessage] {
+        // Fast path: without local bubbles there is nothing to reconcile, avoiding
+        // O(messages) whitespace normalization across the entire transcript.
+        guard messages.contains(where: { $0.seq < 0 }) else { return messages }
         var officialTextKeys: Set<String> = []
         var officialUsers: [(seq: Int, key: String, hasAttachments: Bool)] = []
         for message in messages where message.seq > 0 {
@@ -256,9 +280,10 @@ nonisolated enum ConversationMessageMerge: Sendable {
                 official.seq > (message.localAfterSeq ?? 0)
                     && official.key == key
                     && !claimed.contains(official.seq)
-                    // An attachment-only echo needs the confirmed turn to carry
-                    // the image/file; an empty official turn would be a different send.
-                    && (official.hasAttachments || !message.hasLocalAttachments)
+                    // The chat bubble keeps local previews until history also carries them.
+                    // Text-only projections can confirm a nonempty text match independently.
+                    && (official.hasAttachments || !message.hasLocalAttachments
+                        || (allowTextMatchWithoutAttachment && !body.isEmpty))
             }) else { return true }
             claimed.insert(match.seq)
             return false

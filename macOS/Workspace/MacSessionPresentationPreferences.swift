@@ -73,9 +73,12 @@ final class MacSessionPresentationPreferences {
 
     /// One typed value per observed session and field. Changing or evicting a
     /// value notifies its readers without a global dictionary/revision update.
+    /// Persisted entries stay as raw value dictionaries until a session is
+    /// actually observed, avoiding ~1,000 eager `@Observable` allocations at launch.
     private final class Choices<Value: Equatable, Stored> {
         private typealias Entry = MacSessionChoiceValue<Value>
-        private var entries: [String: Entry]
+        private var storedValues: [String: Value]
+        private var entries: [String: Entry] = [:]
         private var order: [String]
         private let defaults: UserDefaults
         private let writes: Bool
@@ -90,15 +93,19 @@ final class MacSessionPresentationPreferences {
             self.key = key
             self.limit = max(limit, 0)
             self.encode = encode
-            let loaded: [String: Entry] = (defaults.dictionary(forKey: key) ?? [:]).compactMapValues {
-                guard let value = ($0 as? Stored).flatMap(decode) else { return nil }
-                return Entry(value)
+            let loaded: [String: Value] = (defaults.dictionary(forKey: key) ?? [:]).compactMapValues {
+                ($0 as? Stored).flatMap(decode)
             }
-            entries = loaded
+            storedValues = loaded
             let stored = defaults.stringArray(forKey: key + "Order") ?? []
             var seen: Set<String> = []
+            seen.reserveCapacity(loaded.count)
             let recorded = stored.filter { loaded[$0] != nil && seen.insert($0).inserted }
-            order = loaded.keys.filter { !seen.contains($0) }.sorted() + recorded
+            if seen.count == loaded.count {
+                order = recorded
+            } else {
+                order = loaded.keys.filter { !seen.contains($0) }.sorted() + recorded
+            }
         }
 
         func value(for key: String) -> Value? { entry(key).value }
@@ -108,12 +115,16 @@ final class MacSessionPresentationPreferences {
             let current = entry(key)
             guard current.value != value else { return }
             current.value = value
+            storedValues[key] = value
             order.removeAll { $0 == key }
             order.append(key)
             if order.count > limit {
                 let oldestFirst = order.filter { !$0.hasPrefix(prefix) } + order.filter { $0.hasPrefix(prefix) }
                 let victims = Set(oldestFirst.prefix(order.count - limit))
-                for key in victims { entries[key]?.value = nil }
+                for key in victims {
+                    storedValues.removeValue(forKey: key)
+                    entries[key]?.value = nil
+                }
                 order.removeAll { victims.contains($0) }
             }
             persist()
@@ -134,27 +145,35 @@ final class MacSessionPresentationPreferences {
             var changed = false
             for (old, canonical) in pairs where old != canonical {
                 let source = prefix + old, target = prefix + canonical
-                guard let retired = entries[source], let value = retired.value else { continue }
-                let current = entry(target)
-                if current.value == nil {
-                    current.value = value
+                guard let value = storedValues[source] else { continue }
+                if storedValues[target] == nil {
+                    storedValues[target] = value
+                    entries[target]?.value = value
                     if let index = order.firstIndex(of: source) { order[index] = target }
                 }
-                retired.value = nil
+                storedValues.removeValue(forKey: source)
+                entries[source]?.value = nil
                 order.removeAll { $0 == source }
                 changed = true
             }
             if changed { persist() }
         }
 
-        func discardEmptyEntries() { entries = entries.filter { $0.value.value != nil } }
-        func snapshot() -> [String: Value] { entries.compactMapValues(\.value) }
+        func discardEmptyEntries() {
+            guard !entries.isEmpty else { return }
+            entries = entries.filter { $0.value.value != nil }
+        }
+
+        func snapshot() -> [String: Value] { storedValues }
 
         #if DEBUG
         func restore(_ snapshot: [String: Value]) {
-            for key in Set(entries.keys).union(snapshot.keys) {
-                let cell = entry(key)
-                if cell.value != snapshot[key] { cell.value = snapshot[key] }
+            let allKeys = Set(storedValues.keys).union(entries.keys).union(snapshot.keys)
+            storedValues = snapshot
+            for key in allKeys {
+                if let cell = entries[key], cell.value != snapshot[key] {
+                    cell.value = snapshot[key]
+                }
             }
             order.removeAll { snapshot[$0] == nil }
             let ordered = Set(order)
@@ -164,14 +183,14 @@ final class MacSessionPresentationPreferences {
 
         private func entry(_ key: String) -> Entry {
             if let cell = entries[key] { return cell }
-            let cell = Entry(nil)
+            let cell = Entry(storedValues[key])
             entries[key] = cell
             return cell
         }
 
         private func persist() {
             guard writes else { return }
-            defaults.set(snapshot().mapValues(encode), forKey: key)
+            defaults.set(storedValues.mapValues(encode), forKey: key)
             defaults.set(order, forKey: key + "Order")
         }
     }

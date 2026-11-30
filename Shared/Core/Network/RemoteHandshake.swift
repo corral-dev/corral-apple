@@ -1,4 +1,277 @@
 import Foundation
+import os
+
+/// Early cold-launch bootstrap prewarmer: starts racing the default paired host,
+/// completes the encrypted control `hello`, and begins attaching the data plane
+/// immediately at process entry (before AppKit/SwiftUI finish building windows)
+/// so network I/O overlaps 100% with UI construction.
+/// Strict zombie-channel guard: any unclaimed, mismatched or expired sockets are
+/// closed immediately.
+nonisolated enum LaunchHandshakePrewarmer {
+    struct AuthenticatedDataPlane: @unchecked Sendable {
+        let win: HandshakeRace.Win
+        let plane: PlaneIO
+        let attachDurationMs: Double
+
+        func close() {
+            plane.stop()
+            win.close()
+        }
+    }
+
+    struct AuthenticatedBootstrap: @unchecked Sendable {
+        let controlWin: HandshakeRace.Win
+        let controlPlane: PlaneIO
+        let hello: HelloResponse
+        let helloPayload: [String: Any]
+        let deviceName: String
+        let raceDurationMs: Double
+        let dataBind: String?
+        let dataPlaneTask: Task<AuthenticatedDataPlane, Error>?
+
+        func close() {
+            controlPlane.stop()
+            controlWin.close()
+            if let dataPlaneTask {
+                dataPlaneTask.cancel()
+                Task.detached(priority: .utility) {
+                    if let data = try? await dataPlaneTask.value {
+                        data.close()
+                    }
+                }
+            }
+        }
+    }
+
+    private struct Entry {
+        let hostID: String
+        let publicKeyHex: String
+        let includeLocal: Bool
+        let startedAt: ContinuousClock.Instant
+        let task: Task<AuthenticatedBootstrap, Error>
+    }
+
+    private static let state = OSAllocatedUnfairLock<Entry?>(initialState: nil)
+    /// Discard a prewarmed session if not claimed promptly after process entry.
+    private static let maxAgeSeconds: Double = 8.0
+
+    static func prewarm(
+        host: HostInfo,
+        devicePrivateKey: Data,
+        includeLocal: Bool,
+        deviceName: String,
+        terminalTheme: TerminalTheme? = nil
+    ) {
+        guard let publicKey = host.publicKeyData else { return }
+        let candidates = host.connectCandidates(
+            includeLocal: includeLocal,
+            defaultRelay: RemoteClient.defaultRelayURL,
+            bonjourHints: [],
+            round: 0
+        )
+        guard !candidates.isEmpty || includeLocal else { return }
+        let task = Task.detached(priority: .userInitiated) { () throws -> AuthenticatedBootstrap in
+            let raceStart = ContinuousClock.now
+            let controlWin = try await RemoteClient.raceHandshakes(
+                candidates: candidates,
+                devicePrivateKey: devicePrivateKey,
+                hostPublicKey: publicKey,
+                overallTimeout: PathRaceBudget.overallTimeout,
+                discoveryHost: includeLocal ? host : nil
+            )
+            let raceDurationMs = raceStart.duration(to: .now).seconds * 1000.0
+            let controlPlane = PlaneIO(win: controlWin)
+            do {
+                try Task.checkCancellation()
+                let baseParams = WireProtocol.controlHelloParams(name: deviceName)
+                let params = WireProtocol.applyingTerminalTheme(
+                    terminalTheme,
+                    to: baseParams,
+                    method: WireProtocol.mHello
+                )
+                let raw = try await sendPrewarmRequest(
+                    on: controlPlane,
+                    id: -101,
+                    method: WireProtocol.mHello,
+                    params: params,
+                    timeout: PathRaceBudget.overallTimeout
+                )
+                if let ok = raw["ok"] as? Bool, !ok {
+                    if let error = RemoteCallError(from: raw) { throw error }
+                    throw RemoteClient.ConnectionError.invalidResponse
+                }
+                let payload = raw["d"] as? [String: Any] ?? [:]
+                let hello = try RemoteJSONDecoder.decode(HelloResponse.self, from: payload)
+                guard hello.paired else { throw RemoteClient.ConnectionError.pairingRequired }
+                if let id = hello.hostID, host.hostID != "direct", id != host.hostID {
+                    throw RemoteClient.ConnectionError.invalidResponse
+                }
+                let bind = WireProtocol.dataBind(fromHelloPayload: payload)
+                let dataTask: Task<AuthenticatedDataPlane, Error>?
+                if WireProtocol.shouldAttachDataPlane(dataBind: bind), let bind {
+                    let dataCandidates = host.connectCandidates(
+                        includeLocal: includeLocal,
+                        defaultRelay: RemoteClient.defaultRelayURL,
+                        bonjourHints: [],
+                        round: 0
+                    )
+                    dataTask = Task.detached(priority: .userInitiated) {
+                        let attachT0 = ContinuousClock.now
+                        let dataWin = try await RemoteClient.raceHandshakes(
+                            candidates: dataCandidates,
+                            devicePrivateKey: devicePrivateKey,
+                            hostPublicKey: publicKey,
+                            overallTimeout: PathRaceBudget.overallTimeout,
+                            discoveryHost: includeLocal ? host : nil
+                        )
+                        let dataPlane = PlaneIO(win: dataWin)
+                        do {
+                            try Task.checkCancellation()
+                            let dataRaw = try await sendPrewarmRequest(
+                                on: dataPlane,
+                                id: -102,
+                                method: WireProtocol.mHello,
+                                params: WireProtocol.dataHelloParams(bind: bind, name: deviceName),
+                                timeout: PathRaceBudget.overallTimeout
+                            )
+                            if let ok = dataRaw["ok"] as? Bool, !ok {
+                                if let error = RemoteCallError(from: dataRaw) { throw error }
+                                throw RemoteClient.ConnectionError.invalidResponse
+                            }
+                            let attachMs = attachT0.duration(to: .now).seconds * 1000.0
+                            return AuthenticatedDataPlane(
+                                win: dataWin,
+                                plane: dataPlane,
+                                attachDurationMs: attachMs
+                            )
+                        } catch {
+                            dataPlane.stop()
+                            dataWin.close()
+                            throw error
+                        }
+                    }
+                } else {
+                    dataTask = nil
+                }
+                return AuthenticatedBootstrap(
+                    controlWin: controlWin,
+                    controlPlane: controlPlane,
+                    hello: hello,
+                    helloPayload: payload,
+                    deviceName: deviceName,
+                    raceDurationMs: raceDurationMs,
+                    dataBind: bind,
+                    dataPlaneTask: dataTask
+                )
+            } catch {
+                controlPlane.stop()
+                controlWin.close()
+                throw error
+            }
+        }
+        let previous = state.withLock { current -> Entry? in
+            let old = current
+            current = Entry(
+                hostID: host.hostID,
+                publicKeyHex: host.publicKeyHex,
+                includeLocal: includeLocal,
+                startedAt: .now,
+                task: task
+            )
+            return old
+        }
+        if let previous {
+            cancelAndClose(previous)
+        }
+        // Safety sweep: if never claimed (e.g. user unpaired or inspection skipped connect),
+        // cancel and close the winning sockets so the host never keeps a zombie channel.
+        Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .seconds(maxAgeSeconds))
+            let stale = state.withLock { current -> Entry? in
+                guard let entry = current, entry.task == task else { return nil }
+                current = nil
+                return entry
+            }
+            if let stale {
+                cancelAndClose(stale)
+            }
+        }
+    }
+
+    static func claimAuthenticated(
+        hostID: String,
+        publicKeyHex: String,
+        includeLocal: Bool
+    ) -> Task<AuthenticatedBootstrap, Error>? {
+        let entry = state.withLock { current -> Entry? in
+            defer { current = nil }
+            return current
+        }
+        guard let entry else { return nil }
+        let age = entry.startedAt.duration(to: .now).seconds
+        guard entry.hostID == hostID,
+              entry.publicKeyHex == publicKeyHex,
+              entry.includeLocal == includeLocal,
+              age < maxAgeSeconds else {
+            cancelAndClose(entry)
+            return nil
+        }
+        return entry.task
+    }
+
+    static func discard() {
+        let entry = state.withLock { current -> Entry? in
+            defer { current = nil }
+            return current
+        }
+        if let entry {
+            cancelAndClose(entry)
+        }
+    }
+
+    private static func cancelAndClose(_ entry: Entry) {
+        entry.task.cancel()
+        Task.detached(priority: .utility) {
+            if let boot = try? await entry.task.value {
+                boot.close()
+            }
+        }
+    }
+
+    private static func sendPrewarmRequest(
+        on plane: PlaneIO,
+        id: Int,
+        method: String,
+        params: [String: Any],
+        timeout: TimeInterval
+    ) async throws -> [String: Any] {
+        let timer = Task.detached {
+            try? await Task.sleep(for: .seconds(timeout))
+            if !Task.isCancelled { plane.webSocket.cancel(with: .goingAway, reason: nil) }
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            var request = WireMessage.request(id: id, method: method, params: params)
+            request[WireProtocol.clientInstanceKey] = RemoteClient.clientInstanceID
+            try plane.enqueue(request, compress: false)
+            while !Task.isCancelled {
+                guard let box = try await plane.pump() else { continue }
+                let message = box.message
+                guard message["t"] as? String == "res", message["id"] as? Int == id else { continue }
+                return message
+            }
+            throw CancellationError()
+        } onCancel: {
+            plane.webSocket.cancel(with: .goingAway, reason: nil)
+        }
+    }
+}
+
+private nonisolated extension Duration {
+    var seconds: Double {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
+    }
+}
 
 @MainActor extension RemoteClient {
     /// 多路并发握手；第一路成功即取消其余。

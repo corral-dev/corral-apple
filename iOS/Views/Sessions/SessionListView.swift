@@ -26,6 +26,8 @@ struct SessionSplitContext {
     var showQuotas: () -> Void
     /// Bumped by the empty detail column's New Session action.
     var newSessionRequest: Int
+    /// Bumped when a notification tap arrives so list-owned sheets and search dismiss.
+    var notificationDismissNonce: Int = 0
     /// The split is collapsed to one stack (compact window width). Read
     /// outside the split: a sidebar column always reports a compact width.
     var isCollapsed: Bool
@@ -54,23 +56,8 @@ struct SessionListView: View {
     @State private var showNewSession = false
     @State private var pendingCreatedSessionKey: String?
     @State private var hapticScope = HapticScope()
-    /// True while this list is the visible navigation content. Pending taps are
-    /// consumed only here, never by an offscreen or stale same-host instance.
+    /// True while this list is visible; drives live watch bootstrap and teardown.
     @State private var isActiveList = false
-    /// Notification tap still waiting for its session to appear in this host's
-    /// snapshot. The ticket stays unconsumed while set; every new snapshot retries.
-    @State private var pendingWaitKey: String?
-    /// In-flight direct `session.get` ticket. Guards one lookup per ticket; a newer
-    /// tap supersedes it and its late result is dropped, never consumed or pushed.
-    @State private var lookupTicket: UInt64?
-    /// Last direct-lookup transient failure for the pending tap. Rendered with a
-    /// Retry action over empty and non-empty lists; cleared on push, on lookup
-    /// start, or when the pending tap goes away. The ticket is never consumed.
-    @State private var pendingLookupError: String?
-    /// Direct lookup answered explicit `not_found` for the tapped session. Visible
-    /// recovery, dismissible; never a silent empty screen. List windows can never
-    /// set this — only the `session.get` lookup may.
-    @State private var missingNotificationKey: String?
     #if DEBUG
     @State private var navigationInspectionStarted = false
     #endif
@@ -152,9 +139,9 @@ struct SessionListView: View {
                 sectionsEmpty: sections.isEmpty,
                 isLoading: isLoading,
                 connected: appModel.isConnected(to: host),
-                pendingTapWaiting: pendingWaitKey != nil,
-                tapMissing: missingNotificationKey != nil,
-                tapError: pendingLookupError != nil,
+                pendingTapWaiting: false,
+                tapMissing: false,
+                tapError: false,
                 loadFailed: loadError != nil
             ) {
             case .content:
@@ -164,32 +151,6 @@ struct SessionListView: View {
                             Label(loadError, systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.secondary)
                                 .font(.footnote)
-                        }
-                    }
-                    if missingNotificationKey != nil {
-                        Section {
-                            HStack {
-                                Label("sessions.notification_missing.title", systemImage: "bell.slash")
-                                    .foregroundStyle(.secondary)
-                                    .font(.footnote)
-                                Spacer()
-                                Button("action.dismiss") { missingNotificationKey = nil }
-                                    .font(.footnote)
-                            }
-                        }
-                    }
-                    if pendingLookupError != nil, pendingWaitKey != nil {
-                        Section {
-                            HStack {
-                                Label(pendingTapErrorText, systemImage: "exclamationmark.triangle")
-                                    .foregroundStyle(.secondary)
-                                    .font(.footnote)
-                                Spacer()
-                                Button("action.retry") {
-                                    Task { await retryPendingConnection() }
-                                }
-                                .font(.footnote)
-                            }
                         }
                     }
                     ForEach(sections) { section in
@@ -241,27 +202,7 @@ struct SessionListView: View {
                         .tint(Palette.accent)
                     }
                 }
-            case .tapError:
-                SessionListCenteredState(bottomClearance: placeholderBottomClearance) {
-                    ContentUnavailableView {
-                        Label(pendingTapErrorText, systemImage: "exclamationmark.triangle")
-                    } actions: {
-                        Button("action.retry") {
-                            Task { await retryPendingConnection() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Palette.accent)
-                    }
-                }
-            case .tapMissing:
-                SessionListCenteredState(bottomClearance: placeholderBottomClearance) {
-                    ContentUnavailableView {
-                        Label("sessions.notification_missing.title", systemImage: "bell.slash")
-                    } actions: {
-                        Button("action.dismiss") { missingNotificationKey = nil }
-                    }
-                }
-            case .empty:
+            case .tapError, .tapMissing, .empty:
                 SessionListCenteredState(bottomClearance: placeholderBottomClearance) {
                     if hasActiveScope {
                         ContentUnavailableView {
@@ -334,9 +275,11 @@ struct SessionListView: View {
             )
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button(action: split.showQuotas) {
-                    Label("quotas.title", systemImage: "gauge.with.dots.needle.67percent")
+            if appModel.isConnected(to: host), appModel.hostCapabilities.hasSubswapPlugin {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: split.showQuotas) {
+                        Label("quotas.title", systemImage: "gauge.with.dots.needle.67percent")
+                    }
                 }
             }
             ToolbarItem(placement: .principal) {
@@ -410,13 +353,14 @@ struct SessionListView: View {
             // Reconcile missed events while this page remains visible.
             await feed.runRecheckLoop()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .corralPendingNotificationOpen)) { _ in
-            Task { await openPendingNotificationSession() }
+        .onChange(of: split.notificationDismissNonce) { _, _ in
+            showNewSession = false
+            showProjectPicker = false
+            isSearchPresented = false
         }
         .hapticScope(hapticScope)
         .onAppear {
             isActiveList = true
-            Task { await openPendingNotificationSession() }
         }
         .onDisappear {
             isActiveList = false
@@ -762,159 +706,14 @@ struct SessionListView: View {
             }
             terminals.reconcileAliases { listStore.resolvedKey($0) }
             appModel.syncFollowUpQueueFromSessionList(listStore.windowSessions, hostID: host.hostID)
-            await openPendingNotificationSession()
         }
-        // Cached session leg first: open from the persisted snapshot before any
-        // connection completes, so offline body taps still land in the session.
         await feed.activate(appModel: appModel) {
             SessionDetailModeStore.shared.reconcileAliases(hostID: host.hostID) {
                 listStore.resolvedKey($0)
             }
             terminals.reconcileAliases { listStore.resolvedKey($0) }
             appModel.syncFollowUpQueueFromSessionList(listStore.windowSessions, hostID: host.hostID)
-            await openPendingNotificationSession()
         }
-    }
-
-    /// Notification-tap session leg, consumed only while this list is visible.
-    /// Known keys push immediately from cache or snapshot. Unknown keys never push
-    /// the empty fallback and no list window may declare them gone (`has_more`
-    /// windows are not an authoritative catalog): the ticket stays pending and a
-    /// direct `session.get` lookup resolves it once this host is connected.
-    /// Only the server's explicit `not_found` consumes with a visible recovery;
-    /// transient failures keep the ticket retryable. Never synthesizes messages.
-    /// A new route resets the old one first so repeats are not blocked by a stale value.
-    private func openPendingNotificationSession() async {
-        guard isActiveList else { return }
-        let registrar = PushRegistrar.shared
-        guard let key = registrar.pendingSessionKey(for: host.hostID) else {
-            pendingWaitKey = nil
-            pendingLookupError = nil
-            return
-        }
-        if missingNotificationKey != nil, missingNotificationKey != key {
-            missingNotificationKey = nil
-        }
-        switch NotificationReply.resolveTap(found: listStore.session(for: key) != nil) {
-        case .push:
-            pendingWaitKey = nil
-            lookupTicket = nil
-            pendingLookupError = nil
-            missingNotificationKey = nil
-            if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: key) {
-                pushNotificationSession(key: key)
-            }
-        case .wait:
-            pendingWaitKey = key
-            await lookupNotificationSessionIfNeeded(key: key)
-        case .unavailable:
-            // Unreachable from resolveTap: absence is only declared by the direct
-            // lookup below, never by a snapshot. Kept for exhaustiveness.
-            break
-        }
-    }
-
-    /// Direct `session.get` lookup for a tap whose key is outside the current
-    /// window. One lookup per ticket; every await rechecks the captured client,
-    /// host, and ticket, so a superseded or wrong-host result is dropped without
-    /// consuming the ticket or opening a stale target. No history fetch, no list
-    /// expansion: exactly one summary merge.
-    private func lookupNotificationSessionIfNeeded(key: String) async {
-        let registrar = PushRegistrar.shared
-        let ticket = registrar.pendingOpen.ticket
-        guard NotificationReply.shouldStartLookup(ticket: ticket, inflightTicket: lookupTicket) else { return }
-        guard appModel.connectedHostID == host.hostID, let client = appModel.client else { return }
-        lookupTicket = ticket
-        pendingLookupError = nil
-        do {
-            let summary = try await client.call(
-                WireProtocol.mSessionGet,
-                params: ["key": key],
-                as: SessionSummary.self
-            )
-            guard !Task.isCancelled, isActiveList,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID,
-                  registrar.pendingSessionKey(for: host.hostID) == key,
-                  registrar.pendingOpen.ticket == ticket else {
-                if lookupTicket == ticket { lookupTicket = nil }
-                return
-            }
-            // Identity check first: a dormant summary must not mutate aliases or
-            // merge anything, even when the key is otherwise unknown.
-            guard ActiveRuntimeVisibility.isListVisible(summary) else {
-                // Dormant history stays on the host; the phone holds no entrypoint
-                // for it. Consume the tap into the existing dismissible recovery
-                // instead of pushing a detail or leaving the ticket retryable.
-                if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: key) {
-                    lookupTicket = nil
-                    pendingWaitKey = nil
-                    pendingLookupError = nil
-                    missingNotificationKey = key
-                } else if lookupTicket == ticket {
-                    lookupTicket = nil
-                }
-                return
-            }
-            if summary.key != key {
-                // Server resolved a provisional key to its canonical identity:
-                // keep the tapped key usable as an alias.
-                listStore.migrateSession(from: key, to: summary.key)
-                SessionDetailModeStore.shared.promote(oldKey: key, to: summary.key, hostID: host.hostID)
-                terminals.migrate(from: key, to: summary.key)
-            }
-            listStore.patchSession(summary)
-            listStore.rememberOpened(summary)
-            lookupTicket = nil
-            pendingWaitKey = nil
-            pendingLookupError = nil
-            missingNotificationKey = nil
-            if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: key) {
-                pushNotificationSession(key: summary.key)
-            }
-        } catch {
-            if lookupTicket == ticket { lookupTicket = nil }
-            guard !Task.isCancelled, isActiveList,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID,
-                  registrar.pendingSessionKey(for: host.hostID) == key,
-                  registrar.pendingOpen.ticket == ticket else { return }
-            switch NotificationReply.classifyLookupError(error) {
-            case .unavailable:
-                if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: key) {
-                    pendingWaitKey = nil
-                    missingNotificationKey = key
-                }
-            case .wait:
-                // Retryable: keep the ticket and surface the error with retry.
-                pendingWaitKey = key
-                pendingLookupError = remoteErrorMessage(error)
-            case .push:
-                break
-            }
-        }
-    }
-
-    /// Error text for the pending-tap recovery: the lookup failure when present,
-    /// otherwise the offline message. Both keys already exist; no new copy.
-    private var pendingTapErrorText: String {
-        pendingLookupError ?? String(localized: String.LocalizationValue("error.not_connected"))
-    }
-
-    /// Retry recovery for a pending tap. Preserves the exact pending host/session/
-    /// ticket (the registrar is never touched here) and re-establishes this host's
-    /// connection before refreshing; every downstream step rechecks current client
-    /// ownership, revision, host, and ticket before consuming or pushing.
-    private func retryPendingConnection() async {
-        guard isActiveList else { return }
-        pendingLookupError = nil
-        await feed.reconnect()
-        guard !Task.isCancelled, isActiveList else { return }
-        await openPendingNotificationSession()
-    }
-
-    private func pushNotificationSession(key: String) {
-        split.open(SessionRoute(key: key), false)
     }
 
     /// Same gate as the Mac's New Session command: a connected, writable machine.
@@ -1102,8 +901,8 @@ struct SessionListView: View {
         isContextActionBusy = true
         defer { isContextActionBusy = false }
         do {
-            let path = try await SessionActionsMenu.exportPath(sourceKey: session.key, client: client)
-            PlatformPasteboard.copy(path)
+            let content = try await SessionActionsMenu.exportClipboard(sourceKey: session.key, client: client)
+            PlatformPasteboard.copy(content)
             HapticFeedback.shared.emit(.success, operationID: operationID, scope: hapticScope)
             showTransientNotice(.exported)
         } catch {

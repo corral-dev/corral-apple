@@ -99,6 +99,49 @@ enum FollowUpDispatchResult: Equatable, Sendable {
     case failed(String)
 }
 
+/// Background sends have no mounted conversation to track an accepted receipt.
+@MainActor
+enum FollowUpDeliveryReceipt {
+    static func confirm(
+        _ initial: Any,
+        timeout: Duration = .seconds(95),
+        interval: Duration = .seconds(1),
+        status: () async throws -> Any
+    ) async throws {
+        var payload = initial
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        let unknown = String(localized: "chat.delivery.unknown")
+        while true {
+            let receipt = CommandStatusResponse.receipt(from: payload)
+            switch receipt?.status.map(PendingCommandStore.delivery(fromHostStatus:)) {
+            case .sent:
+                return
+            case .failed:
+                throw CommandDeliveryError.rejected(receipt?.detail ?? String(localized: "chat.delivery.no_reason"))
+            case .accepted:
+                guard clock.now < deadline else {
+                    throw CommandDeliveryError.unconfirmed(receipt?.detail ?? unknown)
+                }
+                try await clock.sleep(until: min(clock.now.advanced(by: interval), deadline))
+                guard clock.now < deadline else {
+                    throw CommandDeliveryError.unconfirmed(receipt?.detail ?? unknown)
+                }
+                // Transient status-query failures do not authorize sending again.
+                do {
+                    payload = try await status()
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    continue
+                }
+            default:
+                throw CommandDeliveryError.unconfirmed(receipt?.detail ?? unknown)
+            }
+        }
+    }
+}
+
 @Observable
 @MainActor
 final class FollowUpQueueStore {

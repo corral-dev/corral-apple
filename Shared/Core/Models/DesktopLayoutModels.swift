@@ -2,7 +2,7 @@ import Foundation
 
 /// The TUI's sidebar memory as the host shares it with desktop clients
 /// (`layout.watch` and `layout` channel events). Phone clients never read it.
-nonisolated struct DesktopLayout: Decodable, Sendable, Equatable {
+nonisolated struct DesktopLayout: Codable, Sendable, Equatable {
     var revision: Int
     var groups: [DesktopGroup] {
         didSet { groupIndexByMember = Self.index(groups: groups) }
@@ -35,6 +35,13 @@ nonisolated struct DesktopLayout: Decodable, Sendable, Equatable {
         groupIndexByMember = Self.index(groups: decodedGroups)
     }
 
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(revision, forKey: .revision)
+        try container.encode(groups, forKey: .groups)
+        try container.encode(pinnedSessions, forKey: .pinnedSessions)
+    }
+
     static func == (lhs: DesktopLayout, rhs: DesktopLayout) -> Bool {
         lhs.revision == rhs.revision
             && lhs.groups == rhs.groups
@@ -64,7 +71,7 @@ nonisolated struct DesktopLayout: Decodable, Sendable, Equatable {
     }
 }
 
-nonisolated struct DesktopGroup: Decodable, Sendable, Equatable, Identifiable {
+nonisolated struct DesktopGroup: Codable, Sendable, Equatable, Identifiable {
     let id: String
     /// The host's hidden internal identity; splits are never named on screen.
     var name: String

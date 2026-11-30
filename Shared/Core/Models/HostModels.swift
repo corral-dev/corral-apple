@@ -196,6 +196,12 @@ nonisolated struct HelloResponse: Codable, Sendable {
     }
 }
 
+/// Enabled remote-aware plugin namespace descriptor from `hello.capabilities.plugins`.
+nonisolated struct RemotePluginCapability: Codable, Sendable, Equatable {
+    let version: String
+    let namespaces: [String]
+}
+
 /// Subset of hello `capabilities` the phone acts on. Extra host fields are ignored.
 nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
     var commandReceipts: Bool
@@ -223,6 +229,23 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
     var chatStreaming: Bool = false
     /// Host serves read-only agent runtime quota snapshots (`quotas.*`).
     var quotas: Bool = false
+    /// Host exposes plugin management RPCs (`plugin.*`).
+    var pluginManagement: Bool = false
+    /// Enabled remote-aware plugins advertised in `hello.capabilities.plugins`.
+    var plugins: [String: RemotePluginCapability] = [:]
+
+    var hasWorkflowPlugin: Bool {
+        plugins["workflow"] != nil || plugins.values.contains(where: { $0.namespaces.contains("workflow.") })
+    }
+
+    /// True when the Subswap plugin is active on a plugin-aware host, or when
+    /// a legacy host (without `plugin_management`) directly advertises `quotas`.
+    var hasSubswapPlugin: Bool {
+        if plugins["subswap"] != nil || plugins.values.contains(where: { $0.namespaces.contains("quotas.") }) {
+            return true
+        }
+        return !pluginManagement && quotas
+    }
 
     static let empty = HostCapabilities(commandReceipts: false, toolDetail: false)
 
@@ -244,6 +267,8 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         case inputFile = "input_file"
         case chatStreaming = "chat_streaming"
         case quotas
+        case pluginManagement = "plugin_management"
+        case plugins
     }
 
     init(commandReceipts: Bool, toolDetail: Bool = false, sessionRestart: Bool = false) {
@@ -269,6 +294,8 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         inputFile = (try? container.decode(Bool.self, forKey: .inputFile)) ?? features.contains("input_file")
         chatStreaming = (try? container.decode(Bool.self, forKey: .chatStreaming)) ?? features.contains("chat_streaming")
         quotas = (try? container.decode(Bool.self, forKey: .quotas)) ?? features.contains("quotas")
+        pluginManagement = (try? container.decode(Bool.self, forKey: .pluginManagement)) ?? features.contains("plugin_management")
+        plugins = (try? container.decode([String: RemotePluginCapability].self, forKey: .plugins)) ?? [:]
         if container.contains(.commandReceipts) {
             if let flag = try? container.decode(Bool.self, forKey: .commandReceipts) {
                 commandReceipts = flag
@@ -310,6 +337,10 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         try container.encode(inputFile, forKey: .inputFile)
         try container.encode(chatStreaming, forKey: .chatStreaming)
         try container.encode(quotas, forKey: .quotas)
+        try container.encode(pluginManagement, forKey: .pluginManagement)
+        if !plugins.isEmpty {
+            try container.encode(plugins, forKey: .plugins)
+        }
     }
 }
 

@@ -27,6 +27,7 @@ final class MacLocalHostSetup {
     }
 
     private(set) var state: State = .checking
+    private(set) var errorDetails: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var isFixed = false
     @ObservationIgnored private var generation = 0
@@ -35,8 +36,9 @@ final class MacLocalHostSetup {
 
     #if DEBUG
     /// Inspection captures render one state without touching the machine.
-    init(inspectionState: State) {
+    init(inspectionState: State, inspectionErrorDetails: String? = nil) {
         state = inspectionState
+        errorDetails = inspectionErrorDetails
         isFixed = true
     }
     #endif
@@ -45,13 +47,18 @@ final class MacLocalHostSetup {
 
     /// Read-only detection; never installs or starts anything.
     func refresh(pairedHostIDs: Set<String>) async {
-        guard !isFixed else { return }
+        guard !isFixed, task == nil else { return }
         guard !MacHostCommand.isSandboxed else {
             state = .hidden
             return
         }
+        if MacCLISync.shared.isMutating {
+            state = .running(.installing)
+            return
+        }
         generation &+= 1
         let current = generation
+        errorDetails = nil
         state = .checking
         if let corral = await MacHostCommand.locateCorral() {
             guard generation == current else { return }
@@ -104,8 +111,13 @@ final class MacLocalHostSetup {
 
     /// Stops the running Homebrew or pairing process and everything it started.
     func cancel(pairedHostIDs: Set<String>) {
-        task?.cancel()
-        task = nil
+        if task != nil {
+            task?.cancel()
+            task = nil
+        } else if MacCLISync.shared.isMutating {
+            MacCLISync.shared.cancel()
+        }
+        errorDetails = nil
         generation &+= 1
         Task { await refresh(pairedHostIDs: pairedHostIDs) }
     }
@@ -113,6 +125,7 @@ final class MacLocalHostSetup {
     private func start(onPaired: @escaping @MainActor () -> Void,
                        _ work: @escaping @MainActor () async throws -> Void) {
         guard task == nil else { return }
+        errorDetails = nil
         generation &+= 1
         let current = generation
         task = Task { [weak self] in
@@ -128,9 +141,15 @@ final class MacLocalHostSetup {
             self.task = nil
             switch outcome {
             case .success:
+                self.errorDetails = nil
                 self.state = .hidden
                 onPaired()
             case .failure(let error) where !(error is CancellationError):
+                if let failure = error as? MacHostCommand.Failure {
+                    self.errorDetails = failure.diagnosticDetails
+                } else {
+                    self.errorDetails = error.localizedDescription
+                }
                 self.state = .failed(error.localizedDescription)
             case .failure:
                 break
@@ -156,9 +175,19 @@ final class MacLocalHostSetup {
 nonisolated enum MacHostCommand {
     enum Failure: LocalizedError {
         case message(String)
+        case detailed(summary: String, details: String)
+
         var errorDescription: String? {
             switch self {
             case .message(let text): text
+            case .detailed(let summary, _): summary
+            }
+        }
+
+        var diagnosticDetails: String? {
+            switch self {
+            case .message(let text): text
+            case .detailed(_, let details): details.isEmpty ? nil : details
             }
         }
     }
@@ -260,8 +289,10 @@ nonisolated enum MacHostCommand {
         let userPath = await resolvedUserPath()
         return await Task.detached(priority: .utility) {
             let home = FileManager.default.homeDirectoryForCurrentUser
-            var candidates: [URL] = [home.appending(path: ".local/bin/corral")]
-                + homebrewPrefixes.map { URL(fileURLWithPath: $0).appending(path: "bin/corral") }
+            var candidates: [URL] = [
+                home.appending(path: ".local/bin/corral"),
+                home.appending(path: ".local/share/corral/venv/bin/corral"),
+            ] + homebrewPrefixes.map { URL(fileURLWithPath: $0).appending(path: "bin/corral") }
             var seenPaths = Set(candidates.map(\.path))
             for dir in HostShellPathPolicy.splitPath(userPath) {
                 let candidate = URL(fileURLWithPath: dir).appending(path: "corral")
@@ -313,18 +344,18 @@ nonisolated enum MacHostCommand {
         return (CLIStatusSnapshot(version: version, channel: channel, editableLike: false), false)
     }
 
+    /// On macOS, `install.sh` self-bootstraps standalone `tmux` and an isolated
+    /// `uv`-managed Python 3.12 runtime without Homebrew or Xcode CLT, so only
+    /// `curl` is required.
     static func hasScriptInstallPrerequisites() async -> Bool {
+        if FileManager.default.isExecutableFile(atPath: "/usr/bin/curl") {
+            return true
+        }
         let envURL = URL(fileURLWithPath: "/usr/bin/env")
-        guard let whichCurl = try? await run(envURL, ["which", "curl"], timeout: 5), whichCurl.status == 0,
-              let whichTmux = try? await run(envURL, ["which", "tmux"], timeout: 5), whichTmux.status == 0,
-              let pyCheck = try? await run(
-                envURL,
-                ["python3", "-c", "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"],
-                timeout: 5
-              ) else {
+        guard let whichCurl = try? await run(envURL, ["which", "curl"], timeout: 5) else {
             return false
         }
-        return pyCheck.status == 0
+        return whichCurl.status == 0
     }
 
     static func installCorral(brew: URL) async throws {
@@ -336,23 +367,33 @@ nonisolated enum MacHostCommand {
             unsetEnv: ["HOMEBREW_NO_AUTO_UPDATE"]
         )
         guard output.status == 0 else {
-            throw Failure.message(lastLine(output.stderr) ?? lastLine(output.stdout) ?? String(localized: "error.unknown"))
+            let summary = lastLine(output.stderr) ?? lastLine(output.stdout) ?? String(localized: "error.unknown")
+            throw Failure.detailed(summary: summary, details: combinedOutput(output))
         }
     }
 
     static func installCorralWithScript(version: String) async throws {
         let target = CLIVersionSyncPolicy.normalizedVersion(version)
         let script = """
-        curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral/v$1/install.sh" | bash
+        set -euo pipefail
+        if curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral/v$1/install.sh" -o /tmp/corral-install-$$.sh 2>/dev/null; then
+          CORRAL_VERSION="v$1" bash /tmp/corral-install-$$.sh
+          status=$?
+          rm -f /tmp/corral-install-$$.sh
+          exit $status
+        fi
+        rm -f /tmp/corral-install-$$.sh
+        curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral/main/install.sh" | bash
         """
         let output = try await run(
             URL(fileURLWithPath: "/bin/bash"),
             ["-c", script, "--", target],
             timeout: 600,
-            extraEnv: ["CORRAL_VERSION": "v\(target)", "CORRAL_UPDATE_NO_MAC": "1"]
+            extraEnv: ["CORRAL_UPDATE_NO_MAC": "1"]
         )
         guard output.status == 0 else {
-            throw Failure.message(lastLine(output.stderr) ?? lastLine(output.stdout) ?? String(localized: "error.unknown"))
+            let summary = lastLine(output.stderr) ?? lastLine(output.stdout) ?? String(localized: "error.unknown")
+            throw Failure.detailed(summary: summary, details: combinedOutput(output))
         }
     }
 
@@ -470,6 +511,12 @@ nonisolated enum MacHostCommand {
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .last { !$0.isEmpty }
+    }
+
+    private static func combinedOutput(_ output: Output) -> String {
+        let out = String(data: output.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let err = String(data: output.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return [out, err].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     /// Runs a program to completion off the main actor; cancelling the task

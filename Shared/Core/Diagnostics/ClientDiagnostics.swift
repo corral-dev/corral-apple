@@ -220,9 +220,10 @@ nonisolated enum LaunchClock {
             lastReceiveAge: lastReceiveAge)
     }
 
-    func traceTerminal(_ context: TerminalDiagnosticContext, durationMs: Double?, error: (any Error)?) {
-        diagnostics.record(.terminal, durationMs: durationMs, errorCode: error.map { ($0 as NSError).code },
-                           terminal: context)
+    func traceTerminal(_ context: TerminalDiagnosticContext, durationMs: Double?, error: (any Error)?,
+                       stage: String? = nil) {
+        diagnostics.record(.terminal, stage: stage, durationMs: durationMs,
+                           errorCode: error.map { ($0 as NSError).code }, terminal: context)
         diagnostics.persist(state: diagnosticState)
     }
 

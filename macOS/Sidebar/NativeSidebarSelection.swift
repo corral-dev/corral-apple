@@ -4,6 +4,7 @@ import SwiftUI
 /// Requests AppKit's neutral row selection while retaining native keyboard focus.
 struct NativeSidebarSelection: NSViewRepresentable {
     var revealSerial: Int? = nil
+    var isSelected: Bool = false
     var onReveal: () -> Void = {}
     /// nil means this marker no longer belongs to the current list structure.
     var selectedState: (() -> Bool?)? = nil
@@ -25,14 +26,87 @@ struct NativeSidebarSelection: NSViewRepresentable {
         #if DEBUG
         nsView.debugKey = debugKey
         #endif
-        nsView.bindRow()
+        let boundNewRow = nsView.bindRow()
         nsView.revealIfNeeded()
-        nsView.reconcileSelection()
+        let previous = nsView.lastKnownSelected
+        if previous != isSelected {
+            nsView.lastKnownSelected = isSelected
+            // Unselected rows mounted on initial launch do not need an async
+            // table-selection pass unless the row was previously selected or
+            // is becoming selected.
+            if isSelected || previous == true {
+                nsView.reconcileSelection()
+            }
+        } else if boundNewRow && isSelected {
+            nsView.reconcileSelection()
+        }
     }
 
     static func dismantleNSView(_ nsView: SelectionAppearanceView, coordinator: ()) {
         nsView.unbindRow()
         nsView.selectedState = nil
+    }
+
+    /// One NotificationCenter observer per mounted `NSTableView` instead of one
+    /// per sidebar row, avoiding O(rows) notification broadcasts on every selection.
+    @MainActor
+    private final class TableSelectionHub: NSObject {
+        private static var hubs: [ObjectIdentifier: TableSelectionHub] = [:]
+        private weak var table: NSTableView?
+        private var tableID: ObjectIdentifier
+        private var members = NSHashTable<SelectionAppearanceView>.weakObjects()
+        private var reconcilePending = false
+
+        private init(table: NSTableView) {
+            self.table = table
+            self.tableID = ObjectIdentifier(table)
+            super.init()
+            let notification = table is NSOutlineView
+                ? NSOutlineView.selectionDidChangeNotification
+                : NSTableView.selectionDidChangeNotification
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(selectionDidChange(_:)),
+                name: notification,
+                object: table
+            )
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        static func register(_ member: SelectionAppearanceView, for table: NSTableView) -> TableSelectionHub {
+            let id = ObjectIdentifier(table)
+            let hub = hubs[id] ?? {
+                let created = TableSelectionHub(table: table)
+                hubs[id] = created
+                return created
+            }()
+            hub.members.add(member)
+            return hub
+        }
+
+        func unregister(_ member: SelectionAppearanceView) {
+            members.remove(member)
+            if members.count == 0 || table == nil {
+                NotificationCenter.default.removeObserver(self)
+                Self.hubs.removeValue(forKey: tableID)
+            }
+        }
+
+        @objc private func selectionDidChange(_ notification: Notification) {
+            guard !NativeSidebarSelection.isReconcilingSelection, !reconcilePending else { return }
+            reconcilePending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.reconcilePending = false
+                guard let table = self.table, table.window != nil else { return }
+                for member in self.members.allObjects {
+                    member.reconcileAgainstTableNow(table)
+                }
+            }
+        }
     }
 
     final class SelectionAppearanceView: NSView {
@@ -41,8 +115,9 @@ struct NativeSidebarSelection: NSViewRepresentable {
         var revealSerial: Int?
         var onReveal: () -> Void = {}
         private var completedReveal: Int?
-        private weak var selectionTable: NSTableView?
+        private weak var selectionHub: TableSelectionHub?
         private var selectionRepairPending = false
+        var lastKnownSelected: Bool?
         var selectedState: (() -> Bool?)?
         #if DEBUG
         var debugKey: String?
@@ -52,27 +127,30 @@ struct NativeSidebarSelection: NSViewRepresentable {
 
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
+            guard window != nil else { return }
             bindRow()
             revealIfNeeded()
-            reconcileSelection()
+            if lastKnownSelected == true { reconcileSelection() }
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            guard window != nil else { return }
             bindRow()
             revealIfNeeded()
-            reconcileSelection()
+            if lastKnownSelected == true { reconcileSelection() }
         }
 
-        func bindRow() {
+        @discardableResult
+        func bindRow() -> Bool {
             var ancestor = superview
             while let view = ancestor, !(view is NSTableRowView) {
                 ancestor = view.superview
             }
             let enclosingRow = ancestor as? NSTableRowView
-            guard row !== enclosingRow else { return }
+            guard row !== enclosingRow else { return false }
             unbindRow()
-            guard let enclosingRow else { return }
+            guard let enclosingRow else { return false }
             row = enclosingRow
             observation = enclosingRow.observe(\.isEmphasized, options: [.new]) { row, _ in
                 // AppKit's main-actor property changes synchronously on the UI thread.
@@ -81,18 +159,32 @@ struct NativeSidebarSelection: NSViewRepresentable {
                 }
             }
             enclosingRow.isEmphasized = false
+            if let table = enclosingScrollView?.documentView as? NSTableView {
+                selectionHub = TableSelectionHub.register(self, for: table)
+            }
+            return true
         }
 
         func unbindRow() {
-            NotificationCenter.default.removeObserver(self)
-            selectionTable = nil
+            selectionHub?.unregister(self)
+            selectionHub = nil
             observation?.invalidate()
             observation = nil
             row = nil
         }
 
-        @objc private func nativeSelectionChanged(_ notification: Notification) {
-            reconcileSelection()
+        fileprivate func reconcileAgainstTableNow(_ table: NSTableView) {
+            guard window != nil, let row = self.row,
+                  let selected = self.selectedState?() else { return }
+            let index = table.row(for: row)
+            guard index >= 0, table.selectedRowIndexes.contains(index) != selected else { return }
+            NativeSidebarSelection.isReconcilingSelection = true
+            defer { NativeSidebarSelection.isReconcilingSelection = false }
+            if selected {
+                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: true)
+            } else {
+                table.deselectRow(index)
+            }
         }
 
         /// SwiftUI can preserve a Set binding while its mounted outline loses
@@ -104,26 +196,12 @@ struct NativeSidebarSelection: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.selectionRepairPending = false
-                guard self.window != nil, let row = self.row,
-                      let table = self.enclosingScrollView?.documentView as? NSTableView,
-                      let selected = self.selectedState?() else { return }
-                if self.selectionTable !== table {
-                    NotificationCenter.default.removeObserver(self)
-                    self.selectionTable = table
-                    let notification = table is NSOutlineView
-                        ? NSOutlineView.selectionDidChangeNotification : NSTableView.selectionDidChangeNotification
-                    NotificationCenter.default.addObserver(self, selector: #selector(self.nativeSelectionChanged(_:)),
-                                                           name: notification, object: table)
+                guard self.window != nil,
+                      let table = self.enclosingScrollView?.documentView as? NSTableView else { return }
+                if self.selectionHub == nil {
+                    self.selectionHub = TableSelectionHub.register(self, for: table)
                 }
-                let index = table.row(for: row)
-                guard index >= 0, table.selectedRowIndexes.contains(index) != selected else { return }
-                NativeSidebarSelection.isReconcilingSelection = true
-                defer { NativeSidebarSelection.isReconcilingSelection = false }
-                if selected {
-                    table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: true)
-                } else {
-                    table.deselectRow(index)
-                }
+                self.reconcileAgainstTableNow(table)
             }
         }
 
@@ -148,6 +226,26 @@ struct NativeSidebarSelection: NSViewRepresentable {
         }
 
         #if DEBUG
+        /// Query AppKit's actual hit view without dispatching the click or changing focus.
+        func debugAcceptsActivationClick(in outline: NSOutlineView) -> Bool? {
+            guard enclosingScrollView?.documentView === outline, let row, let window,
+                  let content = window.contentView, let container = content.superview else { return nil }
+            let visible = convert(bounds, to: outline).intersection(outline.visibleRect)
+            guard !visible.isEmpty else { return nil }
+            let samples = [0.1, 0.5, 0.9].compactMap { fraction -> Bool? in
+                let location = outline.convert(
+                    NSPoint(x: visible.minX + visible.width * fraction, y: visible.midY), to: nil)
+                // Insets can put mounted, clipped rows behind the filter/footer chrome.
+                guard let target = content.hitTest(container.convert(location, from: nil)),
+                      target.isDescendant(of: row) else { return nil }
+                guard let click = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
+                return target.acceptsFirstMouse(for: click)
+            }
+            return samples.isEmpty ? nil : samples.allSatisfy { $0 }
+        }
+
         /// Read-only probe for the acceptance harness: the row this marker is
         /// mounted in, whether it is selected and whether it intersects the
         /// native list's visible rect.

@@ -211,7 +211,8 @@ enum MacZoomInspection {
         }
         showSettings()
         await settle()
-        if let settings = NSApp.windows.first(where: { $0 !== window && $0.isVisible && $0.contentView != nil }),
+        if let settings = NSApp.windows.first(where: { $0 !== window && $0.isVisible && $0.contentView != nil })
+            ?? (window.isVisible ? window : nil),
            let settingsContent = settings.contentView {
             var settingsChecks: [[String: Any]] = []
             for percentage in [80, 150] {
@@ -228,7 +229,9 @@ enum MacZoomInspection {
                     "bitmapExported": export(settingsContent, to: directory.appendingPathComponent("settings-\(percentage).png"))])
             }
             checks["settings"] = settingsChecks
-            settings.close()
+            if settings !== window {
+                settings.close()
+            }
         }
         checks["layouts"] = layouts
         checks["renderingMethod"] = "NSView.cacheDisplay; not a desktop screenshot"

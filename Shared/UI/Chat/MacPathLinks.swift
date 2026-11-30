@@ -5,14 +5,15 @@ import AppKit
 import UIKit
 #endif
 
-/// Path mentions in message text become Finder links (owner request
-/// 2026-11-08: clicking a path opens the folder it is in). Covers absolute,
-/// `~/` and project-relative paths (resolved against the session directory),
-/// with `:line[:column]` or `#Lline` suffixes. A path is linked only when it
-/// exists on this Mac, or when its parent folder does (a deleted file still
-/// opens its folder); explicit Markdown links win. The click is handled by
-/// `MacPathLinks.open`: a folder opens, a file is revealed selected in Finder.
-/// iOS never gets these links (paths belong to the dev machine).
+/// Path mentions and explicit Markdown file links in message text open on click
+/// (owner decision 2026-11-27: files open directly with their default macOS
+/// application via `NSWorkspace.shared.open(_:)`; folders open in Finder).
+/// Covers absolute, `~/`, project-relative (resolved against the session
+/// directory), and `file://` links with `:line[:column]` or `#Lline`/`#anchor`
+/// suffixes. A path is linked only when it exists on this Mac, or when its
+/// parent folder does (a deleted file still opens its folder); explicit
+/// Markdown links win. iOS never gets these links (paths belong to the dev
+/// machine).
 enum MacPathLinks {
     private static let pathRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "(?<![\\w/.~:@-])(?:~?/[\\w\\-.+@=%,]+(?:/[\\w\\-.+@=%,]*)*|(?:\\.{1,2}/)?[\\w\\-.+@]+(?:/[\\w\\-.+@]+)+/?|[\\w\\-+@]+\\.[A-Za-z][A-Za-z0-9]{0,7})(?:(?::\\d+){1,2}|#L\\d+(?:-L?\\d+)?)?",
@@ -38,11 +39,15 @@ enum MacPathLinks {
         for match in matches.reversed() {
             var range = trimmed(match.range, in: string)
             guard range.length > 2 else { continue }
-            var hasLink = false
-            mutable.enumerateAttribute(.link, in: range, options: []) { value, _, stop in
-                if value != nil { hasLink = true; stop.pointee = true }
+            var skipMatch = false
+            let codeBlockKey = NSAttributedString.Key("com.x0c.corral.chatCodeBlock")
+            mutable.enumerateAttributes(in: range, options: []) { attrs, _, stop in
+                if attrs[.link] != nil || attrs[codeBlockKey] != nil {
+                    skipMatch = true
+                    stop.pointee = true
+                }
             }
-            if hasLink { continue }
+            if skipMatch { continue }
             range = extendOverSpaces(range, in: string, base: base)
             guard let url = target(for: string.substring(with: range), base: base) else { continue }
             mutable.addAttribute(.link, value: url, range: range)
@@ -103,9 +108,10 @@ enum MacPathLinks {
         return .external
     }
 
-    /// Opens a path link in Finder; false for any external link. macOS-only by
-    /// nature (iOS has no path links), and the class is shared with the iOS
-    /// target, so the Finder side is compiled out rather than left unguarded.
+    /// Opens a local file with its default macOS application (falling back to
+    /// its parent folder if no handler exists) or opens a directory in Finder;
+    /// returns false for external URLs. Compiled out on iOS where paths belong
+    /// to the dev machine.
     @discardableResult
     static func open(_ link: Any, workingDirectory: String? = nil) -> Bool {
         switch classify(link, workingDirectory: workingDirectory) {
@@ -113,7 +119,12 @@ enum MacPathLinks {
             return false
         case .revealFile(let url):
             #if os(macOS)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            if !NSWorkspace.shared.open(url) {
+                let parent = url.deletingLastPathComponent()
+                if FileManager.default.fileExists(atPath: parent.path) {
+                    NSWorkspace.shared.open(parent)
+                }
+            }
             #endif
             return true
         case .openDirectory(let url):

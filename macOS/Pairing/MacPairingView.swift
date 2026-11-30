@@ -8,6 +8,7 @@ struct MacPairingView: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var activeState
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -17,12 +18,15 @@ struct MacPairingView: View {
     @State private var isPairing = false
     @State private var errorMessage: String?
     @State private var copiedCommand = false
+    @State private var copiedErrorDetails = false
     @State private var copyResetTask: Task<Void, Never>?
+    @State private var showOtherComputer: Bool
     @State private var localSetup: MacLocalHostSetup
 
     init(isSheet: Bool = false, localSetup: MacLocalHostSetup = MacLocalHostSetup()) {
         self.isSheet = isSheet
         _localSetup = State(initialValue: localSetup)
+        _showOtherComputer = State(initialValue: isSheet || localSetup.state == .hidden)
     }
 
     #if DEBUG
@@ -30,16 +34,24 @@ struct MacPairingView: View {
         isSheet: Bool = false,
         localSetup: MacLocalHostSetup,
         inspectionLink: String = "",
-        inspectionError: String? = nil
+        inspectionError: String? = nil,
+        inspectionShowOtherComputer: Bool? = nil
     ) {
         self.isSheet = isSheet
         _localSetup = State(initialValue: localSetup)
         _link = State(initialValue: inspectionLink)
         _errorMessage = State(initialValue: inspectionError)
+        _showOtherComputer = State(
+            initialValue: inspectionShowOtherComputer ?? (isSheet || localSetup.state == .hidden)
+        )
     }
     #endif
 
     private static let pairCommand = "corral remote pair"
+
+    private var isFirstLaunchWelcome: Bool {
+        !isSheet
+    }
 
     private var canPair: Bool {
         !isPairing && !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -70,6 +82,16 @@ struct MacPairingView: View {
         .background(PairingSurface.page)
         .focusEffectDisabled()
         .task { await localSetup.refresh(pairedHostIDs: pairedHostIDs) }
+        .onChange(of: localSetup.state) { _, newState in
+            if newState == .hidden {
+                showOtherComputer = true
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await localSetup.refresh(pairedHostIDs: pairedHostIDs) }
+            }
+        }
         .onChange(of: MacCLISync.shared.lastSyncCompletionSerial) { _, _ in
             Task { await localSetup.refresh(pairedHostIDs: pairedHostIDs) }
         }
@@ -89,8 +111,8 @@ struct MacPairingView: View {
 
     private var headerRow: some View {
         HStack(spacing: Space.md * interfaceScale) {
-            MachineIconTile(size: 32)
-            Text("mac.pairing.title")
+            MachineIconTile(size: isFirstLaunchWelcome ? 36 : 32)
+            Text(isFirstLaunchWelcome ? "mac.welcome.title" : "mac.pairing.title")
                 .interfaceFont(.title2.weight(.semibold))
             Spacer(minLength: Space.sm * interfaceScale)
             if isSheet {
@@ -128,7 +150,7 @@ struct MacPairingView: View {
                         Text("mac.pairing.this_mac")
                             .interfaceFont(.headline)
                         Spacer(minLength: Space.sm * interfaceScale)
-                        Button("mac.pairing.connect") {
+                        Button(isFirstLaunchWelcome ? "mac.welcome.start" : "mac.pairing.connect") {
                             localSetup.connect(corral: corral, appModel: appModel, onPaired: finishLocalPairing)
                         }
                         .buttonStyle(.borderedProminent)
@@ -141,26 +163,26 @@ struct MacPairingView: View {
                         Text("mac.pairing.this_mac")
                             .interfaceFont(.headline)
                         Spacer(minLength: Space.sm * interfaceScale)
-                        Button("mac.pairing.install_connect") {
+                        Button(isFirstLaunchWelcome ? "mac.welcome.setup_start" : "mac.pairing.install_connect") {
                             localSetup.install(brew: brew, appModel: appModel, onPaired: finishLocalPairing)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(Palette.accent)
                         .foregroundStyle(prominentForeground)
-                        .accessibilityLabel(Text("mac.pairing.install_corral"))
+                        .accessibilityLabel(Text("mac.pairing.install_connect"))
                     }
                 case .needsScriptInstall:
                     HStack(spacing: Space.sm * interfaceScale) {
                         Text("mac.pairing.this_mac")
                             .interfaceFont(.headline)
                         Spacer(minLength: Space.sm * interfaceScale)
-                        Button("mac.pairing.install_connect") {
+                        Button(isFirstLaunchWelcome ? "mac.welcome.setup_start" : "mac.pairing.install_connect") {
                             localSetup.installWithScript(appModel: appModel, onPaired: finishLocalPairing)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(Palette.accent)
                         .foregroundStyle(prominentForeground)
-                        .accessibilityLabel(Text("mac.pairing.install_corral"))
+                        .accessibilityLabel(Text("mac.pairing.install_connect"))
                     }
                 case .needsHomebrew:
                     VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
@@ -198,10 +220,19 @@ struct MacPairingView: View {
                             Text("mac.pairing.this_mac")
                                 .interfaceFont(.headline)
                             Spacer(minLength: Space.sm * interfaceScale)
+                            if let details = localSetup.errorDetails, !details.isEmpty {
+                                Button(copiedErrorDetails ? "action.copied" : "mac.pairing.copy_details") {
+                                    copyErrorDetails(details)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.primary)
+                            }
                             Button("action.retry") {
                                 Task { await localSetup.refresh(pairedHostIDs: pairedHostIDs) }
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.borderedProminent)
+                            .tint(Palette.accent)
+                            .foregroundStyle(prominentForeground)
                         }
                         Label(message, systemImage: "exclamationmark.triangle.fill")
                             .interfaceFont(.callout)
@@ -219,23 +250,46 @@ struct MacPairingView: View {
     private var otherComputerSection: some View {
         VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
             if localSetup.state != .hidden {
-                Text("mac.pairing.other_computer")
-                    .interfaceFont(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .interfacePadding(.leading, Space.xs)
-            }
-            PairingCard {
-                VStack(alignment: .leading, spacing: Space.md * interfaceScale) {
-                    commandWell
-                    linkInputRow
-                    if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .interfaceFont(.callout)
-                            .foregroundStyle(Palette.danger)
-                            .fixedSize(horizontal: false, vertical: true)
+                if isFirstLaunchWelcome {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showOtherComputer.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: Space.xs * interfaceScale) {
+                            Image(systemName: "chevron.right")
+                                .interfaceFont(.caption.weight(.semibold))
+                                .rotationEffect(.degrees(showOtherComputer ? 90 : 0))
+                            Text("mac.pairing.connect_other_computer")
+                                .interfaceFont(.subheadline.weight(.semibold))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .interfacePadding(.leading, Space.xs)
+                } else {
+                    Text("mac.pairing.other_computer")
+                        .interfaceFont(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .interfacePadding(.leading, Space.xs)
                 }
-                .interfacePadding(Space.md)
+            }
+            if showOtherComputer || localSetup.state == .hidden {
+                PairingCard {
+                    VStack(alignment: .leading, spacing: Space.md * interfaceScale) {
+                        commandWell
+                        linkInputRow
+                        if let errorMessage {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .interfaceFont(.callout)
+                                .foregroundStyle(Palette.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .interfacePadding(Space.md)
+                }
             }
         }
     }
@@ -385,6 +439,18 @@ struct MacPairingView: View {
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
             copiedCommand = false
+        }
+    }
+
+    private func copyErrorDetails(_ details: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(details, forType: .string)
+        copiedErrorDetails = true
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copiedErrorDetails = false
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import Security
 
 /// 设备身份与已配对开发机持久化。
@@ -18,6 +19,22 @@ final class HostStore {
     private(set) var hosts: [HostInfo] = []
 
     private let hostsFileName = "paired-hosts.json"
+
+    /// Pre-decoded hosts loaded off-main before `HostStore.shared` initializes.
+    private nonisolated static let preloadedHosts = OSAllocatedUnfairLock<[HostInfo]?>(initialState: nil)
+
+    /// Read and decode `paired-hosts.json` on a background thread during early launch.
+    nonisolated static func preloadFromDisk() -> [HostInfo] {
+        if let existing = preloadedHosts.withLock({ $0 }) { return existing }
+        guard let dir = AppStorageLocation.appDirectoryIfAvailable else { return [] }
+        let url = dir.appendingPathComponent("paired-hosts.json")
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = (try? decoder.decode([HostInfo].self, from: data)) ?? []
+        preloadedHosts.withLock { $0 = decoded }
+        return decoded
+    }
 
     private init() {
         loadHosts()
@@ -47,13 +64,17 @@ final class HostStore {
         hosts.first { $0.hostID == hostID }
     }
 
-    func upsertHost(_ host: HostInfo) {
+    func upsertHost(_ host: HostInfo, syncKeychain: Bool? = nil) {
+        let previousPublicKey: String?
         if let index = hosts.firstIndex(where: { $0.hostID == host.hostID }) {
+            previousPublicKey = hosts[index].publicKeyHex
             hosts[index] = host
         } else {
+            previousPublicKey = nil
             hosts.append(host)
         }
-        if let keyData = host.publicKeyData {
+        let shouldSyncKeychain = syncKeychain ?? (previousPublicKey != host.publicKeyHex)
+        if shouldSyncKeychain, let keyData = host.publicKeyData {
             do {
                 try HostKeychain.saveHostPublicKey(hostID: host.hostID, publicKey: keyData)
             } catch {
@@ -74,6 +95,7 @@ final class HostStore {
         SessionListCache.removeAll(hostID: hostID)
         ComposerDraftStore.removeAll(hostID: hostID)
         HostQuotaCache.removeAll(hostID: hostID)
+        HostPluginCache.removeAll(hostID: hostID)
         RecentSessionComboStore.removeAll(hostID: hostID)
         SessionDetailModeStore.shared.removeAll(hostID: hostID)
         saveHosts()
@@ -90,7 +112,7 @@ final class HostStore {
         let existing = host(for: payload.hostID)
         var fresh = HostInfo(from: payload)
         fresh.customName = existing?.customName
-        upsertHost(fresh)
+        upsertHost(fresh, syncKeychain: true)
     }
 
     /// 设置/清除本机自定义别名。空串表示清除，回到开发机下发的默认名。
@@ -165,6 +187,14 @@ final class HostStore {
     }
 
     private func loadHosts() {
+        if Self.directoryOverride == nil,
+           let preloaded = Self.preloadedHosts.withLock({ value -> [HostInfo]? in
+               defer { value = nil }
+               return value
+           }) {
+            hosts = preloaded
+            return
+        }
         guard let data = try? Data(contentsOf: hostsFileURL) else {
             hosts = []
             return
@@ -239,7 +269,7 @@ nonisolated struct ConnectCandidate: Sendable, Equatable {
     }
 }
 
-extension HostInfo {
+nonisolated extension HostInfo {
     /// 构造 WebSocket 连接地址：优先局域网提示，否则走中继。
     func webSocketURL(preferLocal: Bool = true) -> URL? {
         connectCandidates(includeLocal: preferLocal).first?.url

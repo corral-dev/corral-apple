@@ -19,6 +19,8 @@ struct Message { var text: String? }
 enum ConversationHistoryBudget { static let maxOfficialMessagesPerSession = 400 }
 struct SessionSummary: Equatable { let key: String }
 @MainActor final class SessionListStore {}
+@MainActor @Observable final class HostWorkflowFeed {}
+@MainActor @Observable final class HostSessionFeed {}
 @MainActor @Observable final class AppModel {
     var clientIdentity: ObjectIdentifier? { nil }
 }

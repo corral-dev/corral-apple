@@ -114,9 +114,18 @@ nonisolated enum ChatMarkdown: Sendable {
     }
 
     static func diagrams(in source: String) -> [ChatDiagramBlock] {
-        let source = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        _ = attributed(source)
-        return cache.object(forKey: source as NSString)?.diagrams ?? []
+        let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedSource.utf8.count <= maxInlineMarkdownUTF8Count else { return [] }
+        if let cached = cache.object(forKey: trimmedSource as NSString) {
+            return cached.diagrams
+        }
+        if !ChatDiagramBlock.hasFenceMarker(trimmedSource) {
+            guard let kind = ChatDiagramBlock.infer(trimmedSource) else { return [] }
+            return [ChatDiagramBlock(kind: kind, source: trimmedSource, original: trimmedSource,
+                                     codeIdentity: nil, progressive: kind == .mermaid)]
+        }
+        _ = attributed(trimmedSource)
+        return cache.object(forKey: trimmedSource as NSString)?.diagrams ?? []
     }
 
     private static func trimmed(_ text: AttributedString) -> AttributedString {
@@ -129,10 +138,12 @@ nonisolated enum ChatMarkdown: Sendable {
     }
 
     /// The first parse in a process pays the markdown parser and font setup (~15 ms on
-    /// Apple silicon) and the first block quote another ~15 ms. Pay it at launch on a
-    /// background thread instead of during the first conversation's body.
+    /// Apple silicon) and the first block quote another ~15 ms. Delay slightly past the
+    /// initial launch frames so it does not contend on CoreText/FontParser locks during
+    /// first window layout.
     static func prewarm() {
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .background) {
+            try? await Task.sleep(for: .milliseconds(600))
             _ = style(parse(prewarmSample))
         }
     }
@@ -201,15 +212,24 @@ nonisolated enum ChatMarkdown: Sendable {
     ) {
         for (intent, range) in text.runs[\.inlinePresentationIntent].reversed() {
             guard let intent else { continue }
-            if intent.contains(.stronglyEmphasized) {
+            let isStrong = intent.contains(.stronglyEmphasized)
+            let isItalic = intent.contains(.emphasized)
+            let isCode = intent.contains(.code)
+
+            if isCode {
+                text[range].font = PlatformFont.monospacedSystemFont(
+                    ofSize: bodySize * 0.89,
+                    weight: isStrong ? strongWeight : .medium
+                )
+            } else if isStrong && isItalic {
+                text[range].font = boldItalicFont(size: bodySize, weight: strongWeight)
+                    ?? PlatformFont.systemFont(ofSize: bodySize, weight: strongWeight)
+            } else if isStrong {
                 text[range].font = PlatformFont.systemFont(ofSize: bodySize, weight: strongWeight)
-            } else if intent.contains(.emphasized) {
+            } else if isItalic {
                 if let italic = italicFont(size: bodySize) {
                     text[range].font = italic
                 }
-            }
-            if intent.contains(.code) {
-                text[range].font = PlatformFont.monospacedSystemFont(ofSize: bodySize * 0.92, weight: .regular)
             }
             if intent.contains(.strikethrough) {
                 text[range].inlinePresentationIntent = intent
@@ -224,7 +244,51 @@ nonisolated enum ChatMarkdown: Sendable {
         }
     }
 
+    /// Re-applies a heading or table-header font size/weight across `range`
+    /// while preserving inline code (monospaced) and italic traits.
+    private static func applyHeadingFont(
+        to text: inout AttributedString,
+        in range: Range<AttributedString.Index>,
+        size: CGFloat,
+        weight: PlatformFont.Weight = .semibold
+    ) {
+        let subRuns = Array(text[range].runs[\.inlinePresentationIntent])
+        for (inlineIntent, subRange) in subRuns.reversed() {
+            if inlineIntent?.contains(.code) == true {
+                text[subRange].font = PlatformFont.monospacedSystemFont(ofSize: size * 0.90, weight: weight)
+            } else if inlineIntent?.contains(.emphasized) == true {
+                text[subRange].font = boldItalicFont(size: size, weight: weight)
+                    ?? PlatformFont.systemFont(ofSize: size, weight: weight)
+            } else {
+                text[subRange].font = PlatformFont.systemFont(ofSize: size, weight: weight)
+            }
+        }
+    }
+
     private static func applyBlockStyles(_ text: inout AttributedString, bodySize: CGFloat) {
+        // Forward pass: identify the first run of each listItem identity so
+        // multi-paragraph list items only receive a bullet/ordinal on their
+        // opening paragraph and continuation paragraphs indent cleanly.
+        var firstRangeByListItemID: [Int: Range<AttributedString.Index>] = [:]
+        for (intentBlock, intentRange) in text.runs[\.presentationIntent] {
+            guard let intentBlock else { continue }
+            var innermostListItemID: Int?
+            var isCodeOrTable = false
+            for comp in intentBlock.components {
+                switch comp.kind {
+                case .listItem:
+                    if innermostListItemID == nil { innermostListItemID = comp.identity }
+                case .codeBlock, .tableCell:
+                    isCodeOrTable = true
+                default:
+                    break
+                }
+            }
+            if !isCodeOrTable, let itemID = innermostListItemID, firstRangeByListItemID[itemID] == nil {
+                firstRangeByListItemID[itemID] = intentRange
+            }
+        }
+
         var previousListID = 0
 
         for (intentBlock, intentRange) in text.runs[\.presentationIntent].reversed() {
@@ -235,8 +299,11 @@ nonisolated enum ChatMarkdown: Sendable {
             var isOrdered = false
             var listOrdinal = 0
             var listID = 0
+            var listItemID = 0
+            var listDepth = 0
             var isCodeBlock = false
-            var isBlockQuote = false
+            var blockQuoteDepth = 0
+            var isThematicBreak = false
             var tableColumn: Int?
             var isTableHeader = false
 
@@ -245,31 +312,44 @@ nonisolated enum ChatMarkdown: Sendable {
                 case .header(let level):
                     headerLevel = level
                 case .unorderedList:
-                    isUnordered = true
-                    listID = intent.identity
+                    if listDepth == 0 {
+                        isUnordered = true
+                        listID = intent.identity
+                    }
+                    listDepth += 1
                 case .orderedList:
-                    isOrdered = true
-                    listID = intent.identity
+                    if listDepth == 0 {
+                        isOrdered = true
+                        listID = intent.identity
+                    }
+                    listDepth += 1
                 case .listItem(let ordinal):
-                    listOrdinal = ordinal
+                    if listItemID == 0 {
+                        listOrdinal = ordinal
+                        listItemID = intent.identity
+                    }
                 case .codeBlock:
                     isCodeBlock = true
                 case .blockQuote:
-                    isBlockQuote = true
+                    blockQuoteDepth += 1
                 case .tableHeaderRow:
                     isTableHeader = true
                 case .tableCell(let columnIndex):
                     tableColumn = columnIndex
-                case .paragraph, .table, .tableRow, .thematicBreak:
+                case .thematicBreak:
+                    isThematicBreak = true
+                case .paragraph, .table, .tableRow:
                     break
                 @unknown default:
                     break
                 }
             }
 
+            let isBlockQuote = blockQuoteDepth > 0
+
             if tableColumn != nil {
                 if isTableHeader {
-                    text[intentRange].font = PlatformFont.systemFont(ofSize: bodySize, weight: .semibold)
+                    applyHeadingFont(to: &text, in: intentRange, size: bodySize, weight: .semibold)
                 }
                 // Both native table renderers consume the same cell runs.
                 // Keep one paragraph per cell, never pipe-separated prose.
@@ -280,37 +360,104 @@ nonisolated enum ChatMarkdown: Sendable {
                 continue
             }
 
-            if let level = headerLevel {
+            let needsLeadingNewline = intentRange.lowerBound != text.startIndex
+            let startOffset = text.characters.distance(from: text.startIndex, to: intentRange.lowerBound)
+
+            if isThematicBreak {
+                // Visual rule and spacing are applied on MainActor in ChatMarkdownDecorator.
+            } else if isCodeBlock {
+                text[intentRange].font = PlatformFont.monospacedSystemFont(
+                    ofSize: bodySize * 0.90,
+                    weight: .regular
+                )
+                let style = NSMutableParagraphStyle()
+                style.firstLineHeadIndent = 12
+                style.headIndent = 12
+                style.tailIndent = -12
+                style.paragraphSpacing = 8
+                text[intentRange].paragraphStyle = style
+            } else if let level = headerLevel {
                 let size: CGFloat
                 switch level {
                 case 1: size = bodySize * 1.35
                 case 2: size = bodySize * 1.22
                 default: size = bodySize * 1.1
                 }
-                text[intentRange].font = PlatformFont.systemFont(ofSize: size, weight: .semibold)
+                applyHeadingFont(to: &text, in: intentRange, size: size, weight: .semibold)
                 #if os(macOS)
-                text[intentRange].paragraphStyle = MacRhythm.heading(level: level)
+                let headingStyle = MacRhythm.heading(level: level)
+                if isBlockQuote {
+                    let quoteHeading = (headingStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                    quoteHeading.firstLineHeadIndent = CGFloat(blockQuoteDepth) * 14
+                    quoteHeading.headIndent = CGFloat(blockQuoteDepth) * 14
+                    text[intentRange].paragraphStyle = quoteHeading
+                } else {
+                    text[intentRange].paragraphStyle = headingStyle
+                }
                 #endif
-            } else if isUnordered {
-                text.characters.insert(contentsOf: "•\t", at: intentRange.lowerBound)
-                text[intentRange].paragraphStyle = listParagraphStyle(
-                    continuing: previousListID == listID
+            } else if isUnordered || isOrdered {
+                let depth = max(0, listDepth - 1)
+                let extraIndent: CGFloat = isBlockQuote ? CGFloat(blockQuoteDepth) * 14 : 0
+                let isFirstBlockOfItem = firstRangeByListItemID[listItemID]?.lowerBound == intentRange.lowerBound
+                let listStyle = listParagraphStyle(
+                    continuing: previousListID == listID,
+                    depth: depth,
+                    extraIndent: extraIndent,
+                    continuationParagraph: !isFirstBlockOfItem
                 )
-            } else if isOrdered {
-                text.characters.insert(contentsOf: "\(listOrdinal).\t", at: intentRange.lowerBound)
-                text[intentRange].paragraphStyle = listParagraphStyle(
-                    continuing: previousListID == listID
-                )
-            } else if isCodeBlock {
-                text[intentRange].font = PlatformFont.monospacedSystemFont(
-                    ofSize: bodySize * 0.92,
-                    weight: .regular
-                )
-                let style = NSMutableParagraphStyle()
-                style.firstLineHeadIndent = 8
-                style.headIndent = 8
-                style.paragraphSpacing = 6
-                text[intentRange].paragraphStyle = style
+                text[intentRange].paragraphStyle = listStyle
+                if isBlockQuote {
+                    var attrs = AttributeContainer()
+                    #if canImport(UIKit)
+                    attrs.uiKit.foregroundColor = .secondaryLabel
+                    #else
+                    attrs.appKit.foregroundColor = .secondaryLabelColor
+                    #endif
+                    text[intentRange].mergeAttributes(attrs)
+                }
+
+                if isFirstBlockOfItem {
+                    let sliceString = String(text[intentRange].characters)
+                    let prefixString: String
+                    var removePrefixCount = 0
+                    if isUnordered && sliceString.hasPrefix("[ ] ") {
+                        prefixString = "☐\t"
+                        removePrefixCount = 4
+                    } else if isUnordered && (sliceString.hasPrefix("[x] ") || sliceString.hasPrefix("[X] ")) {
+                        prefixString = "☑\t"
+                        removePrefixCount = 4
+                    } else if isUnordered {
+                        prefixString = switch depth {
+                        case 0: "•\t"
+                        case 1: "◦\t"
+                        default: "▪\t"
+                        }
+                    } else {
+                        prefixString = "\(listOrdinal).\t"
+                    }
+
+                    // Build a clean prefix AttributedString so list bullets NEVER
+                    // inherit inline code, links, or a preceding table cell's
+                    // presentationIntent.
+                    var prefixAttr = AttributedString(prefixString)
+                    prefixAttr.font = PlatformFont.systemFont(ofSize: bodySize)
+                    prefixAttr.paragraphStyle = listStyle
+                    prefixAttr.presentationIntent = intentBlock
+                    if isBlockQuote {
+                        #if canImport(UIKit)
+                        prefixAttr.uiKit.foregroundColor = .secondaryLabel
+                        #else
+                        prefixAttr.appKit.foregroundColor = .secondaryLabelColor
+                        #endif
+                    }
+
+                    if removePrefixCount > 0 {
+                        let prefixEnd = text.characters.index(intentRange.lowerBound, offsetBy: removePrefixCount)
+                        text.replaceSubrange(intentRange.lowerBound..<prefixEnd, with: prefixAttr)
+                    } else {
+                        text.insert(prefixAttr, at: intentRange.lowerBound)
+                    }
+                }
             } else if isBlockQuote {
                 var attrs = AttributeContainer()
                 #if canImport(UIKit)
@@ -320,8 +467,9 @@ nonisolated enum ChatMarkdown: Sendable {
                 #endif
                 text[intentRange].mergeAttributes(attrs)
                 let style = NSMutableParagraphStyle()
-                style.firstLineHeadIndent = 12
-                style.headIndent = 12
+                let indent = CGFloat(blockQuoteDepth) * 14
+                style.firstLineHeadIndent = indent
+                style.headIndent = indent
                 #if os(macOS)
                 style.lineSpacing = MacRhythm.lineSpacing
                 style.paragraphSpacing = MacRhythm.paragraphSpacing
@@ -336,18 +484,28 @@ nonisolated enum ChatMarkdown: Sendable {
                 #endif
             }
 
-            if intentRange.lowerBound != text.startIndex {
-                // Separators must not inherit adjacent image/link attributes.
-                text.insert(AttributedString("\n"), at: intentRange.lowerBound)
+            if needsLeadingNewline {
+                // Insert separator BEFORE any inserted list prefix so the previous
+                // block (e.g. a table cell) never absorbs the bullet.
+                let sepIndex = text.characters.index(text.startIndex, offsetBy: startOffset)
+                text.insert(AttributedString("\n"), at: sepIndex)
             }
             previousListID = listID
         }
     }
 
-    private static func listParagraphStyle(continuing: Bool) -> NSParagraphStyle {
+    private static func listParagraphStyle(
+        continuing: Bool,
+        depth: Int = 0,
+        extraIndent: CGFloat = 0,
+        continuationParagraph: Bool = false
+    ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        style.tabStops = [NSTextTab(textAlignment: .left, location: 18)]
-        style.headIndent = 18
+        let baseIndent = extraIndent + CGFloat(depth) * 18
+        let contentIndent = baseIndent + 18
+        style.firstLineHeadIndent = continuationParagraph ? contentIndent : baseIndent
+        style.tabStops = [NSTextTab(textAlignment: .left, location: contentIndent)]
+        style.headIndent = contentIndent
         #if os(macOS)
         style.lineSpacing = MacRhythm.lineSpacing
         style.paragraphSpacing = continuing ? 2 : MacRhythm.paragraphSpacing
@@ -413,6 +571,25 @@ nonisolated enum ChatMarkdown: Sendable {
         return PlatformFont(descriptor: descriptor, size: size)
         #else
         traits.insert(.italic)
+        return PlatformFont(descriptor: base.fontDescriptor.withSymbolicTraits(traits), size: size)
+        #endif
+    }
+
+    private static func boldItalicFont(size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont? {
+        #if canImport(UIKit)
+        let base = PlatformFont.systemFont(ofSize: size)
+        var traits = base.fontDescriptor.symbolicTraits
+        traits.insert(.traitItalic)
+        traits.insert(.traitBold)
+        guard let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else {
+            return nil
+        }
+        return PlatformFont(descriptor: descriptor, size: size)
+        #else
+        let base = PlatformFont.systemFont(ofSize: size, weight: weight)
+        var traits = base.fontDescriptor.symbolicTraits
+        traits.insert(.italic)
+        traits.insert(.bold)
         return PlatformFont(descriptor: base.fontDescriptor.withSymbolicTraits(traits), size: size)
         #endif
     }

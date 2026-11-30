@@ -9,6 +9,8 @@ struct MacPaneView: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(AppModel.self) private var appModel
     @Environment(MacWorkspace.self) private var workspace
+    @Environment(HostWorkflowFeed.self) private var workflowFeed: HostWorkflowFeed?
+    @Environment(HostSessionFeed.self) private var sessionFeed: HostSessionFeed?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.macPaneLifetime) private var lifetime
     let session: SessionSummary
@@ -18,6 +20,7 @@ struct MacPaneView: View {
     private let retainedPaneWidth: CGFloat
 
     @State private var store: ConversationStore?
+    @State private var showingWorkflowID: String?
     @State private var measuredCardFit: Bool?
     @State private var terminalVisited = false
     @State private var terminalPromptRequest: TerminalPromptRequest?
@@ -27,10 +30,10 @@ struct MacPaneView: View {
     /// pointing-hand cursor over the terminal/chat text (whose I-beam would
     /// otherwise show through the floating button).
     @State private var promptsButtonHover = false
-    /// Bumped on every (re)appearance; a disappear-triggered stop only runs
-    /// when no reappearance has happened since, so a fast close→reopen can
-    /// never stop the revived store from underneath its new start().
-    @State private var visibilitySerial = 0
+    /// Non-observed serial holder: only read in `onDisappear` to ignore stale
+    /// stop tasks, so bumping it in `onAppear` must not trigger a SwiftUI pass.
+    private final class VisibilityBox { var serial = 0 }
+    @State private var visibility = VisibilityBox()
 
     init(session: SessionSummary, metadataStore: SessionListStore?, allowsClose: Bool = true,
          autoFocusComposer: Bool = false, retainedStore: ConversationStore? = nil,
@@ -43,21 +46,7 @@ struct MacPaneView: View {
         _store = State(initialValue: retainedStore)
     }
 
-    /// Read focus from the workspace directly. A cached copy on the pane's
-    /// lifetime only refreshed when the surrounding split rebuilt, so a click
-    /// or composer focus could leave the focused header in its inactive gray
-    /// (owner report 2026-10-17).
-    private var isFocused: Bool { workspace.focusedKey == session.key }
     private var mode: MacWorkspace.PaneMode { workspace.mode(for: session.key) }
-
-    // MARK: - Focus guidance (design: Visual guidance pass)
-
-    /// Another pane in the split holds the focus, so this composer steps back.
-    private var composerRecedes: Bool {
-        guard workspace.paneKeys.count > 1,
-              let focused = workspace.focusedKey, focused != session.key else { return false }
-        return workspace.paneKeys.contains(focused)
-    }
 
     // MARK: - Prompts card (design: Prompts card)
 
@@ -185,33 +174,69 @@ struct MacPaneView: View {
         )
     }
 
+    private var attachedWorkflows: [WorkflowRunSummary] {
+        workflowFeed?.workflows(forSessionRef: session.key) ?? []
+    }
+
     var body: some View {
         let threshold = cardBesideThreshold
         let usesNativeMount = lifetime != nil
+        let sessionWorkflows = attachedWorkflows
         VStack(spacing: 0) {
-            content
-                // Beside the conversation the card takes the trailing margin and
-                // either presentation shifts aside; elsewhere it floats over content.
-                // Animated only when the person opens or closes the card (its
-                // buttons use withAnimation). A split change that makes the card
-                // stop fitting must not interpolate the reading width: that
-                // reflowed every visible message on every frame of the change.
-                .interfacePadding(.trailing, reservesCardMargin ? MacPromptsCard.reserve : 0)
+            if let wfID = showingWorkflowID, let wfFeed = workflowFeed {
+                MacWorkflowsDetailView(
+                    feed: wfFeed,
+                    wfID: wfID,
+                    sessionFeed: sessionFeed,
+                    isReadonly: SessionActionsMenu.isReadonly(access: appModel.connectedAccess),
+                    onOpenSession: { sessionRef in
+                        showingWorkflowID = nil
+                        if sessionRef != session.key,
+                           let target = sessionFeed?.listStore.session(for: sessionRef) {
+                            workspace.open(target.key, sessions: sessionFeed?.listStore.windowSessions ?? [], takeKeys: true)
+                        }
+                    }
+                )
+                .id("\(wfFeed.host.hostID):\(wfID)")
                 .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
-                // The strip behind the floating card is pane background too:
-                // terminal keeps its emulator black, chat keeps grouped gray.
-                .background(mode == .terminal ? Color(nsColor: TerminalAppearance.background) : Color(.systemGroupedBackground))
-                .overlay(alignment: .topTrailing) { promptsCard }
-                .onGeometryChange(for: Bool.self) { $0.size.width >= threshold } action: { fits in
-                    measuredCardFit = fits
-                }
+            } else {
+                content
+                    // Beside the conversation the card takes the trailing margin and
+                    // either presentation shifts aside; elsewhere it floats over content.
+                    // Animated only when the person opens or closes the card (its
+                    // buttons use withAnimation). A split change that makes the card
+                    // stop fitting must not interpolate the reading width: that
+                    // reflowed every visible message on every frame of the change.
+                    .interfacePadding(.trailing, reservesCardMargin ? MacPromptsCard.reserve : 0)
+                    .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
+                    // The strip behind the floating card is pane background too:
+                    // terminal keeps its emulator black, chat keeps grouped gray.
+                    .background(mode == .terminal ? Color(nsColor: TerminalAppearance.background) : Color(.systemGroupedBackground))
+                    .overlay(alignment: .topTrailing) { promptsCard }
+                    .onGeometryChange(for: Bool.self) { $0.size.width >= threshold } action: { fits in
+                        if fits != cardFitsBeside { measuredCardFit = fits }
+                    }
+            }
             MacPaneHeader(
                 session: session,
-                isFocused: workspace.showsFocus(session.key),
+                isFocused: false,
+                focusSignal: workspace.paneSignal(for: session.key),
                 allowsClose: allowsClose,
-                cardReserve: reservesCardMargin ? MacPromptsCard.reserve : 0
+                cardReserve: showingWorkflowID == nil && reservesCardMargin ? MacPromptsCard.reserve : 0,
+                attachedWorkflows: sessionWorkflows,
+                showingWorkflowID: $showingWorkflowID,
+                onSelectWorkflow: { showingWorkflowID = $0 }
             )
         }
+        #if DEBUG
+        .onChange(of: sessionWorkflows.first?.wfID, initial: true) { _, firstWF in
+            if ProcessInfo.processInfo.arguments.contains("-CorralInspectWorkflowsDemo"),
+               showingWorkflowID == nil,
+               let firstWF {
+                showingWorkflowID = firstWF
+            }
+        }
+        #endif
         .onGeometryChange(for: CGRect?.self) { proxy in
             // A retained host has its own global coordinates; its AppKit
             // mount already publishes the pane frame in window coordinates.
@@ -256,14 +281,15 @@ struct MacPaneView: View {
             guard lifetime == nil else { return }
             workspace.paneFrames[session.key] = nil
             let owned = store
-            let ticket = visibilitySerial
+            let ticket = visibility.serial
             let key = session.key
+            let box = visibility
             Task { @MainActor in
                 // A reappearance bumps the serial in prepareStore(); skip the
                 // stop so it cannot land after the new start(). The key check
                 // covers a fresh view instance (new @State) reopening the same
                 // retained store while this task was in flight.
-                guard ticket == visibilitySerial,
+                guard ticket == box.serial,
                       !workspace.paneKeys.contains(key) else { return }
                 await owned?.stop()
             }
@@ -278,46 +304,65 @@ struct MacPaneView: View {
     private var content: some View {
         ZStack {
             if mode == .terminal || terminalVisited {
-                MacTerminalPane(
+                MacTerminalPaneSlot(
                     session: session,
-                    isFocused: isFocused && mode == .terminal,
-                    isPresented: mode == .terminal && (lifetime?.isPresented ?? true),
+                    signal: workspace.paneSignal(for: session.key),
+                    lifetime: lifetime,
+                    isTerminalMode: mode == .terminal,
                     promptRequest: terminalPromptRequest,
-                    latestRequest: workspace.terminalLatestRequests[session.key] ?? 0,
                     onPromptOutcome: { request, outcome in
                         promptStatus = promptStatus?.finishing(request, with: outcome)
-                    }
+                    },
+                    onScrollRead: acknowledgeTerminalScrollRead
                 )
-                .environment(\.conversationScrollReadAction, acknowledgeTerminalScrollRead)
                 .id(session.key)
             }
             if mode == .chat || chatVisited {
                 if let store {
-                    MacChatSurface(isPresented: mode == .chat) {
-                        SessionDetailView(
+                    let entry = workspace.paneSurfaces.entry(for: session.key)
+                    let loader = retainedImageLoader(for: entry)
+                    let signal = workspace.paneSignal(for: session.key)
+                    let document = entry.textDocument()
+                    MacChatSurface(
+                        isPresented: mode == .chat,
+                        configKey: MacChatSurfaceKey(
+                            session: session,
+                            storeID: ObjectIdentifier(store),
+                            metadataID: metadataStore.map(ObjectIdentifier.init),
+                            loaderID: ObjectIdentifier(loader),
+                            documentID: ObjectIdentifier(document),
+                            autoFocusComposer: autoFocusComposer
+                        )
+                    ) {
+                        MacChatPaneContent(
                             session: session,
                             autoFocusComposer: autoFocusComposer,
                             metadataStore: metadataStore,
-                            injectedStore: store,
-                            composerFocusRequest: workspace.composerFocusRequest(for: session.key),
+                            store: store,
+                            signal: signal,
+                            imageLoader: loader,
+                            document: document,
                             onComposerFocusChange: { focused in
                                 if focused { workspace.composerDidGainFocus(session.key) }
                             },
-                            scrollRequest: workspace.scrollRequests[session.key],
-                            externalScrollToLatestRequest: workspace.latestScrollRequests[session.key] ?? 0,
                             onDidCreateSession: { created in workspace.openCreated(created, asPane: true) }
                         )
-                        .environment(\.macConversationTextDocument, workspace.paneSurfaces.entry(for: session.key).textDocument())
-                        .environment(\.chatWorkingDirectory, session.cwd)
-                        .id(ObjectIdentifier(store))
-                        .environment(\.composerRecedes, composerRecedes)
-                        .animation(MacMotion.state, value: composerRecedes)
                     }
                 } else {
                     ProgressView().interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
+    }
+
+    private func retainedImageLoader(for entry: MacPaneSurfaceCache.Entry) -> ChatImageLoader {
+        if let existing = entry.imageLoaderStorage as? ChatImageLoader {
+            return existing
+        }
+        let hostID = appModel.selectedHost?.hostID ?? appModel.connectedHostID ?? ""
+        let created = ChatImageLoader(client: appModel.client, hostID: hostID, sessionKey: session.key)
+        entry.imageLoaderStorage = created
+        return created
     }
 
     private func acknowledgeTerminalScrollRead() {
@@ -327,8 +372,9 @@ struct MacPaneView: View {
 
     @discardableResult
     private func prepareStore() -> ConversationStore? {
-        visibilitySerial &+= 1
+        visibility.serial &+= 1
         if let store {
+            store.applyWarmedTailIfAvailable()
             lifetime?.bind(store)
             #if DEBUG
             if MacSessionSwitchInspection.enabled {
@@ -350,6 +396,7 @@ struct MacPaneView: View {
         // pane resubscribes instead of idling on a dead connection.
         if let retained = entry.store,
            retained.clientIdentity == currentIdentity || appModel.client == nil {
+            retained.applyWarmedTailIfAvailable()
             store = retained
             lifetime?.bind(retained)
             #if DEBUG
@@ -402,13 +449,19 @@ struct MacPaneHeader: View {
     @Environment(MacWorkspace.self) private var workspace
     let session: SessionSummary
     let isFocused: Bool
+    var focusSignal: MacWorkspace.PaneSignal? = nil
     var allowsClose = true
     /// Trailing width the conversation yields to a beside prompts card
     /// (mirrors the content's reserve so the title column tracks the reading
     /// column, not the full pane). Zero when the card floats or is closed.
     var cardReserve: CGFloat = 0
+    var attachedWorkflows: [WorkflowRunSummary] = []
+    var showingWorkflowID: Binding<String?> = .constant(nil)
+    var onSelectWorkflow: ((String?) -> Void)? = nil
 
     @State private var hovering = false
+
+    private var effectiveFocused: Bool { focusSignal?.showsFocus ?? isFocused }
 
     /// Fixed trailing slot for the hover-only session menu + close buttons
     /// (two 24pt icon slots plus the gap), inside the readable column so a
@@ -429,6 +482,10 @@ struct MacPaneHeader: View {
                         .fixedSize()
                 } else {
                     statusDotsView
+                }
+                if let primaryWF = attachedWorkflows.first {
+                    workflowToggleControl(primary: primaryWF)
+                        .interfacePadding(.leading, Space.sm)
                 }
                 Spacer(minLength: Space.sm)
             }
@@ -460,14 +517,13 @@ struct MacPaneHeader: View {
         .interfacePadding(.horizontal, Space.md)
         .interfaceFrame(height: 40)
         .modifier(MacPaneMoveActions(key: session.key))
-        .animation(MacMotion.state, value: isFocused)
         .animation(MacMotion.state, value: hovering)
         .animation(MacMotion.state, value: SessionPresentation.activityMarker(for: session))
         .animation(MacMotion.state, value: SessionPresentation.hasUnread(for: session))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { focusPane() }
-        .accessibilityAddTraits(isFocused ? .isSelected : [])
+        .accessibilityAddTraits(effectiveFocused ? .isSelected : [])
     }
 
     /// The title focuses the pane. Your prompts opens from the circular
@@ -475,7 +531,7 @@ struct MacPaneHeader: View {
     /// Accent + weight identify the current session in a lone pane or split,
     /// without a line, outline, colored surface or conversation dimming.
     private var titleColor: Color {
-        isFocused ? Palette.accent : .secondary
+        effectiveFocused ? Palette.accent : .secondary
     }
 
     private var titleButton: some View {
@@ -483,7 +539,7 @@ struct MacPaneHeader: View {
             focusPane()
         } label: {
             Text(verbatim: SessionPresentation.displayTitle(for: session))
-                .interfaceFont(.system(size: Self.titlePointSize, weight: isFocused ? .semibold : .medium))
+                .interfaceFont(.system(size: Self.titlePointSize, weight: effectiveFocused ? .semibold : .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(titleColor)
@@ -534,6 +590,63 @@ struct MacPaneHeader: View {
     private func focusPane() {
         workspace.focus(session.key)
         workspace.requestKeyFocus(session.key)
+    }
+
+    @ViewBuilder
+    private func workflowToggleControl(primary: WorkflowRunSummary) -> some View {
+        let isShowing = showingWorkflowID.wrappedValue != nil
+        if attachedWorkflows.count > 1 && !isShowing {
+            Menu {
+                ForEach(attachedWorkflows) { run in
+                    Button {
+                        focusPane()
+                        onSelectWorkflow?(run.wfID)
+                    } label: {
+                        Text(verbatim: "\(run.name) (\(run.counts.completed)/\(run.counts.total))")
+                    }
+                }
+            } label: {
+                workflowCapsuleLabel(run: primary, isShowing: false)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        } else {
+            Button {
+                focusPane()
+                onSelectWorkflow?(isShowing ? nil : primary.wfID)
+            } label: {
+                workflowCapsuleLabel(run: primary, isShowing: isShowing)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+        }
+    }
+
+    private func workflowCapsuleLabel(run: WorkflowRunSummary, isShowing: Bool) -> some View {
+        HStack(spacing: 5 * interfaceScale) {
+            Image(systemName: isShowing ? "bubble.left.and.bubble.right" : "point.3.connected.trianglepath.dotted")
+                .interfaceFont(.system(size: 11, weight: .semibold))
+            Text(isShowing ? "workflows.pane.back_to_chat" : "workflows.pane.toggle_workflow")
+                .interfaceFont(.system(size: 11, weight: .medium))
+            if !isShowing, run.isActive || run.isProblem {
+                Circle()
+                    .fill(MacWorkflowFormatting.statusColor(run.status, counts: run.counts))
+                    .interfaceFrame(width: 6, height: 6)
+            }
+        }
+        .foregroundStyle(isShowing ? Palette.accent : Color(nsColor: .secondaryLabelColor))
+        .interfacePadding(.horizontal, 8)
+        .interfacePadding(.vertical, 3)
+        .background(
+            (isShowing ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.06)),
+            in: Capsule()
+        )
+        .overlay(
+            Capsule().strokeBorder(
+                isShowing ? Palette.accent.opacity(0.35) : Color.primary.opacity(0.10),
+                lineWidth: 0.75
+            )
+        )
     }
 
     /// Attention dots follow the title text, so the title itself never moves.
@@ -621,6 +734,8 @@ extension ConversationStore {
 }
 
 /// Keep subscription observation outside the expensive conversation layout.
+/// Driven directly by `MacPaneLifetime.onPresentationChange` so hiding and
+/// revealing warm chat panes never triggers a SwiftUI ViewGraph transaction.
 private struct MacPaneConnection: View {
     @Environment(AppModel.self) private var appModel
     let sessionKey: String
@@ -630,22 +745,82 @@ private struct MacPaneConnection: View {
     let resetStore: () -> Void
     let onPresented: () -> Void
 
-    private var isReady: Bool { appModel.connectionState == .connected && appModel.client != nil }
+    @State private var controller = Controller()
 
-    var body: some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .task(id: PaneConnectionKey(sessionKey: sessionKey, client: appModel.clientIdentity,
-                                        ready: isReady && (lifetime?.isPresented ?? true))) {
-                guard isReady, lifetime?.isPresented ?? true else { return }
-                await lifetime?.waitForSuspension()
-                guard !Task.isCancelled, lifetime?.isPresented ?? true else { return }
-                if let store, store.clientIdentity != appModel.clientIdentity {
-                    await store.stop()
-                    resetStore()
+    @MainActor
+    private final class Controller {
+        var task: Task<Void, Never>?
+        var sessionKey = ""
+        var clientIdentity: ObjectIdentifier?
+        var isReady = false
+        weak var lifetime: MacPaneLifetime?
+        weak var store: ConversationStore?
+        var prepareStore: (() -> ConversationStore?)?
+        var resetStore: (() -> Void)?
+        var onPresented: (() -> Void)?
+
+        func sync(
+            sessionKey: String,
+            clientIdentity: ObjectIdentifier?,
+            isReady: Bool,
+            lifetime: MacPaneLifetime?,
+            store: ConversationStore?,
+            prepareStore: @escaping () -> ConversationStore?,
+            resetStore: @escaping () -> Void,
+            onPresented: @escaping () -> Void
+        ) {
+            let keyChanged = self.sessionKey != sessionKey
+                || self.clientIdentity != clientIdentity
+                || self.isReady != isReady
+                || self.lifetime !== lifetime
+            self.sessionKey = sessionKey
+            self.clientIdentity = clientIdentity
+            self.isReady = isReady
+            self.store = store
+            self.prepareStore = prepareStore
+            self.resetStore = resetStore
+            self.onPresented = onPresented
+            if self.lifetime !== lifetime {
+                self.lifetime?.onPresentationChange = nil
+                self.lifetime = lifetime
+            }
+            lifetime?.onPresentationChange = { [weak self] presented in
+                guard let self else { return }
+                if presented {
+                    self.onPresented?()
+                    self.restartTask()
+                } else {
+                    self.task?.cancel()
+                    self.task = nil
                 }
-                guard let owned = prepareStore() else { return }
+            }
+            if keyChanged {
+                restartTask()
+            }
+        }
+
+        func restartTask() {
+            task?.cancel()
+            task = nil
+            guard isReady, lifetime?.isPresented ?? true else { return }
+            let expectedClient = clientIdentity
+            let lifetime = self.lifetime
+            task = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await lifetime?.waitForSuspension()
+                guard !Task.isCancelled, self.isReady, lifetime?.isPresented ?? true else { return }
+                if let store = self.store, store.clientIdentity != expectedClient {
+                    await store.stop()
+                    self.resetStore?()
+                }
+                guard let owned = self.prepareStore?() else { return }
+                // Cached conversations already paint on frame 0; a short grace
+                // lets rapid sidebar browsing cancel obsolete watch/prompt RPCs
+                // before they churn the main thread.
+                if !owned.messages.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(45))
+                    guard !Task.isCancelled, self.isReady, lifetime?.isPresented ?? true else { return }
+                }
                 async let readMark: Void = owned.markRead()
                 await owned.start()
                 for attempt in 1...4 where owned.loadError != nil && !Task.isCancelled {
@@ -654,12 +829,105 @@ private struct MacPaneConnection: View {
                 }
                 await readMark
             }
-            .onChange(of: lifetime?.isPresented) { _, presented in
-                if presented == true { onPresented() }
-            }
+        }
+
+        func teardown() {
+            task?.cancel()
+            task = nil
+            lifetime?.onPresentationChange = nil
+        }
+    }
+
+    private var isReady: Bool { appModel.connectionState == .connected && appModel.client != nil }
+
+    var body: some View {
+        let ready = isReady
+        let client = appModel.clientIdentity
+        let _ = controller.sync(
+            sessionKey: sessionKey,
+            clientIdentity: client,
+            isReady: ready,
+            lifetime: lifetime,
+            store: store,
+            prepareStore: prepareStore,
+            resetStore: resetStore,
+            onPresented: onPresented
+        )
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onDisappear { controller.teardown() }
     }
 }
 
+/// Keeps per-pane terminal focus/latest/presentation observation inside the
+/// terminal slot so chat-only panes never observe workspace focus or
+/// presentation transitions.
+private struct MacTerminalPaneSlot: View {
+    let session: SessionSummary
+    let signal: MacWorkspace.PaneSignal
+    let lifetime: MacPaneLifetime?
+    let isTerminalMode: Bool
+    let promptRequest: TerminalPromptRequest?
+    let onPromptOutcome: (UUID, TerminalPromptOutcome) -> Void
+    let onScrollRead: @MainActor @Sendable () -> Void
+
+    var body: some View {
+        let _ = { lifetime?.tracksTerminalPresentation = true }()
+        let presented = isTerminalMode && (lifetime?.terminalIsPresented ?? true)
+        MacTerminalPane(
+            session: session,
+            isFocused: signal.isFocused && isTerminalMode,
+            isPresented: presented,
+            promptRequest: promptRequest,
+            latestRequest: signal.terminalLatestSerial,
+            onPromptOutcome: onPromptOutcome
+        )
+        .environment(\.conversationScrollReadAction, onScrollRead)
+    }
+}
+
+/// Reads per-pane focus and scroll signals inside the hosted chat surface so
+/// `MacChatSurface` does not reassign `rootView` on unrelated pane updates.
+private struct MacChatPaneContent: View {
+    let session: SessionSummary
+    let autoFocusComposer: Bool
+    let metadataStore: SessionListStore?
+    let store: ConversationStore
+    let signal: MacWorkspace.PaneSignal
+    let imageLoader: ChatImageLoader
+    let document: MacConversationTextDocument
+    let onComposerFocusChange: (Bool) -> Void
+    let onDidCreateSession: (SessionSummary) -> Void
+
+    var body: some View {
+        SessionDetailView(
+            session: session,
+            autoFocusComposer: autoFocusComposer,
+            metadataStore: metadataStore,
+            injectedStore: store,
+            injectedImageLoader: imageLoader,
+            composerFocusRequest: signal.composerFocusSerial,
+            onComposerFocusChange: onComposerFocusChange,
+            scrollRequest: signal.scrollRequest,
+            externalScrollToLatestRequest: signal.latestScrollSerial,
+            onDidCreateSession: onDidCreateSession
+        )
+        .environment(\.macConversationTextDocument, document)
+        .environment(\.chatWorkingDirectory, session.cwd)
+        .id(ObjectIdentifier(store))
+        .environment(\.composerRecedes, signal.composerRecedes)
+    }
+}
+
+private struct MacChatSurfaceKey: Equatable {
+    let session: SessionSummary
+    let storeID: ObjectIdentifier
+    let metadataID: ObjectIdentifier?
+    let loaderID: ObjectIdentifier
+    let documentID: ObjectIdentifier
+    let autoFocusComposer: Bool
+}
 
 /// Retain the chat's native table, row hosts, selection and composer while the
 /// terminal is presented. Reuses MacPaneSurface's native hiding/deferred-layout
@@ -669,7 +937,34 @@ private struct MacChatSurface<Content: View>: NSViewRepresentable {
     @Environment(MacWorkspace.self) private var workspace
     @Environment(\.macPaneLifetime) private var lifetime
     var isPresented: Bool
+    var configKey: MacChatSurfaceKey
     @ViewBuilder var content: () -> Content
+
+    struct EnvironmentSnapshot: Equatable {
+        let appModel: ObjectIdentifier
+        let workspace: ObjectIdentifier
+        let lifetime: ObjectIdentifier?
+        let interfaceScale: CGFloat
+        let colorScheme: ColorScheme
+        let locale: Locale
+        let calendar: Calendar
+        let timeZone: TimeZone
+        let layoutDirection: LayoutDirection
+        let font: Font?
+        let controlSize: ControlSize
+        let dynamicTypeSize: DynamicTypeSize
+    }
+
+    struct AppliedKey: Equatable {
+        let content: MacChatSurfaceKey
+        let env: EnvironmentSnapshot
+    }
+
+    final class Coordinator {
+        var applied: AppliedKey?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> MacPaneHostingView {
         let view = MacPaneHostingView(rootView: AnyView(EmptyView()))
@@ -683,9 +978,30 @@ private struct MacChatSurface<Content: View>: NSViewRepresentable {
            responder.isDescendant(of: view) {
             view.window?.makeFirstResponder(nil)
         }
-        view.isHidden = !isPresented
+        if view.isHidden != !isPresented {
+            view.isHidden = !isPresented
+        }
         guard isPresented else { return }
         let env = context.environment
+        let next = AppliedKey(
+            content: configKey,
+            env: EnvironmentSnapshot(
+                appModel: ObjectIdentifier(appModel),
+                workspace: ObjectIdentifier(workspace),
+                lifetime: lifetime.map(ObjectIdentifier.init),
+                interfaceScale: env.interfaceScale,
+                colorScheme: env.colorScheme,
+                locale: env.locale,
+                calendar: env.calendar,
+                timeZone: env.timeZone,
+                layoutDirection: env.layoutDirection,
+                font: env.font,
+                controlSize: env.controlSize,
+                dynamicTypeSize: env.dynamicTypeSize
+            )
+        )
+        guard context.coordinator.applied != next else { return }
+        context.coordinator.applied = next
         view.rootView = AnyView(content()
             .environment(appModel)
             .environment(workspace)

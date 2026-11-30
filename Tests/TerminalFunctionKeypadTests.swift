@@ -169,6 +169,63 @@ final class TerminalFunctionKeypadTests: XCTestCase {
         XCTAssertEqual(Array(input.bytes.suffix(2)), [EscapeSequences.moveHomeApp, EscapeSequences.moveEndApp])
     }
 
+    func testTerminalPresentationDefersAndRevalidatesKeyboardRelease() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let controller = UIViewController()
+        let terminal = ShellTerminalHost(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.endEditing(true)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKeyAndVisible()
+        }
+
+        func present(_ presented: Bool, allowsInput: Bool = true) {
+            terminal.configure(presented: presented, allowsInput: allowsInput, isAgent: true)
+        }
+        func afterPresentationUpdate() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+
+        present(true)
+        controller.view.addSubview(terminal)
+        XCTAssertFalse(terminal.isFirstResponder, "Agent terminal does not auto-focus")
+        guard terminal.becomeFirstResponder() else { return XCTFail("Could not focus the hosted terminal") }
+
+        present(false)
+        XCTAssertTrue(terminal.isHidden)
+        XCTAssertFalse(terminal.canBecomeFirstResponder)
+        XCTAssertTrue(terminal.isFirstResponder, "Visibility updates must not synchronously resign focus")
+        present(true)
+        await afterPresentationUpdate()
+        XCTAssertTrue(terminal.isFirstResponder, "A quick reveal supersedes the queued dismissal")
+
+        present(true, allowsInput: false)
+        XCTAssertFalse(terminal.canBecomeFirstResponder)
+        XCTAssertTrue(terminal.isFirstResponder, "Permission updates must not synchronously resign focus")
+        present(true)
+        await afterPresentationUpdate()
+        XCTAssertTrue(terminal.isFirstResponder, "Restoring input supersedes the queued dismissal")
+
+        present(true, allowsInput: false)
+        present(true, allowsInput: false)
+        await afterPresentationUpdate()
+        XCTAssertFalse(terminal.isFirstResponder, "A terminal that remains read-only releases the keyboard")
+
+        present(true)
+        XCTAssertFalse(terminal.isFirstResponder, "Restoring input does not open the keyboard")
+        guard terminal.becomeFirstResponder() else { return XCTFail("Could not refocus the hosted terminal") }
+        present(false)
+        await afterPresentationUpdate()
+        XCTAssertFalse(terminal.isFirstResponder, "A terminal that remains hidden releases the keyboard")
+    }
+
     func testHostedKeyboardRespectsSafeAreaInsetInsteadOfSystemLayoutMargins() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previousWindow = scene.windows.first(where: \.isKeyWindow)

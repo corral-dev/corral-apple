@@ -2,6 +2,7 @@ import Foundation
 
 @MainActor extension RemoteClient {
     func teardownSocket(keepSubscriptions: Bool) {
+        conversationTailWarmup.reset()
         diagnose(.socketTeardown)
         controlConfirmed = false
         confirmedAccess = nil
@@ -228,14 +229,25 @@ import Foundation
             throw ConnectionError.handshakeFailed("没有可用的连接地址")
         }
         // 与第一条相同的抢答规则；不复用上次胜出的具体 URL。
-        let win = try await Self.raceHandshakes(
-            candidates: candidates,
-            devicePrivateKey: devicePrivateKey,
-            hostPublicKey: publicKey,
-            overallTimeout: PathRaceBudget.overallTimeout,
-            discoveryHost: reconnectIncludeLocal ? host : nil,
-            discover: addressDiscovery
-        )
+        // Run off MainActor via Task.detached so UI layout never stalls the data-plane handshake.
+        let deviceKey = devicePrivateKey
+        let discoveryHost = reconnectIncludeLocal ? host : nil
+        let discover = addressDiscovery
+        let dataRace = Task.detached(priority: .userInitiated) {
+            try await Self.raceHandshakes(
+                candidates: candidates,
+                devicePrivateKey: deviceKey,
+                hostPublicKey: publicKey,
+                overallTimeout: PathRaceBudget.overallTimeout,
+                discoveryHost: discoveryHost,
+                discover: discover
+            )
+        }
+        let win = try await withTaskCancellationHandler {
+            try await dataRace.value
+        } onCancel: {
+            dataRace.cancel()
+        }
         // 控制面在抢答期间已经没了：这条数据面没人要，必须关掉而不是挂着。
         guard state == .ready, isCurrentPlane(source, isControl: true), allowReconnect,
               dataAttachmentGeneration == generation, !Task.isCancelled else {
@@ -266,11 +278,26 @@ import Foundation
             diagnose(.dataAttached, isControl: false,
                      durationMs: attachT0.duration(to: .now).milliseconds)
             dataPlaneRebindAttempt = 0
+            notifyStateChangeHandlers()
         } catch {
             diagnose(.dataAttachFailed, isControl: false, error: error)
             if isCurrentPlane(adoptedPlane, isControl: false) { teardownDataPlane() }
             throw error
         }
+    }
+
+    func adoptPrewarmedDataPlane(_ attached: LaunchHandshakePrewarmer.AuthenticatedDataPlane) {
+        teardownDataPlane()
+        dataWebSocket = attached.win.webSocket
+        dataURLSession = attached.win.urlSession
+        dataChannelID = attached.win.channelID
+        dataPlane = attached.plane
+        startReceiveLoop(plane: attached.plane, isControl: false)
+        dataPlaneConfirmed = true
+        lastDataPlaneError = nil
+        diagnose(.dataAttached, isControl: false, durationMs: attached.attachDurationMs)
+        dataPlaneRebindAttempt = 0
+        notifyStateChangeHandlers()
     }
 
     private func teardownDataPlane() {

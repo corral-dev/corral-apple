@@ -387,6 +387,9 @@ nonisolated enum RemoteEventSizing {
 
     /// Multicast one event with bounded retention per subscriber.
     private func deliver(_ event: RemoteEvent, channel: String) {
+        if channel == WireProtocol.chCapabilities {
+            applyCapabilitiesChangedEvent(event)
+        }
         let size = event.wireByteSize ?? RemoteEventSizing.estimatedBytes(of: event.data)
         var terminatedChannels: [UUID] = []
         var terminatedWildcards: [UUID] = []
@@ -420,6 +423,19 @@ nonisolated enum RemoteEventSizing {
         }
 
         if gapped { noteEventGap() }
+    }
+
+    private func applyCapabilitiesChangedEvent(_ event: RemoteEvent) {
+        guard let caps = event.data["capabilities"] as? [String: Any] else { return }
+        if let rawPlugins = caps["plugins"],
+           JSONSerialization.isValidJSONObject(rawPlugins),
+           let data = try? JSONSerialization.data(withJSONObject: rawPlugins),
+           let decoded = try? JSONDecoder().decode([String: RemotePluginCapability].self, from: data) {
+            hostCapabilities.plugins = decoded
+        }
+        if let quotasEnabled = caps[WireProtocol.capabilityQuotas] as? Bool {
+            hostCapabilities.quotas = quotasEnabled
+        }
     }
 
     /// A slow consumer lost events. Recovery is explicit and coalesced: the

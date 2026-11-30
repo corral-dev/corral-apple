@@ -163,14 +163,13 @@ final class SessionActionsMenuTests: XCTestCase {
         XCTAssertTrue(roundtrip.sessionExport)
     }
 
-    func testDecodeExportPathExtractsNonEmptyPathOrThrows() throws {
-        let path = try SessionActionsMenu.decodeExportPath(
-            from: ["path": "/Users/example/.cache/corral/share/s1.json"] as [String: Any]
-        )
-        XCTAssertEqual(path, "/Users/example/.cache/corral/share/s1.json")
-        XCTAssertThrowsError(try SessionActionsMenu.decodeExportPath(from: ["path": ""] as [String: Any]))
-        XCTAssertThrowsError(try SessionActionsMenu.decodeExportPath(from: ["json": "{\"ok\":true}"] as [String: Any]))
-        XCTAssertThrowsError(try SessionActionsMenu.decodeExportPath(from: ["ok": true] as [String: Any]))
+    func testDecodeExportPrefersPathAndAcceptsOlderHosts() throws {
+        let path = "/tmp/corral/share/s1.jsonl"
+        let legacy = "{\"ok\":true}"
+        XCTAssertEqual(try SessionActionsMenu.decodeExportClipboard(from: ["path": path, "json": legacy]), path)
+        XCTAssertEqual(try SessionActionsMenu.decodeExportClipboard(from: ["json": legacy]), legacy)
+        XCTAssertThrowsError(try SessionActionsMenu.decodeExportClipboard(from: ["path": ""]))
+        XCTAssertThrowsError(try SessionActionsMenu.decodeExportClipboard(from: ["ok": true]))
     }
 
     func testSessionDetailModeToggleMetadata() {

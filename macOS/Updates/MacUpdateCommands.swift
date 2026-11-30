@@ -29,6 +29,7 @@ struct MacUpdateSettings: View {
             .disabled(!updater.allowsAutomaticUpdates)
             cliStatusRow
         }
+        .onAppear { updater.ensureStarted() }
         .task { await cliSync.refreshStatusIfIdle() }
     }
 

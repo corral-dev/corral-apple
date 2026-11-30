@@ -1,5 +1,7 @@
 #if os(iOS)
 import Foundation
+import Observation
+import OSLog
 import UIKit
 import UserNotifications
 
@@ -7,14 +9,19 @@ import UserNotifications
 ///
 /// Authorization is on-demand (after pairing / settings), never on cold launch.
 @MainActor
+@Observable
 final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
     static let shared = PushRegistrar()
 
-    private weak var appModel: AppModel?
-    private var deviceToken: Data?
+    @ObservationIgnored private weak var appModel: AppModel?
+    @ObservationIgnored private var deviceToken: Data?
+    @ObservationIgnored private var appIconBadgeCount: Int?
+    @ObservationIgnored private var pendingAppIconBadgeCount: Int?
+    @ObservationIgnored private var isWritingAppIconBadge = false
+    @ObservationIgnored private let badgeLog = Logger(subsystem: "com.x0c.corral", category: "AppIconBadge")
     /// Mirrored for settings UI; refreshed on configure / request / foreground.
     private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
-    /// Pending notification-tap open request, consumed by the navigation path.
+    /// Pending notification-tap open request, consumed by the host split container.
     private(set) var pendingOpen = PendingNotificationOpen()
 
     private override init() {
@@ -50,6 +57,7 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
             authorizationStatus = granted ? .authorized : .denied
             if granted {
                 UIApplication.shared.registerForRemoteNotifications()
+                if let appIconBadgeCount { updateAppIconBadge(appIconBadgeCount) }
             }
         case .authorized, .provisional, .ephemeral:
             UIApplication.shared.registerForRemoteNotifications()
@@ -73,6 +81,25 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
             }
         default:
             break
+        }
+    }
+
+    /// Keep only the latest pending count and never overlap system writes.
+    func updateAppIconBadge(_ count: Int) {
+        appIconBadgeCount = count
+        pendingAppIconBadgeCount = count
+        guard !isWritingAppIconBadge else { return }
+        isWritingAppIconBadge = true
+        Task {
+            let center = UNUserNotificationCenter.current()
+            while let count = pendingAppIconBadgeCount {
+                pendingAppIconBadgeCount = nil
+                guard await center.notificationSettings().badgeSetting == .enabled,
+                      pendingAppIconBadgeCount == nil else { continue }
+                do { try await center.setBadgeCount(count) }
+                catch { badgeLog.debug("Could not update app icon badge: \(error.localizedDescription)") }
+            }
+            isWritingAppIconBadge = false
         }
     }
 
@@ -164,12 +191,19 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
     ) {
         let actionID = response.actionIdentifier
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
-        let userInfo = response.notification.request.content.userInfo
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
         let sessionKey = userInfo["session_key"] as? String
-        let hostID = userInfo["host_id"] as? String
+        let hostID = (userInfo["host_id"] as? String) ?? (userInfo["host"] as? String)
+        let title = content.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let runtime = content.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keys = userInfo.keys.map { String(describing: $0) }.sorted().joined(separator: ",")
         let finish = UnsafeCompletion(completionHandler)
         Task { @MainActor in
             defer { finish.call() }
+            NotificationTapTrace.log(
+                "didReceive action=\(actionID) host=\(hostID?.prefix(8) ?? "nil") key=\(sessionKey?.prefix(16) ?? "nil") keys=[\(keys)]"
+            )
             switch NotificationReply.route(
                 actionIdentifier: actionID,
                 hostID: hostID,
@@ -189,8 +223,14 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
                     send: { client, params in _ = try await client.call(WireProtocol.mInputText, params: params) }
                 )
             case let .open(hostID, key):
-                self.handleNotificationOpen(hostID: hostID, sessionKey: key)
+                self.handleNotificationOpen(
+                    hostID: hostID,
+                    sessionKey: key,
+                    title: title.isEmpty ? nil : title,
+                    runtime: runtime.isEmpty ? nil : runtime
+                )
             case .ignore:
+                NotificationTapTrace.log("didReceive ignored")
                 return
             }
         }
@@ -199,12 +239,18 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
     /// Navigation-only tap: record the pending request, signal the navigation path,
     /// and kick the connection without awaiting it; the completion handler fires
     /// immediately via the caller's defer. Never emits input.
-    private func handleNotificationOpen(hostID: String, sessionKey: String) {
+    private func handleNotificationOpen(
+        hostID: String,
+        sessionKey: String,
+        title: String? = nil,
+        runtime: String? = nil
+    ) {
         // Store first, unconditionally: the delegate may fire before configure()
         // attaches the model (cold launch). Paired-host validation and the
         // connection kick are deferred to kickPendingHostConnection(), which runs
         // here and is replayed on every configure().
-        pendingOpen.store(hostID: hostID, sessionKey: sessionKey)
+        pendingOpen.store(hostID: hostID, sessionKey: sessionKey, title: title, runtime: runtime)
+        NotificationTapTrace.log("handleOpen ticket=\(pendingOpen.ticket) host=\(hostID.prefix(8)) key=\(sessionKey.prefix(16))")
         NotificationCenter.default.post(name: .corralPendingNotificationOpen, object: nil)
         kickPendingHostConnection()
     }
@@ -223,6 +269,12 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
         if model.isConnected(to: host) != true {
             Task { await self.appModel?.connect(to: host) }
         }
+    }
+
+    /// Pending request for this host, if the tap named it.
+    func pendingRequest(for hostID: String) -> NotificationOpenRequest? {
+        guard let request = pendingOpen.request, request.hostID == hostID else { return nil }
+        return request
     }
 
     /// Session key pending for this host, if the tap named it.
@@ -271,5 +323,25 @@ private nonisolated struct UnsafeCompletion: @unchecked Sendable {
     private let handler: () -> Void
     nonisolated init(_ handler: @escaping () -> Void) { self.handler = handler }
     nonisolated func call() { handler() }
+}
+
+/// Bounded, secret-free diagnostic trace for notification-tap routing on device.
+@MainActor
+enum NotificationTapTrace {
+    private static let maxLines = 120
+    private static var lines: [String] = []
+    private static var url: URL {
+        AppStorageLocation.appDirectory.appendingPathComponent("notification-tap-trace.log")
+    }
+
+    static func log(_ message: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        lines.append("\(stamp) \(message)")
+        if lines.count > maxLines {
+            lines.removeFirst(lines.count - maxLines)
+        }
+        let text = lines.joined(separator: "\n") + "\n"
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
 }
 #endif

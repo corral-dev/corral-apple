@@ -6,22 +6,31 @@ enum HostQuotaCache {
     static var directoryOverride: URL?
 
     private static let io = DispatchQueue(label: "com.x0c.corral.host-quotas", qos: .utility)
+    private static var memoryCache: [URL: CachedHostQuotas] = [:]
 
     static func load(hostID: String) -> CachedHostQuotas? {
-        guard let url = fileURL(hostID: hostID),
-              let data = try? Data(contentsOf: url)
+        guard let url = fileURL(hostID: hostID) else { return nil }
+        if let cached = memoryCache[url] {
+            return cached
+        }
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? SnapshotCodec.decode(CachedHostQuotas.self, from: data)
         else { return nil }
-        return try? SnapshotCodec.decode(CachedHostQuotas.self, from: data)
+        memoryCache[url] = decoded
+        return decoded
     }
 
     static func save(hostID: String, snapshot: SubswapSnapshot) {
         guard let url = fileURL(hostID: hostID) else { return }
         let record = CachedHostQuotas(hostID: hostID, snapshot: snapshot, savedAt: .now)
-        guard let data = try? SnapshotCodec.encode(record) else { return }
+        memoryCache[url] = record
         if directoryOverride != nil {
-            writeData(data, to: url)
+            if let data = try? SnapshotCodec.encode(record) {
+                writeData(data, to: url)
+            }
         } else {
             io.async {
+                guard let data = try? SnapshotCodec.encode(record) else { return }
                 writeData(data, to: url)
             }
         }
@@ -29,6 +38,7 @@ enum HostQuotaCache {
 
     static func removeAll(hostID: String) {
         guard let url = fileURL(hostID: hostID) else { return }
+        memoryCache.removeValue(forKey: url)
         if directoryOverride != nil {
             try? FileManager.default.removeItem(at: url)
         } else {
@@ -36,6 +46,10 @@ enum HostQuotaCache {
                 try? FileManager.default.removeItem(at: url)
             }
         }
+    }
+
+    static func clearMemoryCacheForTesting() {
+        memoryCache.removeAll()
     }
 
     static func flushPendingWrites() {

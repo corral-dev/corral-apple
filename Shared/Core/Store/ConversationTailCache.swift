@@ -80,11 +80,20 @@ enum ConversationTailCache {
         if let pending = ConversationTailWriter.shared.pendingSnapshot(at: url) {
             return pending
         }
+        if let cached = ConversationTailWriter.shared.cachedSnapshot(at: url) {
+            return cached
+        }
         guard let data = try? Data(contentsOf: url),
               let snapshot = try? JSONDecoder().decode(ConversationTailSnapshot.self, from: data)
         else { return nil }
+        ConversationTailWriter.shared.rememberInMemory(snapshot, at: url)
         ConversationTailWriter.shared.touch(root: root, hostID: hostID, sessionKey: sessionKey, byteSize: data.count)
         return snapshot
+    }
+
+    /// Release decoded snapshots under memory pressure; disk copies stay intact.
+    static func clearMemoryCache() {
+        ConversationTailWriter.shared.clearMemoryCache()
     }
 
     static func save(_ snapshot: ConversationTailSnapshot) {
@@ -126,6 +135,75 @@ enum ConversationTailCache {
     }
 }
 
+/// Small, disposable pages fetched before a recent unread conversation opens.
+/// The owning RemoteClient scopes them to one authenticated host connection.
+@MainActor
+final class ConversationTailWarmup {
+    private struct Hint: Equatable {
+        let key: String
+        let activity: Double
+        let preview: String
+    }
+
+    private struct Page {
+        let hint: Hint
+        let response: SessionMessagesResponse
+    }
+
+    private var pages: [Page] = []
+    private var lastAttempt: Hint?
+    private var request: Task<Void, Never>?
+    private var queued: Hint?
+    private var epoch = 0
+    private static let recency: TimeInterval = 5 * 60
+    private static let pageLimit = 12
+
+    func offer(
+        _ sessions: [SessionSummary],
+        now: Date = Date(),
+        fetch: @escaping @MainActor (String, Int) async throws -> SessionMessagesResponse
+    ) {
+        let oldest = now.timeIntervalSince1970 - Self.recency
+        guard let session = sessions.lazy.filter({
+            $0.mtime >= oldest && SessionPresentation.hasUnread(for: $0)
+                && !$0.lastAgent.isEmpty && $0.lastMessageRole != "user"
+        }).max(by: { $0.mtime < $1.mtime }) else { return }
+        let hint = Hint(key: session.key, activity: session.mtime, preview: session.lastAgent)
+        guard hint != lastAttempt, !pages.contains(where: { $0.hint == hint }) else { return }
+        queued = hint
+        guard request == nil else { return }
+        let currentEpoch = epoch
+        request = Task(priority: .utility) { [weak self] in
+            while let self, self.epoch == currentEpoch, !Task.isCancelled, let next = self.queued {
+                self.queued = nil
+                self.lastAttempt = next
+                guard let page = try? await fetch(next.key, Self.pageLimit),
+                      self.epoch == currentEpoch, !Task.isCancelled,
+                      page.generation > 0, page.newestSeq > 0,
+                      page.messages.last?.seq == page.newestSeq,
+                      page.messages.contains(where: { $0.role == "assistant" && !($0.text ?? "").isEmpty }) else { continue }
+                self.pages.removeAll { $0.hint.key == next.key }
+                self.pages.append(Page(hint: next, response: page))
+                if self.pages.count > 2 { self.pages.removeFirst() }
+            }
+            if self?.epoch == currentEpoch { self?.request = nil }
+        }
+    }
+
+    func page(for sessionKey: String) -> SessionMessagesResponse? {
+        pages.first { $0.hint.key == sessionKey }?.response
+    }
+
+    func reset() {
+        epoch &+= 1
+        request?.cancel()
+        request = nil
+        queued = nil
+        lastAttempt = nil
+        pages.removeAll()
+    }
+}
+
 /// Serial background owner of the tail directory: snapshot files and the LRU index.
 nonisolated final class ConversationTailWriter: @unchecked Sendable {
     static let shared = ConversationTailWriter()
@@ -159,6 +237,9 @@ nonisolated final class ConversationTailWriter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.x0c.corral.conversation-tails", qos: .utility)
     private let lock = NSLock()
     private var pending: [URL: Pending] = [:]
+    private var memoryCache: [URL: ConversationTailSnapshot] = [:]
+    private var memoryOrder: [URL] = []
+    private static let maxMemoryEntries = 20
     private var drainScheduled = false
     private var nextOrder = 0
 
@@ -168,10 +249,45 @@ nonisolated final class ConversationTailWriter: @unchecked Sendable {
         return pending[url]?.snapshot
     }
 
+    func cachedSnapshot(at url: URL) -> ConversationTailSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let hit = memoryCache[url] else { return nil }
+        memoryOrder.removeAll { $0 == url }
+        memoryOrder.append(url)
+        return hit
+    }
+
+    func rememberInMemory(_ snapshot: ConversationTailSnapshot, at url: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        memoryCache[url] = snapshot
+        memoryOrder.removeAll { $0 == url }
+        memoryOrder.append(url)
+        while memoryOrder.count > Self.maxMemoryEntries {
+            let evicted = memoryOrder.removeFirst()
+            memoryCache.removeValue(forKey: evicted)
+        }
+    }
+
+    func clearMemoryCache() {
+        lock.lock()
+        memoryCache.removeAll()
+        memoryOrder.removeAll()
+        lock.unlock()
+    }
+
     func schedule(_ snapshot: ConversationTailSnapshot, at url: URL, root: URL) {
         lock.lock()
         nextOrder += 1
         pending[url] = Pending(snapshot: snapshot, root: root, savedAt: Date(), order: nextOrder)
+        memoryCache[url] = snapshot
+        memoryOrder.removeAll { $0 == url }
+        memoryOrder.append(url)
+        while memoryOrder.count > Self.maxMemoryEntries {
+            let evicted = memoryOrder.removeFirst()
+            memoryCache.removeValue(forKey: evicted)
+        }
         let needsDrain = !drainScheduled
         drainScheduled = true
         lock.unlock()
@@ -192,6 +308,15 @@ nonisolated final class ConversationTailWriter: @unchecked Sendable {
     func remove(root: URL, alsoDeleting file: URL? = nil, where matches: @escaping @Sendable (Identity) -> Bool) {
         lock.lock()
         pending = pending.filter { !matches(Identity(hostID: $0.value.snapshot.hostID, sessionKey: $0.value.snapshot.sessionKey)) }
+        let removedURLs = Set(memoryCache.compactMap { url, snapshot in
+            matches(Identity(hostID: snapshot.hostID, sessionKey: snapshot.sessionKey)) ? url : nil
+        })
+        for url in removedURLs { memoryCache.removeValue(forKey: url) }
+        if !removedURLs.isEmpty { memoryOrder.removeAll { removedURLs.contains($0) } }
+        if let file {
+            memoryCache.removeValue(forKey: file)
+            memoryOrder.removeAll { $0 == file }
+        }
         lock.unlock()
         queue.sync {
             if let file { try? FileManager.default.removeItem(at: file) }

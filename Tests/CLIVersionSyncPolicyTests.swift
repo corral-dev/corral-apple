@@ -125,13 +125,17 @@ struct CLIVersionSyncPolicyTests {
         let root = rawRoot.resolvingSymlinksInPath()
         defer { try? fm.removeItem(at: root) }
         let node22 = root.appending(path: ".local/share/nodejs/current-v22/bin")
+        let corralVenv = root.appending(path: ".local/share/corral/venv/bin")
+        let userPython = root.appending(path: "Library/Python/3.12/bin")
         let bun = root.appending(path: ".bun/bin")
         let claude = root.appending(path: ".claude/local/bin")
-        for dir in [node22, bun, claude] {
+        for dir in [node22, corralVenv, userPython, bun, claude] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         let discovered = HostShellPathPolicy.commonToolBinDirectories(home: root, fileManager: fm)
             .map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+        #expect(discovered.contains(corralVenv.resolvingSymlinksInPath().path))
+        #expect(discovered.contains(userPython.resolvingSymlinksInPath().path))
         #expect(discovered.contains(node22.resolvingSymlinksInPath().path))
         #expect(discovered.contains(bun.resolvingSymlinksInPath().path))
         #expect(discovered.contains(claude.resolvingSymlinksInPath().path))

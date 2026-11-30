@@ -129,24 +129,43 @@ struct NewSessionSheet: View {
 
             VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
                 macFieldLabel("session.new.runtime")
-                MacFilterChoices {
-                    ForEach(usableRuntimes) { runtime in
-                        MacQuickFilterButton(selected: runtime.id == options.selectedRuntime) {
-                            if let logo = Palette.runtimeLogoName(runtime.id) {
-                                Image(logo)
-                                    .resizable()
-                                    .renderingMode(.original)
-                                    .scaledToFit()
-                                    .interfaceFrame(width: 16, height: 16)
-                                    .accessibilityHidden(true)
+                if options.isReady && !options.isLoading && usableRuntimes.isEmpty {
+                    HStack(alignment: .center, spacing: Space.md * interfaceScale) {
+                        VStack(alignment: .leading, spacing: 3 * interfaceScale) {
+                            Label("session.new.no_assistants", systemImage: "exclamationmark.circle")
+                                .interfaceFont(.callout.weight(.medium))
+                            Text("session.new.no_assistants.hint")
+                                .interfaceFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: Space.sm * interfaceScale)
+                        Button("mac.pairing.check_again") {
+                            Task { await loadOptions() }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .interfacePadding(.bottom, Space.md)
+                } else {
+                    MacFilterChoices {
+                        ForEach(usableRuntimes) { runtime in
+                            MacQuickFilterButton(selected: runtime.id == options.selectedRuntime) {
+                                if let logo = Palette.runtimeLogoName(runtime.id) {
+                                    Image(logo)
+                                        .resizable()
+                                        .renderingMode(.original)
+                                        .scaledToFit()
+                                        .interfaceFrame(width: 16, height: 16)
+                                        .accessibilityHidden(true)
+                                }
+                                Text(verbatim: runtime.name ?? runtime.id)
+                            } action: {
+                                options.selectedRuntime = runtime.id
                             }
-                            Text(verbatim: runtime.name ?? runtime.id)
-                        } action: {
-                            options.selectedRuntime = runtime.id
                         }
                     }
+                    .interfacePadding(.bottom, Space.md)
                 }
-                .interfacePadding(.bottom, Space.md)
                 macFieldLabel("session.new.project")
                 projectChoices
                     .overlay(alignment: .leading) {
@@ -202,33 +221,41 @@ struct NewSessionSheet: View {
     /// this position made the accessibility overloads ambiguous (Xcode 27.2).
     private var projectChoices: some View {
         HStack(spacing: 6 * interfaceScale) {
-            MacFilterChoices {
-                ForEach(quickProjects) { project in
-                    MacQuickFilterButton(selected: project.path == options.selectedProject) {
-                        Text(verbatim: project.displayName)
-                    } action: {
-                        options.selectedProject = project.path
-                    }
-                    .help(Text(verbatim: project.path))
+            if options.isReady && !options.isLoading && macProjects.isEmpty, let open = popoverOpenFolder {
+                Button(action: open) {
+                    Label("session.new.project.choose_folder", systemImage: "folder")
                 }
-            }
-            // Keep the current project visible outside the scrolling quick
-            // set, just like the sidebar's pinned picker entry.
-            MacQuickFilterButton(selected: selectedProject != nil) {
-                projectSummaryLabel
-            } action: {
-                showProjects = true
-            }
-            .layoutPriority(1)
-            .accessibilityLabel(Text("session.new.project"))
-            .accessibilityValue(projectSummaryLabel.title)
-            .accessibilityIdentifier("corral.newSession.project")
-            .help(selectedProject.map { Text(verbatim: $0.path) } ?? projectSummaryLabel.title)
-            .popover(isPresented: $showProjects) {
-                MacNewSessionProjectPopover(
-                    onOpenFolder: popoverOpenFolder,
-                    projects: macProjects, selection: $options.selectedProject
-                )
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("corral.newSession.openFolder")
+            } else {
+                MacFilterChoices {
+                    ForEach(quickProjects) { project in
+                        MacQuickFilterButton(selected: project.path == options.selectedProject) {
+                            Text(verbatim: project.displayName)
+                        } action: {
+                            options.selectedProject = project.path
+                        }
+                        .help(Text(verbatim: project.path))
+                    }
+                }
+                // Keep the current project visible outside the scrolling quick
+                // set, just like the sidebar's pinned picker entry.
+                MacQuickFilterButton(selected: selectedProject != nil) {
+                    projectSummaryLabel
+                } action: {
+                    showProjects = true
+                }
+                .layoutPriority(1)
+                .accessibilityLabel(Text("session.new.project"))
+                .accessibilityValue(projectSummaryLabel.title)
+                .accessibilityIdentifier("corral.newSession.project")
+                .help(selectedProject.map { Text(verbatim: $0.path) } ?? projectSummaryLabel.title)
+                .popover(isPresented: $showProjects) {
+                    MacNewSessionProjectPopover(
+                        onOpenFolder: popoverOpenFolder,
+                        projects: macProjects, selection: $options.selectedProject
+                    )
+                }
             }
         }
     }
@@ -367,14 +394,28 @@ struct NewSessionSheet: View {
         VStack(alignment: .leading, spacing: Space.lg) {
             VStack(alignment: .leading, spacing: Space.sm) {
                 mobileFieldLabel("session.new.runtime")
-                NewSessionChoiceFlow {
-                    ForEach(usableRuntimes) { runtime in
-                        NewSessionChoiceButton(selected: runtime.id == options.selectedRuntime) {
-                            mobileRuntimeLogo(runtime.id)
-                            Text(verbatim: runtime.name ?? runtime.id)
-                        } action: {
-                            options.selectedRuntime = runtime.id
-                            HapticFeedback.shared.emit(.selection)
+                if options.isReady && !options.isLoading && usableRuntimes.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Label("session.new.no_assistants", systemImage: "exclamationmark.circle")
+                            .font(.callout.weight(.medium))
+                        Text("session.new.no_assistants.hint")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("mac.pairing.check_again") {
+                            Task { await loadOptions() }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                } else {
+                    NewSessionChoiceFlow {
+                        ForEach(usableRuntimes) { runtime in
+                            NewSessionChoiceButton(selected: runtime.id == options.selectedRuntime) {
+                                mobileRuntimeLogo(runtime.id)
+                                Text(verbatim: runtime.name ?? runtime.id)
+                            } action: {
+                                options.selectedRuntime = runtime.id
+                                HapticFeedback.shared.emit(.selection)
+                            }
                         }
                     }
                 }

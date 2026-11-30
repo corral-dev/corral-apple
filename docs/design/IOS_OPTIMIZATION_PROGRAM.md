@@ -273,16 +273,37 @@ Verification remains separate: regression tests cover stale physical-connection 
   consumption routes again. Each new ticket replaces the navigation path with the
   tapped host; repeats of the routed ticket are no-ops.
 - The host leg navigates on paired identity immediately, never waiting for a live
-  connection. The session leg reads the persisted per-host snapshot and tail cache
-  first and is consumed only by the visible list: known keys push from cache or
-  snapshot; unknown keys never push a fallback route because list windows
-  (`has_more`) are not an authoritative catalog. An unknown key is resolved with a
-  direct `session.get` lookup once the host is connected — merged into the store
-  (tapped key kept as an alias when the server returns a canonical key) and then
-  opened exactly. Only the server's explicit `not_found` consumes the ticket, with
-  a visible dismissible recovery; transport failures keep the ticket retryable, one
-  lookup per ticket, superseded or wrong-host results dropped. Opening is a read;
-  no synthesized messages.
+  connection. **Split-container ownership & instant navigation (2026-11-29
+  architecture correction):** The session leg belongs to the always-mounted host
+  container (`SessionSplitView`), never the child `SessionListView` (which
+  disappears on iPhone whenever a conversation is open, previously blocking taps
+  until the user manually navigated back to the list). `UNUserNotificationCenter`
+  delegate is set in both `CorralAppDelegate.willFinishLaunchingWithOptions` and
+  `CorralApp.init()`, and `PushRegistrar` is `@Observable` so root and split
+  containers react directly to ticket changes. `SessionSplitView` binds
+  `NavigationSplitView(columnVisibility:preferredCompactColumn:)` and drives
+  `preferredCompactColumn = .detail` alongside `selection` (with an 800 ms
+  programmatic-navigation bounce guard so compact layout sync never clears
+  `selection`). `SessionSplitView.init()` stays 100% pure (read-only peek only,
+  never calling `consumePendingOpen`, because SwiftUI re-invokes `init()` on
+  parent re-renders while discarding `@State(initialValue:)` on already-mounted
+  views). `resolvePendingNotification()` hydrates the per-host persisted snapshot
+  synchronously, dismisses presented sheets/modals, consumes the ticket once, and
+  opens cached sessions immediately without waiting for the network. If the tapped
+  session is not yet in the local snapshot (e.g., brand-new or outside the cached
+  window), `SessionSplitView` still selects the target `SessionRoute` and
+  `preferredCompactColumn = .detail` immediately, rendering an in-place
+  conversation placeholder (carrying notification title/runtime) while firing a
+  direct `session.get` as soon as the host connects — never blocked by
+  `sessions.list` and never leaving the user stuck on the list or another
+  conversation. Only explicit `not_found` (or a dormant runtime) ends the tap
+  with an in-place dismissible recovery; transport errors stay retryable in-place
+  and auto-retry on reconnect; tapping Back (`.detail -> .sidebar` outside the
+  bounce guard) clears `selection` and cancels the pending resolution cleanly.
+  Mac (`MacNotifications`) mirrors cache-first opening (opening cached sessions
+  immediately without waiting for reconnect) and retries `session.get` immediately
+  upon `connectedHostID` change. Shared cross-project recipe:
+  `~/Codes/_standards/workspace-docs/swift-docs/client-backend-integration.md`.
 - Cold-launch retention: the notification-center delegate is assigned before the app
   finishes launching, so a tap can arrive before the model attaches. The request is
   stored unconditionally; paired-host validation and the connection kick are deferred

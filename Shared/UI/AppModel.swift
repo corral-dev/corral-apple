@@ -23,6 +23,8 @@ final class AppModel {
     private(set) var connectedAccess: String?
     /// Active runtimes reported by the connected host's latest `hello`.
     private(set) var connectedRuntimes: [RuntimeEntry] = []
+    /// Live host capability flags synced from `RemoteClient` (including dynamic `CH_CAPABILITIES` updates).
+    private(set) var hostCapabilities: HostCapabilities = .empty
     /// 当前连接 hello 带回的配对权限（"readonly" 隐藏复制/接力菜单；nil 按旧开发机 full 处理）。
     private(set) var connectionState: ConnectionState = .disconnected
     /// 当前连接通路（局域网 / 中继），未连上时为 nil。
@@ -35,6 +37,7 @@ final class AppModel {
     /// 开启时局域网与中继并发抢答；关闭时只走中继（写入 UserDefaults）。
     var preferDirectConnection: Bool {
         didSet {
+            guard preferDirectConnection != oldValue else { return }
             UserDefaults.standard.set(preferDirectConnection, forKey: "corral.preferDirect")
             client?.setIncludeLocal(preferDirectConnection)
         }
@@ -42,6 +45,7 @@ final class AppModel {
     /// 会话对话内容字号档位（写入 UserDefaults）。
     var sessionTextSize: SessionTextSize {
         didSet {
+            guard sessionTextSize != oldValue else { return }
             UserDefaults.standard.set(sessionTextSize.rawValue, forKey: SessionTextSize.storageKey)
             #if os(iOS)
             mobileChatZoomScale = Double(sessionTextSize.scale)
@@ -76,13 +80,17 @@ final class AppModel {
     /// Foundation 文案使用，SwiftUI 文案经 locale 环境即时切换）。
     var appLanguage: AppLanguage {
         didSet {
+            guard appLanguage != oldValue else { return }
             UserDefaults.standard.set(appLanguage.rawValue, forKey: AppLanguage.storageKey)
             AppLanguageSynchronizer.apply(appLanguage)
         }
     }
     /// 浅色 / 深色 / 跟随系统（写入 UserDefaults）。
     var appAppearance: AppAppearance {
-        didSet { UserDefaults.standard.set(appAppearance.rawValue, forKey: AppAppearance.storageKey) }
+        didSet {
+            guard appAppearance != oldValue else { return }
+            UserDefaults.standard.set(appAppearance.rawValue, forKey: AppAppearance.storageKey)
+        }
     }
 
     @ObservationIgnored private let hostStore: HostStore
@@ -123,9 +131,64 @@ final class AppModel {
         appAppearance = AppAppearance.resolve(
             stored: UserDefaults.standard.string(forKey: AppAppearance.storageKey)
         )
-        startPathMonitor()
+        if let initialHostID = hosts.first?.hostID {
+            if let cached = Self.loadCachedCapabilities(for: initialHostID) {
+                hostCapabilities = cached
+            }
+            if let cachedRuntimes = Self.loadCachedRuntimes(for: initialHostID) {
+                connectedRuntimes = cachedRuntimes
+            }
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.startPathMonitor()
+        }
         configureFollowUpQueue()
         ChatMarkdown.prewarm()
+    }
+
+    private static func capabilitiesCacheKey(for hostID: String) -> String {
+        "corral.cachedCapabilities.\(hostID)"
+    }
+
+    private static func runtimesCacheKey(for hostID: String) -> String {
+        "corral.cachedRuntimes.\(hostID)"
+    }
+
+    static func loadCachedCapabilities(for hostID: String) -> HostCapabilities? {
+        guard let data = UserDefaults.standard.data(forKey: capabilitiesCacheKey(for: hostID)) else { return nil }
+        return try? JSONDecoder().decode(HostCapabilities.self, from: data)
+    }
+
+    static func loadCachedRuntimes(for hostID: String) -> [RuntimeEntry]? {
+        guard let data = UserDefaults.standard.data(forKey: runtimesCacheKey(for: hostID)) else { return nil }
+        return try? JSONDecoder().decode([RuntimeEntry].self, from: data)
+    }
+
+    private static func saveCachedCapabilities(_ caps: HostCapabilities, for hostID: String) {
+        guard !hostID.isEmpty else { return }
+        let key = capabilitiesCacheKey(for: hostID)
+        DispatchQueue.global(qos: .utility).async {
+            guard let data = try? JSONEncoder().encode(caps) else { return }
+            if UserDefaults.standard.data(forKey: key) != data {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
+
+    private static func saveCachedRuntimes(_ runtimes: [RuntimeEntry], for hostID: String) {
+        guard !hostID.isEmpty, !runtimes.isEmpty else { return }
+        let key = runtimesCacheKey(for: hostID)
+        DispatchQueue.global(qos: .utility).async {
+            guard let data = try? JSONEncoder().encode(runtimes) else { return }
+            if UserDefaults.standard.data(forKey: key) != data {
+                UserDefaults.standard.set(data, forKey: key)
+            }
+        }
+    }
+
+    private static func removeCachedHostMetadata(for hostID: String) {
+        UserDefaults.standard.removeObject(forKey: capabilitiesCacheKey(for: hostID))
+        UserDefaults.standard.removeObject(forKey: runtimesCacheKey(for: hostID))
     }
 
     var selectedHost: HostInfo? {
@@ -134,11 +197,21 @@ final class AppModel {
     }
 
     func refreshHosts() {
-        hosts = hostStore.hosts
+        let latest = hostStore.hosts
+        if hosts != latest {
+            hosts = latest
+        }
     }
 
     func selectHost(_ host: HostInfo) {
+        let changed = selectedHostID != host.hostID
         selectedHostID = host.hostID
+        if changed, connectedHostID != host.hostID {
+            let cached = Self.loadCachedCapabilities(for: host.hostID) ?? .empty
+            if hostCapabilities != cached { hostCapabilities = cached }
+            let runtimes = Self.loadCachedRuntimes(for: host.hostID) ?? []
+            if connectedRuntimes != runtimes { connectedRuntimes = runtimes }
+        }
     }
 
     /// 是否已经连着这台开发机。切到另一台时必须重连，不能只改选中项后继续拉上一台的会话。
@@ -184,7 +257,11 @@ final class AppModel {
         // Owned by the model, not the caller: a view's `.task` is cancelled when the
         // user opens a machine, and that cancellation used to abort the data-plane
         // attach halfway. Awaiting an unstructured task does not propagate it.
+        #if os(macOS)
+        let work = Task.immediate(priority: .userInitiated) { await self.performConnect(to: host) }
+        #else
         let work = Task { await self.performConnect(to: host) }
+        #endif
         await work.value
     }
 
@@ -222,46 +299,72 @@ final class AppModel {
         beginWatchingClientState(remote, hostID: host.hostID)
 
         do {
-            try await remote.connect(
-                host: host,
-                includeLocal: preferDirectConnection,
-                bonjourHints: []
-            )
-            guard client === remote else { return }
-            do {
-                let hello = try await remote.hello(name: UIDeviceName.current)
-                guard client === remote else { return }
-                applyHelloRelayIfNeeded(hello, hostID: host.hostID)
-                applyHelloLocalHintsIfNeeded(hello, hostID: host.hostID)
-                applyHelloHostNameIfNeeded(hello, hostID: host.hostID)
-                applyConnectionPresentation(
-                    state: .connected,
-                    transport: remote.activeTransport,
-                    hostID: host.hostID,
-                    access: hello.access,
-                    runtimes: remote.hostRuntimes
+            let hello: HelloResponse
+            if let prewarmed = LaunchHandshakePrewarmer.claimAuthenticated(
+                hostID: host.hostID,
+                publicKeyHex: host.publicKeyHex,
+                includeLocal: preferDirectConnection
+            ) {
+                do {
+                    let boot = try await prewarmed.value
+                    guard client === remote else {
+                        boot.close()
+                        return
+                    }
+                    hello = try remote.adoptPrewarmedBootstrap(
+                        boot,
+                        host: host,
+                        includeLocal: preferDirectConnection
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    guard client === remote else { return }
+                    try await remote.connect(
+                        host: host,
+                        includeLocal: preferDirectConnection,
+                        bonjourHints: []
+                    )
+                    guard client === remote else { return }
+                    hello = try await remote.hello(name: UIDeviceName.current)
+                }
+            } else {
+                try await remote.connect(
+                    host: host,
+                    includeLocal: preferDirectConnection,
+                    bonjourHints: []
                 )
-                suppressPathReconnectUntil = nil
-                if deferredPathCheck { deferredPathCheck = false; handleSceneBecameActive() }
-                if preferDirectConnection, remote.activeTransport == .relay {
-                    Task { [weak remote, weak self] in
-                        await remote?.tryUpgradeToLocalIfNeeded()
-                        guard let self, let remote, self.client === remote else { return }
-                        if self.activeTransport != remote.activeTransport {
-                            self.activeTransport = remote.activeTransport
-                        }
+                guard client === remote else { return }
+                hello = try await remote.hello(name: UIDeviceName.current)
+            }
+            guard client === remote else { return }
+            Self.saveCachedCapabilities(remote.hostCapabilities, for: host.hostID)
+            Self.saveCachedRuntimes(remote.hostRuntimes, for: host.hostID)
+            applyHelloRelayIfNeeded(hello, hostID: host.hostID)
+            applyHelloLocalHintsIfNeeded(hello, hostID: host.hostID)
+            applyHelloHostNameIfNeeded(hello, hostID: host.hostID)
+            applyConnectionPresentation(
+                state: .connected,
+                transport: remote.activeTransport,
+                hostID: host.hostID,
+                access: hello.access,
+                runtimes: remote.hostRuntimes,
+                capabilities: remote.hostCapabilities
+            )
+            suppressPathReconnectUntil = nil
+            if deferredPathCheck { deferredPathCheck = false; handleSceneBecameActive() }
+            if preferDirectConnection, remote.activeTransport == .relay {
+                Task { [weak remote, weak self] in
+                    await remote?.tryUpgradeToLocalIfNeeded()
+                    guard let self, let remote, self.client === remote else { return }
+                    if self.activeTransport != remote.activeTransport {
+                        self.activeTransport = remote.activeTransport
                     }
                 }
-                await requestPushAuthorizationIfNeeded()
-                guard client === remote, !Task.isCancelled else { return }
-                await registerPushIfNeeded(client: remote)
-            } catch is CancellationError {
-                return
-            } catch {
-                remote.recoverConnection(after: error)
-                syncConnectionPresentation()
-                return
             }
+            await requestPushAuthorizationIfNeeded()
+            guard client === remote, !Task.isCancelled else { return }
+            await registerPushIfNeeded(client: remote)
         } catch is CancellationError {
             guard client === remote else { return }
             if remote.isUsable {
@@ -469,6 +572,16 @@ final class AppModel {
             stopWatchingClientState()
             return
         }
+        if hostCapabilities != remote.hostCapabilities {
+            // Do not overwrite hydrated SWR capabilities with `.empty` before `hello`
+            // confirms live host capabilities.
+            if remote.controlConfirmed || remote.hostCapabilities != .empty {
+                hostCapabilities = remote.hostCapabilities
+                if remote.controlConfirmed {
+                    Self.saveCachedCapabilities(remote.hostCapabilities, for: hostID)
+                }
+            }
+        }
         let current = remote.state
         let transport = remote.activeTransport
         switch current {
@@ -542,8 +655,10 @@ final class AppModel {
         transport: ConnectionTransport?,
         hostID: String?,
         access: String?,
-        runtimes: [RuntimeEntry]
+        runtimes: [RuntimeEntry],
+        capabilities: HostCapabilities? = nil
     ) {
+        if let capabilities, hostCapabilities != capabilities { hostCapabilities = capabilities }
         if connectedAccess != access { connectedAccess = access }
         if connectedRuntimes != runtimes { connectedRuntimes = runtimes }
         if activeTransport != transport { activeTransport = transport }
@@ -589,6 +704,7 @@ final class AppModel {
     func removeHost(_ host: HostInfo) {
         followUpQueue.clearHost(hostID: host.hostID)
         ChatDiagramRenderer.shared.forget(host: host.hostID)
+        Self.removeCachedHostMetadata(for: host.hostID)
         hostStore.removeHost(hostID: host.hostID)
         refreshHosts()
         if connectedHostID == host.hostID || inFlightHostID == host.hostID {
@@ -725,11 +841,15 @@ extension AppModel {
 
 /// 跨平台设备名。
 enum UIDeviceName {
+    #if !os(iOS)
+    private nonisolated static let cachedMacName: String = Host.current().localizedName ?? "Corral"
+    #endif
+
     static var current: String {
         #if os(iOS)
         UIDevice.current.name
         #else
-        Host.current().localizedName ?? "Corral"
+        cachedMacName
         #endif
     }
 
@@ -802,7 +922,7 @@ extension AppModel {
                         "command_id": commandID,
                     ]
                 )
-                try validateFollowUpReceipt(payload: payload)
+                try await confirmFollowUpReceipt(payload, commandID: commandID, target: target.sessionKey, client: client)
             }
             for file in item.files {
                 try await sendQueuedFile(file, sessionKey: target.sessionKey, client: client)
@@ -818,7 +938,7 @@ extension AppModel {
                     "lease_sec": 90,
                 ]
             )
-            try validateFollowUpReceipt(payload: payload)
+            try await confirmFollowUpReceipt(payload, commandID: textCommandID, target: target.sessionKey, client: client)
             return .sent
         } catch {
             let message = (error as? RemoteCallError)?.message ?? error.localizedDescription
@@ -847,7 +967,7 @@ extension AppModel {
                     "command_id": commandID,
                 ]
             )
-            try validateFollowUpReceipt(payload: payload)
+            try await confirmFollowUpReceipt(payload, commandID: commandID, target: sessionKey, client: client)
             return
         }
         let uploadID = UUID().uuidString
@@ -869,19 +989,15 @@ extension AppModel {
             }
             lastPayload = try await client.call(WireProtocol.mInputFile, params: params)
         }
-        try validateFollowUpReceipt(payload: lastPayload)
+        try await confirmFollowUpReceipt(lastPayload, commandID: commandID, target: sessionKey, client: client)
     }
 
-    private func validateFollowUpReceipt(payload: Any) throws {
-        guard let receipt = CommandStatusResponse.receipt(from: payload),
-              let status = receipt.status else { return }
-        switch PendingCommandStore.delivery(fromHostStatus: status) {
-        case .failed:
-            throw CommandDeliveryError.rejected(receipt.detail ?? String(localized: "chat.delivery.no_reason"))
-        case .needsReview:
-            throw CommandDeliveryError.unconfirmed(receipt.detail ?? String(localized: "chat.delivery.unknown"))
-        default:
-            break
+    private func confirmFollowUpReceipt(
+        _ payload: Any, commandID: String, target: String, client: RemoteClient
+    ) async throws {
+        guard client.supportsCommandReceipts else { return }
+        try await FollowUpDeliveryReceipt.confirm(payload) {
+            try await client.call(WireProtocol.mCommandStatus, params: ["command_id": commandID, "key": target])
         }
     }
 }

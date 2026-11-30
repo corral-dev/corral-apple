@@ -225,6 +225,8 @@ public nonisolated enum HostShellPathPolicy {
             }
         }
 
+        addIfDir(home.appending(path: ".local/share/corral/venv/bin"))
+        addMatchingBins(parent: home.appending(path: "Library/Python"), prefix: "")
         addIfDir(home.appending(path: ".local/share/nodejs/current/bin"))
         addMatchingBins(parent: home.appending(path: ".local/share/nodejs"), prefix: "current")
         addMatchingBins(parent: home.appending(path: ".nvm/versions/node"), prefix: "")
