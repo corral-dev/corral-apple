@@ -30,7 +30,7 @@ struct MacSessionRow: View, Equatable {
                 HStack(spacing: Space.xs * interfaceScale) {
                     Text(verbatim: SessionPresentation.displayTitle(for: session))
                         .interfaceFont(.system(size: 14))
-                        .foregroundStyle(Color(nsColor: .labelColor))
+                        .foregroundStyle(needsPerson ? Palette.inkHeading : Palette.inkPrimary)
                         .fontWeight(needsPerson ? .semibold : nil)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -38,7 +38,7 @@ struct MacSessionRow: View, Equatable {
                     statusDot
                     Text(verbatim: MacSidebarMetrics.compactTime(for: session, now: now))
                         .interfaceFont(.subheadline.monospacedDigit())
-                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                        .foregroundStyle(Palette.inkSecondary)
                         .lineLimit(1)
                         .fixedSize()
                 }
@@ -57,7 +57,7 @@ struct MacSessionRow: View, Equatable {
                             .foregroundStyle(
                                 wf.isActive || wf.isProblem
                                     ? MacWorkflowFormatting.statusColor(wf.status, counts: wf.counts)
-                                    : Color(nsColor: .secondaryLabelColor)
+                                    : Palette.inkSecondary
                             )
                             .help(Text(verbatim: "\(wf.name) · \(wf.counts.completed)/\(wf.counts.total)"))
                             .accessibilityLabel(Text("workflows.section.workflows"))
@@ -72,7 +72,7 @@ struct MacSessionRow: View, Equatable {
                     }
                 }
                 .interfaceFont(.system(size: 12))
-                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                .foregroundStyle(Palette.inkSecondary)
                 .lineLimit(1)
             }
         }

@@ -176,6 +176,8 @@ struct SessionListView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(Palette.elevatedCanvas)
                 .contentMargins(.top, Space.sm, for: .scrollContent)
                 .contentMargins(.bottom, searchBarClearance, for: .scrollContent)
                 .listSectionSpacing(Space.sm)
@@ -664,10 +666,10 @@ struct SessionListView: View {
         let label = HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             Text(title)
                 .font(Typography.sectionHeader)
-                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                .foregroundStyle(Palette.inkSecondary)
             Text(count)
                 .font(Typography.sessionMeta)
-                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                .foregroundStyle(Palette.inkTertiary)
                 .monospacedDigit()
         }
         if section.id != "waiting" {
@@ -973,7 +975,7 @@ private struct SessionDateDisclosureStyle: DisclosureGroupStyle {
                 Spacer(minLength: Space.xs)
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                    .foregroundStyle(Palette.inkTertiary)
                     .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
             }
             .frame(maxWidth: .infinity, minHeight: SessionListLayout.sectionHeaderHeight, alignment: .leading)

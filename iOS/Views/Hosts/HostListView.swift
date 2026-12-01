@@ -70,7 +70,7 @@ struct HostListView: View {
                 .font(.callout)
                 .tint(Palette.accent)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(Palette.pageCanvas)
     }
 }
 #endif

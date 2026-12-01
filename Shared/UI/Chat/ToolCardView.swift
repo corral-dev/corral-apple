@@ -26,16 +26,17 @@ struct ToolCardView: View {
             HStack(spacing: Space.sm * interfaceScale) {
                 Image(systemName: iconName)
                     .interfaceFont(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.inkSecondary)
                     .interfaceFrame(width: 22)
                 VStack(alignment: .leading, spacing: 2 * interfaceScale) {
                     Text(tool.name.isEmpty ? tool.kind : tool.name)
                         .sessionFont(.toolTitle)
+                        .foregroundStyle(Palette.inkHeading)
                         .lineLimit(1)
                     if !tool.summary.isEmpty {
                         Text(tool.summary)
                             .sessionFont(.toolMeta)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.inkSecondary)
                             .lineLimit(2)
                     }
                 }
@@ -59,7 +60,7 @@ struct ToolCardView: View {
                 DisclosureGroup("chat.tool.detail", isExpanded: $detailExpanded) {
                     SelectableAttributedText(
                         attributed: AttributedString(detail),
-                        foreground: .primary,
+                        foreground: Palette.inkPrimary,
                         fontStyle: .code
                     )
                     .interfaceFrame(maxWidth: .infinity, alignment: .leading)
@@ -79,13 +80,13 @@ struct ToolCardView: View {
                     if detailExpanded {
                         SelectableAttributedText(
                             attributed: AttributedString(output),
-                            foreground: .secondary,
+                            foreground: Palette.inkSecondary,
                             fontStyle: .code
                         )
                     } else {
                         Text(output)
                             .sessionFont(.code)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.inkSecondary)
                             .lineLimit(6)
                     }
                 }
@@ -105,12 +106,12 @@ struct ToolCardView: View {
         cardContent
         .interfacePadding(Space.md)
         .background(
-            Color(.tertiarySystemBackground),
+            Palette.elevatedCanvas,
             in: RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
         )
         .overlay {
             RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                .strokeBorder(Palette.inkPrimary.opacity(0.07), lineWidth: 1)
         }
     }
 

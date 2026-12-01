@@ -12,13 +12,13 @@ struct SessionHeaderTitleView: View {
             HStack(alignment: .lastTextBaseline, spacing: Space.xs) {
                 Text(model.title)
                     .font(.headline.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Palette.inkHeading)
                     .lineLimit(titleLineLimit)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.down")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.inkSecondary)
                     .accessibilityHidden(true)
             }
             metadataRow
@@ -50,7 +50,7 @@ struct SessionHeaderTitleView: View {
             if let assistantName = model.assistantName {
                 Text(assistantName)
                     .font(.footnote)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Palette.inkPrimary)
                     .lineLimit(allowsWrap ? 2 : 1)
             }
             HStack(alignment: .center, spacing: Space.xs) {
@@ -60,7 +60,7 @@ struct SessionHeaderTitleView: View {
                     .accessibilityHidden(true)
                 Text(model.state.labelKey)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.inkSecondary)
                     .lineLimit(allowsWrap ? 2 : 1)
             }
         }

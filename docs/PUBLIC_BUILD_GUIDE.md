@@ -39,7 +39,7 @@ These checks cover portable client logic and localization. They do not establish
 
 ## Publication boundary
 
-Releases run through the [release runbook](https://github.com/corral-dev/corral/blob/main/docs/RELEASE_RUNBOOK.md); this section records why the boundary is shaped as it is.
+Releases run through the [release runbook](https://github.com/corral-dev/corral-tui/blob/main/docs/RELEASE_RUNBOOK.md); this section records why the boundary is shaped as it is.
 
 Public snapshots preserve SwiftUI views, client shells and visual resources byte-for-byte. Configuration, maintainer scripts and documentation are separately reviewed for personal signing information, private update/relay endpoints, local paths and private planning. The non-UI Keychain adapter reads its shared access group from a build-expanded Info.plist value in both the iPhone application and notification extension. Public signing uses the builder's own prefix and common group; it never embeds the maintainer's team identifier in Swift. The original private signing configuration and installed clients are not changed by this publication export.
 
@@ -61,7 +61,7 @@ Pinned-clone pushes (observed 2026-10-12, Mac 0.3.82): publication pushes the cl
 
 Public source export details that are easy to miss:
 
-- One maintained private recipe drives every export: `~/.config/corral/release/apple-export/recipe.json`, used by the [release runbook](https://github.com/corral-dev/corral/blob/main/docs/RELEASE_RUNBOOK.md). `project.yml` is sanitized by `structural` rules there, so its version lines follow the private file automatically (2026-10-27; it previously drifted as a whole-file copy).
+- One maintained private recipe drives every export: `~/.config/corral/release/apple-export/recipe.json`, used by the [release runbook](https://github.com/corral-dev/corral-tui/blob/main/docs/RELEASE_RUNBOOK.md). `project.yml` is sanitized by `structural` rules there, so its version lines follow the private file automatically (2026-10-27; it previously drifted as a whole-file copy).
 - Whole-file non-UI replacements (Keychain adapter, Info.plists, instructions) carry the `source_sha256` of the private file they were reconciled against. When the private file changes, export fails as stale: reconcile the public copy with the new source (preserving additions such as Keychain preference methods), then record the new digest.
 - Recipe drift after updater/terminal changes (2026-10-16): literal multiline updater blocks can stop matching new `SU*` keys, and an old whole-file public instruction replacement can reintroduce retired terminal rules. Preserve the current reviewed public instruction/fixture-exception authorities; redact updater keys from non-UI configuration, preserve generated app/extension `CorralKeychainAccessGroup` values, and verify all UI/resource bytes against the private commit. Remove private shared-standard links from distributed docs rather than publishing unresolved local paths. The task-owned recipe and privacy preflight passed; the maintainer-only release-script test is excluded with its unpublished script. Follow-up: refresh the maintained export recipe generation from current public authorities so later releases do not repeat manual template repair. This does not authorize changing product UI during export.
 

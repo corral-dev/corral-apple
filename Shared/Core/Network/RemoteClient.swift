@@ -162,8 +162,12 @@ final class RemoteClient: NSObject {
     /// 慢消费者缺口重同步通知的合并状态。
     var gapResyncScheduled = false
     var lastGapResyncAt: Date?
+    struct ReadyHandler {
+        let notifyOnEventGap: Bool
+        let action: @MainActor () -> Void
+    }
     /// 重连成功后通知上层重新发起 watch（服务端连接级订阅不会自动恢复）。
-    var readyHandlers: [UUID: @MainActor () -> Void] = [:]
+    var readyHandlers: [UUID: ReadyHandler] = [:]
     var stateChangeHandlers: [UUID: @MainActor () -> Void] = [:]
     private var hasBeenReady = false
 

@@ -377,6 +377,84 @@ final class ChatMarkdownTests: XCTestCase {
         }
     }
 
+    func testCodeFooterSpacerIsNonInteractiveAndDiffBackgroundRendersOverCard() {
+        let footer: Any = ChatCodeFooterAttachment()
+        XCTAssertTrue(footer is any ChatSourceAttachment)
+        XCTAssertFalse(footer is any ChatTextAttachmentOpening,
+                       "trailing footer spacer must never intercept tap/drag gestures")
+
+        let source = """
+        ```diff
+        context line
+        +added line
+        ```
+        """
+        let attributed = ChatMarkdown.attributed(source)
+        let font = UIFont.systemFont(ofSize: 15)
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+        ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: false)
+        ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
+
+        let storage = NSTextStorage(attributedString: mutable)
+        let layout = ChatMarkdownLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 320, height: 1000))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+
+        let ns = storage.string as NSString
+        let contextRange = ns.range(of: "context line")
+        let diffRange = ns.range(of: "+added line")
+        XCTAssertNotEqual(contextRange.location, NSNotFound)
+        XCTAssertNotEqual(diffRange.location, NSNotFound)
+        let contextGlyphs = layout.glyphRange(forCharacterRange: contextRange, actualCharacterRange: nil)
+        let diffGlyphs = layout.glyphRange(forCharacterRange: diffRange, actualCharacterRange: nil)
+        let contextRect = layout.boundingRect(forGlyphRange: contextGlyphs, in: container)
+        let diffRect = layout.boundingRect(forGlyphRange: diffGlyphs, in: container)
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 320, height: max(80, ceil(diffRect.maxY + 24))))
+        let image = renderer.image { ctx in
+            UIGraphicsPushContext(ctx.cgContext)
+            let allGlyphs = layout.glyphRange(for: container)
+            layout.drawBackground(forGlyphRange: allGlyphs, at: .zero)
+            UIGraphicsPopContext()
+        }
+        guard let cgImage = image.cgImage,
+              let data = cgImage.dataProvider?.data,
+              let bytes = CFDataGetBytePtr(data) else {
+            XCTFail("failed to read rendered bitmap")
+            return
+        }
+        let sx = CGFloat(cgImage.width) / image.size.width
+        let sy = CGFloat(cgImage.height) / image.size.height
+        let px = min(cgImage.width - 1, max(0, Int((diffRect.minX + 2) * sx)))
+        let py = min(cgImage.height - 1, max(0, Int(diffRect.midY * sy)))
+        let cardY = min(cgImage.height - 1, max(0, Int(contextRect.midY * sy)))
+        let diffOffset = py * cgImage.bytesPerRow + px * 4
+        let cardOffset = cardY * cgImage.bytesPerRow + px * 4
+        let greenDelta = abs(Int(bytes[diffOffset + 1]) - Int(bytes[cardOffset + 1]))
+        let redDelta = abs(Int(bytes[diffOffset]) - Int(bytes[cardOffset]))
+        XCTAssertGreaterThan(max(greenDelta, redDelta), 2,
+                             "diff background tint must remain visible above codeCardBackground")
+    }
+
+    func testClientMemoryPressureCoalescesSystemWarningBursts() {
+        ClientMemoryPressure.resetSystemPressureCooldownForTests()
+        var purges = 0
+        let token = ClientMemoryPressure.addHandler { purges += 1 }
+        defer { ClientMemoryPressure.removeHandler(token) }
+
+        let t0 = ContinuousClock.now
+        XCTAssertTrue(ClientMemoryPressure.handleSystemPressure(isCritical: false, now: t0))
+        XCTAssertFalse(ClientMemoryPressure.handleSystemPressure(isCritical: false, now: t0 + .seconds(2)))
+        XCTAssertTrue(ClientMemoryPressure.handleSystemPressure(isCritical: true, now: t0 + .seconds(3)))
+        XCTAssertEqual(purges, 2)
+
+        ClientMemoryPressure.purge()
+        XCTAssertEqual(purges, 3, "explicit purge must remain unthrottled")
+    }
+
     private func nsString(_ attributed: AttributedString) -> NSAttributedString {
         NSAttributedString(attributed)
     }

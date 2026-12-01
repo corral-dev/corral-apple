@@ -143,13 +143,15 @@ struct RuntimeEntry: Decodable { var id: String; var name: String { id }; var is
 }
 // Transport-only fixture: memory pressure and emulator rendering are tested elsewhere.
 @MainActor enum ClientMemoryPressure {
+    static var isHandlingSystemPressure: Bool { false }
+    static var systemPressureIsCritical: Bool { false }
     static func install() {}
     static func addHandler(_ handler: @escaping @MainActor () -> Void) -> UUID { UUID() }
 }
 @MainActor final class MacTerminalSessions {
     func reset() {}
     func close(_ key: String) {}
-    func releaseHiddenRenderers() {}
+    func releaseHiddenRenderers(staggered: Bool = false, keepMostRecent: Bool = false) {}
     func migrate(from oldKey: String, to newKey: String) {}
 }
 

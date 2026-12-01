@@ -17,16 +17,16 @@ typealias PlatformImage = NSImage
 /// The conversation page is the window's text background; cards and assistant
 /// surfaces sit one step above it in both appearances.
 extension NSColor {
-    static let systemGroupedBackground = NSColor.textBackgroundColor
-    static let secondarySystemGroupedBackground = NSColor(name: nil) { appearance in
+    static let systemGroupedBackground = NSColor(named: "PageCanvas") ?? .textBackgroundColor
+    static let secondarySystemGroupedBackground = NSColor(named: "ElevatedCanvas") ?? NSColor(name: nil) { appearance in
         appearance.isDark
-            ? NSColor(srgbRed: 0.17, green: 0.17, blue: 0.18, alpha: 1)
-            : NSColor(srgbRed: 0.955, green: 0.955, blue: 0.96, alpha: 1)
+            ? NSColor(srgbRed: 0.118, green: 0.141, blue: 0.133, alpha: 1)
+            : NSColor(srgbRed: 0.949, green: 0.965, blue: 0.957, alpha: 1)
     }
     static let tertiarySystemGroupedBackground = NSColor(name: nil) { appearance in
         appearance.isDark
-            ? NSColor(srgbRed: 0.21, green: 0.21, blue: 0.22, alpha: 1)
-            : NSColor(srgbRed: 0.925, green: 0.925, blue: 0.93, alpha: 1)
+            ? NSColor(srgbRed: 0.149, green: 0.176, blue: 0.165, alpha: 1)
+            : NSColor(srgbRed: 0.918, green: 0.941, blue: 0.929, alpha: 1)
     }
     static let tertiarySystemBackground = secondarySystemGroupedBackground
 }

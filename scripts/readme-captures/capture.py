@@ -63,7 +63,7 @@ CAPTURE_ROOT = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
 MAC_SHOTS = {"split": [0, 1]}
 IPHONE_SHOTS = {
     "sessions": {"indexes": [], "markers": ["Studio Mac", "logged out"]},
-    "chat": {"indexes": [0], "markers": ["Cause", "refreshSession"]},
+    "chat": {"indexes": [0], "markers": ["Fix", "full auth suite"]},
 }
 # Pairing on a cold simulator takes a while; terminating mid-pairing wedges the
 # session list on its spinner forever (the feed never starts its retry loop),
@@ -274,17 +274,19 @@ def start_demo_host(run_dir: Path, port: int) -> tuple[subprocess.Popen, dict]:
     return process, info
 
 
-def launch_client(app: Path, run_dir: Path, info: dict, keys: list[str], appearance: str, size: str) -> int:
+def launch_client(app: Path, run_dir: Path, pair_url: str | None, keys: list[str], appearance: str, size: str) -> int:
     mac_config = run_dir / "mac-config"
     mac_config.mkdir(exist_ok=True)
     env = {
         "XDG_CONFIG_HOME": str(mac_config),
-        "CORRAL_INSPECTION_PAIR_URL": info["pair_url"],
         "CORRAL_INSPECTION_SESSION_KEY": ",".join(keys),
         "CORRAL_INSPECTION_WINDOW_SIZE": size,
     }
+    if pair_url:
+        env["CORRAL_INSPECTION_PAIR_URL"] = pair_url
     args = ["-ApplePersistenceIgnoreState", "YES", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-            "-CorralInspectConversation", "-CorralInspectKeyWindow",
+            "-CorralInspectConversation", "-CorralInspectChat", "-CorralInspectPromptsClosed",
+            "-CorralInspectKeyWindow",
             "-CorralInspectDark" if appearance == "dark" else "-CorralInspectLight"]
     cmd = ["open", "-n", "-g", "-F"]
     for key, value in env.items():
@@ -321,13 +323,24 @@ def size_problem(path: Path, size: str) -> str | None:
     return f"window was {actual[0]}x{actual[1]} pixels, expected {size} points"
 
 
-def newest_ios_runtime() -> str:
+def newest_ios_target() -> tuple[str, str]:
     runtimes = json.loads(run(["xcrun", "simctl", "list", "runtimes", "--json"], capture_output=True).stdout)["runtimes"]
-    ios = [r for r in runtimes if r.get("platform") == "iOS" and r.get("isAvailable")
-           and any(d["identifier"] == IPHONE_DEVICE_TYPE for d in r.get("supportedDeviceTypes", []))]
-    if not ios:
-        sys.exit(f"no installed iOS simulator runtime supports {IPHONE_DEVICE_TYPE}")
-    return max(ios, key=lambda r: [int(x) for x in r["version"].split(".")])["identifier"]
+    ios = [r for r in runtimes if r.get("platform") == "iOS" and r.get("isAvailable")]
+    preferred = [r for r in ios if any(d["identifier"] == IPHONE_DEVICE_TYPE for d in r.get("supportedDeviceTypes", []))]
+    if preferred:
+        rt = max(preferred, key=lambda r: [int(x) for x in r["version"].split(".")])
+        return IPHONE_DEVICE_TYPE, rt["identifier"]
+    fallback = [
+        (r, next((d["identifier"] for d in r.get("supportedDeviceTypes", [])
+                  if d["identifier"].startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-")), None))
+        for r in ios
+    ]
+    fallback = [(r, dtype) for r, dtype in fallback if dtype]
+    if not fallback:
+        sys.exit(f"no installed iOS simulator runtime supports {IPHONE_DEVICE_TYPE} or any iPhone device type")
+    rt, dtype = max(fallback, key=lambda item: [int(x) for x in item[0]["version"].split(".")])
+    log(f"falling back to simulator device type {dtype} on iOS {rt['version']}")
+    return dtype, rt["identifier"]
 
 
 class Simulator:
@@ -336,7 +349,8 @@ class Simulator:
     def __init__(self) -> None:
         for device in self._existing():
             subprocess.run(["xcrun", "simctl", "delete", device], capture_output=True)
-        self.udid = run(["xcrun", "simctl", "create", SIMULATOR_NAME, IPHONE_DEVICE_TYPE, newest_ios_runtime()],
+        device_type, runtime_id = newest_ios_target()
+        self.udid = run(["xcrun", "simctl", "create", SIMULATOR_NAME, device_type, runtime_id],
                         capture_output=True).stdout.strip()
         run(["xcrun", "simctl", "boot", self.udid], capture_output=True)
         run(["xcrun", "simctl", "bootstatus", self.udid, "-b"], capture_output=True)
@@ -362,7 +376,13 @@ class Simulator:
 
 
 def sim_screenshot(sim: Simulator, path: Path) -> None:
-    run(["xcrun", "simctl", "io", sim.udid, "screenshot", str(path)], capture_output=True)
+    res = subprocess.run(["xcrun", "simctl", "io", sim.udid, "screenshot", str(path)],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        if "Cannot choose between 2 displays" in (res.stderr or ""):
+            run(["xcrun", "simctl", "io", sim.udid, "screenshot", "--display=1", str(path)], capture_output=True)
+            return
+        raise subprocess.CalledProcessError(res.returncode, res.args, output=res.stdout, stderr=res.stderr)
 
 
 def ocr_lines(helper: Path, path: Path) -> list[str]:
@@ -438,7 +458,11 @@ def capture_iphone(app: Path, info: dict, appearances: list[str], helper: Path,
                 # that never retries; relaunching heals it, so try again.
                 settled = False
                 for attempt in range(1, IPHONE_CONTENT_ATTEMPTS + 1):
-                    run(["xcrun", "simctl", "ui", sim.udid, "appearance", appearance], capture_output=True)
+                    for _ in range(3):
+                        if subprocess.run(["xcrun", "simctl", "ui", sim.udid, "appearance", appearance],
+                                          capture_output=True).returncode == 0:
+                            break
+                        time.sleep(1.0)
                     sim.launch(args, env)
                     if wait_for_markers(sim, helper, probe, spec["markers"], IPHONE_CONTENT_TIMEOUT, name):
                         settled = True
@@ -544,15 +568,28 @@ def main() -> int:
             host, info = start_demo_host(run_dir, free_port())
             log(f"demo host ready with {len(info['session_keys'])} fictional sessions")
             mac_state = MacState.save(run_dir)
+            mac_paired = False
             for shot, indexes in MAC_SHOTS.items():
                 keys = [info["session_keys"][i] for i in indexes]
                 for appearance in appearances:
-                    pid = launch_client(apps["mac"], run_dir, info, keys, appearance, args.size)
+                    pid = launch_client(apps["mac"], run_dir, None if mac_paired else info["pair_url"],
+                                        keys, appearance, args.size)
+                    mac_paired = True
                     find_window(helper, pid)
                     time.sleep(args.settle)
                     window = find_window(helper, pid)
                     name = f"mac-{shot}-{appearance}.png"
-                    run(["screencapture", "-x", "-o", "-l", str(window), str(run_dir / name)])
+                    captured = False
+                    for _attempt in range(3):
+                        subprocess.run(["/usr/bin/caffeinate", "-u", "-t", "2"], capture_output=True)
+                        res = subprocess.run(["screencapture", "-x", "-o", "-l", str(window), str(run_dir / name)],
+                                             capture_output=True, text=True)
+                        if res.returncode == 0 and (run_dir / name).is_file():
+                            captured = True
+                            break
+                        time.sleep(0.5)
+                    if not captured:
+                        raise RuntimeError(f"screencapture failed for {name}")
                     os.kill(pid, signal.SIGTERM)
                     while pid in corral_app_pids():
                         time.sleep(0.2)

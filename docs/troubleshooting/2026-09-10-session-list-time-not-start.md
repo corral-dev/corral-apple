@@ -18,7 +18,7 @@
 
 ## 2026-10-01：手机行比 TUI 旧、绿点明显更多
 
-- **绿点（已定因并修复）**：手机在 attention 为空、`live` 为真（仅进程存在）时就画绿。TUI 用 `activity_board.resolve_active_marker`（waiting / working / unread，或托管且在 "just now" 窗口内活动）。CLI v0.24.250 + iOS 1.0.87 起宿主每行下发 `marker`，并纳入列表版本指纹，任何 marker 翻转（含过期）即推送；修复后真机 2 个绿点，与 TUI 一致。契约见 [UI 知识库](../UI_DESIGN_KNOWLEDGE_BASE.md#两端状态语义唯一来源) 与 [远程知识库](../https://github.com/corral-dev/corral/blob/main/docs/REMOTE_KNOWLEDGE_BASE.md#message-images-and-provisional-working-2026-10-01)。
+- **绿点（已定因并修复）**：手机在 attention 为空、`live` 为真（仅进程存在）时就画绿。TUI 用 `activity_board.resolve_active_marker`（waiting / working / unread，或托管且在 "just now" 窗口内活动）。CLI v0.24.250 + iOS 1.0.87 起宿主每行下发 `marker`，并纳入列表版本指纹，任何 marker 翻转（含过期）即推送；修复后真机 2 个绿点，与 TUI 一致。契约见 [UI 知识库](../UI_DESIGN_KNOWLEDGE_BASE.md#两端状态语义唯一来源) 与 [远程知识库](../https://github.com/corral-dev/corral-tui/blob/main/docs/REMOTE_KNOWLEDGE_BASE.md#message-images-and-provisional-working-2026-10-01)。
 - **时间（数据陈旧，触发未复现）**：17:26 时手机显示 "19m ago" 而 TUI 是 "just now"，某行 17:26 显示 "54m ago"、17:29 显示 "13m ago"，整列表像是冻结在约 17:07–17:15 的快照；17:29 重开后台后恢复。已排除公式差异（两端同阈值、同一宿主 `mtime`、手机每 30 s 重绘）、指纹漏 `mtime`（实际包含）、扫描索引过期（消费方拒收 > 12 s 的索引）、列表根 `.task` 不退不复跑（[swiftyplace](https://www.swiftyplace.com/blog/swiftui-view-lifecycle-onappear)、[NavigationStack 生命周期](https://mehmetbaykar.com/posts/swiftui-navigationstack-view-lifecycle/)）。陈旧窗口内发生过两次重装（另一 agent 的崩溃修复构建，然后 1.0.85）与一次守护进程重启。
 - **兜底（1.0.87）**：列表可见时每 20 s 用 `since_version` 复查，漏推送 20 s 内收敛；这是兜底，不是已证实的根因修复。
 - 复发时记录时间、有无会话开关/重装/前后台，两端对照同一行并立即取 `corral remote status`。

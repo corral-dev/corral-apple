@@ -252,7 +252,7 @@ struct ComposerBar: View {
             text: $text,
             placeholder: String(localized: "composer.placeholder"),
             font: Typography.sessionUIFont(.bubbleBody, scale: sessionTextScale * interfaceScale),
-            textColor: .labelColor,
+            textColor: NSColor(Palette.inkPrimary),
             accessibilityLabel: String(localized: "composer.placeholder"),
             focusTrigger: macFocusTrigger,
             onSubmit: sendDraft,
@@ -844,15 +844,24 @@ private struct ComposerMaterial: ViewModifier {
     @Environment(\.interfaceScale) private var interfaceScale
     let shape: RoundedRectangle
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if reduceTransparency {
-            content.background(Color(.secondarySystemGroupedBackground), in: shape)
-        } else if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(.regularMaterial, in: shape)
+        let stroked = Group {
+            if reduceTransparency {
+                content.background(Palette.elevatedCanvas, in: shape)
+            } else if #available(iOS 26.0, *) {
+                content.glassEffect(.regular, in: shape)
+            } else {
+                content.background(.regularMaterial, in: shape)
+            }
+        }
+        stroked.overlay {
+            shape.strokeBorder(
+                Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.08),
+                lineWidth: 0.5
+            )
         }
     }
 }

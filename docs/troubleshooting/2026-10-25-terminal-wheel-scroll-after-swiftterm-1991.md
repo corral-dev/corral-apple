@@ -21,6 +21,6 @@ SwiftTerm 1.99 handles the wheel natively as mouse input when the hosted TUI has
 1. Force the wheel to scroll the local mirror scrollback (ignore mouse-mode forwarding for the mirrored pane); verify native scrollback, selection and prompt navigation on one window.
 2. Roll the pin back to SwiftTerm 1.20 and rebuild, restoring the old wheel behavior and dropping the 1.99.1 render-loop gains.
 
-Choose one before editing; two sessions were touching this file on 2026-10-25. Keep the host's 12 ms frame coalescing either way (the 50 ms experiment was reverted; see the [performance KB](../https://github.com/corral-dev/corral/blob/main/docs/PERFORMANCE_KNOWLEDGE_BASE.md)).
+Choose one before editing; two sessions were touching this file on 2026-10-25. Keep the host's 12 ms frame coalescing either way (the 50 ms experiment was reverted; see the [performance KB](../https://github.com/corral-dev/corral-tui/blob/main/docs/PERFORMANCE_KNOWLEDGE_BASE.md)).
 
 <!-- 该文档整理/压缩于 2026-11-15 -->

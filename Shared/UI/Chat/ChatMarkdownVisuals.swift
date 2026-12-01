@@ -110,34 +110,47 @@ nonisolated enum ChatMarkdownPalette {
         #endif
     }
 
+    static let inkHeading = dynamic(
+        light: (0.078, 0.102, 0.094, 1.0),
+        dark: (0.941, 0.957, 0.949, 1.0)
+    )
+    static let inkPrimary = dynamic(
+        light: (0.133, 0.161, 0.149, 1.0),
+        dark: (0.863, 0.886, 0.875, 1.0)
+    )
+    static let inkSecondary = dynamic(
+        light: (0.357, 0.400, 0.380, 1.0),
+        dark: (0.580, 0.627, 0.608, 1.0)
+    )
+
     static let codeCardBackground = dynamic(
-        light: (0.968, 0.968, 0.965, 1.0),
-        dark: (0.140, 0.143, 0.156, 1.0)
+        light: (0.949, 0.965, 0.957, 1.0),
+        dark: (0.118, 0.141, 0.133, 1.0)
     )
     static let codeCardBorder = dynamic(
-        light: (0.106, 0.106, 0.118, 0.07),
-        dark: (1.0, 1.0, 1.0, 0.08)
+        light: (0.094, 0.149, 0.125, 0.08),
+        dark: (0.863, 0.910, 0.886, 0.09)
     )
     static let userCodeCardBackground = dynamic(
-        light: (0.0, 0.0, 0.0, 0.045),
+        light: (0.078, 0.133, 0.106, 0.045),
         dark: (0.0, 0.0, 0.0, 0.18)
     )
     static let userCodeCardBorder = dynamic(
-        light: (0.0, 0.0, 0.0, 0.07),
-        dark: (1.0, 1.0, 1.0, 0.10)
+        light: (0.078, 0.133, 0.106, 0.07),
+        dark: (0.863, 0.910, 0.886, 0.10)
     )
 
     static let quoteBar = dynamic(
-        light: (0.76, 0.75, 0.73, 1.0),
-        dark: (0.34, 0.35, 0.39, 1.0)
+        light: (0.710, 0.745, 0.729, 1.0),
+        dark: (0.310, 0.357, 0.337, 1.0)
     )
     static let hairline = dynamic(
-        light: (0.106, 0.106, 0.118, 0.12),
-        dark: (1.0, 1.0, 1.0, 0.13)
+        light: (0.086, 0.125, 0.110, 0.10),
+        dark: (0.863, 0.910, 0.886, 0.11)
     )
     static let codeHeaderText = dynamic(
-        light: (0.48, 0.48, 0.51, 1.0),
-        dark: (0.58, 0.59, 0.63, 1.0)
+        light: (0.440, 0.490, 0.467, 1.0),
+        dark: (0.545, 0.596, 0.573, 1.0)
     )
     static let copiedText = dynamic(
         light: (0.16, 0.48, 0.30, 1.0),
@@ -145,12 +158,12 @@ nonisolated enum ChatMarkdownPalette {
     )
 
     static let tableHeaderBorder = dynamic(
-        light: (0.106, 0.106, 0.118, 0.18),
-        dark: (1.0, 1.0, 1.0, 0.20)
+        light: (0.086, 0.125, 0.110, 0.18),
+        dark: (0.863, 0.910, 0.886, 0.20)
     )
     static let tableBorder = dynamic(
-        light: (0.106, 0.106, 0.118, 0.08),
-        dark: (1.0, 1.0, 1.0, 0.09)
+        light: (0.086, 0.125, 0.110, 0.08),
+        dark: (0.863, 0.910, 0.886, 0.09)
     )
 
     // Semantic GFM Alert accents (ultra-subtle tint; regular quotes stay fill-free)
@@ -357,20 +370,117 @@ nonisolated final class ChatCodeFooterAttachment: NSTextAttachment {
 /// and H1 bottom hairlines) directly behind native selectable text.
 nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        if glyphsToShow.length > 0, let storage = textStorage, storage.length > 0 {
+            let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            if charRange.length > 0, NSMaxRange(charRange) <= storage.length {
+                #if canImport(AppKit)
+                let ctx = NSGraphicsContext.current?.cgContext
+                #else
+                let ctx = UIGraphicsGetCurrentContext()
+                #endif
+                if let ctx {
+                    ctx.saveGState()
+                    drawBlockDecorations(in: ctx, storage: storage, charRange: charRange, origin: origin)
+                    ctx.restoreGState()
+                }
+            }
+        }
+        // Paint block card backgrounds before AppKit/UIKit background runs so
+        // native text selection highlights and diff line washes layer on top.
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
-        guard glyphsToShow.length > 0, let storage = textStorage, storage.length > 0 else { return }
-        #if canImport(AppKit)
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        #else
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        #endif
+        if glyphsToShow.length > 0, let storage = textStorage, storage.length > 0 {
+            let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            if charRange.length > 0, NSMaxRange(charRange) <= storage.length {
+                #if canImport(AppKit)
+                let ctx = NSGraphicsContext.current?.cgContext
+                #else
+                let ctx = UIGraphicsGetCurrentContext()
+                #endif
+                if let ctx {
+                    ctx.saveGState()
+                    drawCodeHeaderOverlays(in: ctx, storage: storage, charRange: charRange, origin: origin)
+                    ctx.restoreGState()
+                }
+            }
+        }
+    }
 
-        let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        guard charRange.length > 0, NSMaxRange(charRange) <= storage.length else { return }
+    private func codeCardGeometry(
+        _ decoration: ChatCodeBlockDecoration,
+        seedRange: NSRange,
+        storage: NSTextStorage,
+        origin: CGPoint
+    ) -> (cardRect: CGRect, headerAttachment: ChatCodeHeaderAttachment?, headerLineMaxY: CGFloat?)? {
+        let fullChars = fullBlockRange(in: storage, seedRange: seedRange, key: .chatCodeBlock) { val in
+            (val as? ChatCodeBlockDecoration)?.blockID == decoration.blockID
+        }
+        let glyphs = glyphRange(forCharacterRange: fullChars, actualCharacterRange: nil)
+        guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) else {
+            return nil
+        }
 
-        ctx.saveGState()
-        drawBlockDecorations(in: ctx, storage: storage, charRange: charRange, origin: origin)
-        ctx.restoreGState()
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY: CGFloat = 0
+        var headerAttachment: ChatCodeHeaderAttachment?
+        var headerLineMaxY: CGFloat?
+
+        if fullChars.location < storage.length,
+           let att = storage.attribute(.attachment, at: fullChars.location, effectiveRange: nil) as? ChatCodeHeaderAttachment {
+            headerAttachment = att
+        }
+
+        var lineIndex = 0
+        enumerateLineFragments(forGlyphRange: glyphs) { lineRect, usedRect, _, _, _ in
+            if lineIndex == 0 {
+                minY = lineRect.minY
+                if headerAttachment != nil {
+                    headerLineMaxY = lineRect.maxY
+                }
+            }
+            // Use `usedRect.maxY` on the final line so paragraphSpacing after the
+            // card stays outside the card border as breathing room.
+            maxY = max(maxY, usedRect.maxY)
+            lineIndex += 1
+        }
+        guard minY < maxY, container.size.width > 16 else { return nil }
+
+        let cardTop = origin.y + minY
+        let hasFooter = NSMaxRange(fullChars) > fullChars.location
+            && (storage.attribute(.attachment, at: NSMaxRange(fullChars) - 1, effectiveRange: nil) is ChatCodeFooterAttachment)
+        let cardBottom = hasFooter ? (origin.y + maxY) : (origin.y + maxY + 8)
+        let cardWidth = max(40, container.size.width)
+        let cardRect = CGRect(x: origin.x, y: cardTop, width: cardWidth, height: max(24, cardBottom - cardTop))
+        return (cardRect, headerAttachment, headerLineMaxY)
+    }
+
+    private func drawCodeHeaderOverlays(
+        in ctx: CGContext,
+        storage: NSTextStorage,
+        charRange: NSRange,
+        origin: CGPoint
+    ) {
+        var drawnHeaders = Set<Int>()
+        storage.enumerateAttributes(in: charRange, options: []) { attrs, range, _ in
+            guard let codeDec = attrs[.chatCodeBlock] as? ChatCodeBlockDecoration,
+                  drawnHeaders.insert(codeDec.blockID).inserted,
+                  let geometry = codeCardGeometry(codeDec, seedRange: range, storage: storage, origin: origin),
+                  let headerLineMaxY = geometry.headerLineMaxY else {
+                return
+            }
+            let cardRect = geometry.cardRect
+            let radius: CGFloat = 8
+            let cardPath = CGPath(roundedRect: cardRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            ctx.saveGState()
+            ctx.addPath(cardPath)
+            ctx.clip()
+            let headerBottom = origin.y + headerLineMaxY
+            let headerH = max(22, headerBottom - cardRect.minY)
+            let headerRect = CGRect(x: cardRect.minX, y: cardRect.minY + 1, width: cardRect.width, height: headerH)
+            let label = geometry.headerAttachment?.languageLabel ?? codeDec.displayLanguage
+            let isCopied = geometry.headerAttachment?.isCopied ?? false
+            drawCodeHeaderLabels(language: label, isCopied: isCopied, in: headerRect, ctx: ctx)
+            ctx.restoreGState()
+        }
     }
 
     private func drawBlockDecorations(
@@ -438,45 +548,10 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
         origin: CGPoint,
         ctx: CGContext
     ) {
-        let fullChars = fullBlockRange(in: storage, seedRange: seedRange, key: .chatCodeBlock) { val in
-            (val as? ChatCodeBlockDecoration)?.blockID == decoration.blockID
-        }
-        let glyphs = glyphRange(forCharacterRange: fullChars, actualCharacterRange: nil)
-        guard glyphs.length > 0, let container = textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) else {
+        guard let geometry = codeCardGeometry(decoration, seedRange: seedRange, storage: storage, origin: origin) else {
             return
         }
-
-        var minY = CGFloat.greatestFiniteMagnitude
-        var maxY: CGFloat = 0
-        var headerAttachment: ChatCodeHeaderAttachment?
-        var headerLineMaxY: CGFloat?
-
-        if fullChars.location < storage.length,
-           let att = storage.attribute(.attachment, at: fullChars.location, effectiveRange: nil) as? ChatCodeHeaderAttachment {
-            headerAttachment = att
-        }
-
-        var lineIndex = 0
-        enumerateLineFragments(forGlyphRange: glyphs) { lineRect, usedRect, _, _, _ in
-            if lineIndex == 0 {
-                minY = lineRect.minY
-                if headerAttachment != nil {
-                    headerLineMaxY = lineRect.maxY
-                }
-            }
-            // Use `usedRect.maxY` on the final line so paragraphSpacing after the
-            // card stays outside the card border as breathing room.
-            maxY = max(maxY, usedRect.maxY)
-            lineIndex += 1
-        }
-        guard minY < maxY, container.size.width > 16 else { return }
-
-        let cardTop = origin.y + minY
-        let hasFooter = NSMaxRange(fullChars) > fullChars.location
-            && (storage.attribute(.attachment, at: NSMaxRange(fullChars) - 1, effectiveRange: nil) is ChatCodeFooterAttachment)
-        let cardBottom = hasFooter ? (origin.y + maxY) : (origin.y + maxY + 8)
-        let cardWidth = max(40, container.size.width)
-        let cardRect = CGRect(x: origin.x, y: cardTop, width: cardWidth, height: max(24, cardBottom - cardTop))
+        let cardRect = geometry.cardRect
         let radius: CGFloat = 8
         let cardPath = CGPath(roundedRect: cardRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
@@ -488,21 +563,6 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
         let bgColor = decoration.isUser ? ChatMarkdownPalette.userCodeCardBackground : ChatMarkdownPalette.codeCardBackground
         ctx.setFillColor(bgColor.cgColor)
         ctx.fill(cardRect)
-
-        // Unified airy code surface — no heavy two-tone header strip or divider line
-        if let headerLineMaxY {
-            let headerBottom = origin.y + headerLineMaxY
-            let headerH = max(22, headerBottom - cardTop)
-            let headerRect = CGRect(x: cardRect.minX, y: cardRect.minY + 1, width: cardRect.width, height: headerH)
-            let label = headerAttachment?.languageLabel ?? decoration.displayLanguage
-            let isCopied = headerAttachment?.isCopied ?? false
-            drawCodeHeaderLabels(
-                language: label,
-                isCopied: isCopied,
-                in: headerRect,
-                ctx: ctx
-            )
-        }
         ctx.restoreGState()
 
         // Whisper-soft 0.5 pt border

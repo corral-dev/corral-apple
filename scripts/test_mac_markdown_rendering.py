@@ -289,6 +289,9 @@ struct MacMarkdownRenderingProbe {
             }
         }
 
+        // 3d. Code-block selection highlight & diff background pixel checks (Light + Dark)
+        verifyCodeBlockSelectionPixels(failures: &failures)
+
         if !failures.isEmpty {
             fputs("FAILED \(failures.count) assertions across \(cases.count) cases:\n", stderr)
             for f in failures.prefix(20) { fputs("  - \(f)\n", stderr) }
@@ -319,6 +322,111 @@ struct MacMarkdownRenderingProbe {
         ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
         MacPathLinks.apply(to: mutable, workingDirectory: nil)
         return mutable
+    }
+
+    static func verifyCodeBlockSelectionPixels(failures: inout [String]) {
+        let font = NSFont.systemFont(ofSize: 15)
+        let diffSource = """
+        Intro line
+
+        ```swift
+        let alphaToken = 12345
+        let betaToken = 67890
+        ```
+
+        ```diff
+        +added diff line
+        -removed diff line
+        ```
+        """
+        for (isUser, dark) in [(false, false), (false, true), (true, false), (true, true)] {
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 520, height: 480),
+                styleMask: [.titled], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = appearance
+            defer { window.close() }
+
+            let doc = MacConversationTextDocument()
+            let owner = NSObject()
+            let style = MacConversationTextDocument.Style(
+                font: font, foreground: .labelColor, userForeground: .white
+            )
+            doc.update(identity: ObjectIdentifier(owner), sources: [
+                .init(id: 1, text: diffSource, isUser: isUser),
+            ], style: style) { src in
+                convert(ChatMarkdown.attributed(src.text), font: style.font, isUser: src.isUser)
+            }
+            guard let sz = doc.size(for: 1, proposalWidth: 440, font: font, hugWidth: isUser),
+                  let tv = doc.textView(for: 1) as? MacDirectMessageTextView,
+                  let storage = doc.storage(for: 1),
+                  let layout = doc.layout(for: 1),
+                  let container = doc.container(for: 1) else {
+                failures.append("code-selection: missing text stack")
+                continue
+            }
+            let mount = MacMessageTextMount(frame: NSRect(x: 0, y: 0, width: max(120, sz.width), height: sz.height))
+            window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 480))
+            window.contentView?.addSubview(mount)
+            tv.isEditable = false
+            tv.isSelectable = true
+            tv.drawsBackground = false
+            tv.isVerticallyResizable = false
+            tv.isHorizontallyResizable = false
+            mount.attach(tv)
+            mount.layoutSubtreeIfNeeded()
+            layout.ensureLayout(for: container)
+
+            func samplePixel(_ charRange: NSRange, selectRange: NSRange) -> (CGFloat, CGFloat, CGFloat)? {
+                tv.setSelectedRange(selectRange)
+                guard let rep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds) else { return nil }
+                appearance.performAsCurrentDrawingAppearance {
+                    tv.cacheDisplay(in: tv.bounds, to: rep)
+                }
+                let gr = layout.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+                let rect = layout.boundingRect(forGlyphRange: gr, in: container)
+                let sx = CGFloat(rep.pixelsWide) / max(tv.bounds.width, 1)
+                let sy = CGFloat(rep.pixelsHigh) / max(tv.bounds.height, 1)
+                let px = Int(rect.minX * sx + 2 * sx)
+                let py = Int(rect.minY * sy + 1 * sy)
+                guard px >= 0, py >= 0, px < rep.pixelsWide, py < rep.pixelsHigh,
+                      let color = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { return nil }
+                return (color.redComponent, color.greenComponent, color.blueComponent)
+            }
+
+            let ns = storage.string as NSString
+            let codeNeedle = ns.range(of: "alphaToken = 12345")
+            let diffNeedle = ns.range(of: "+added diff line")
+            let label = "user=\(isUser),dark=\(dark)"
+            if let unsel = samplePixel(codeNeedle, selectRange: NSRange(location: 0, length: 0)),
+               let sel = samplePixel(codeNeedle, selectRange: codeNeedle) {
+                let delta = max(abs(unsel.0 - sel.0), abs(unsel.1 - sel.1), abs(unsel.2 - sel.2))
+                if delta < 0.03 {
+                    failures.append("code-selection(\(label)): selection highlight invisible over codeCardBackground (delta=\(delta))")
+                }
+            } else {
+                failures.append("code-selection(\(label)): failed bitmap pixel readback")
+            }
+
+            if !isUser,
+               let unselCode = samplePixel(codeNeedle, selectRange: NSRange(location: 0, length: 0)),
+               let unselDiff = samplePixel(diffNeedle, selectRange: NSRange(location: 0, length: 0)) {
+                let diffTint = max(abs(unselCode.0 - unselDiff.0), abs(unselCode.1 - unselDiff.1), abs(unselCode.2 - unselDiff.2))
+                if diffTint < 0.015 {
+                    failures.append("code-selection(\(label)): diff line background wash erased by codeCardBackground (delta=\(diffTint))")
+                }
+            }
+
+            // Copy across full message strips zero-copy headers & footers cleanly.
+            let plain = MacDirectMessageTextView.plainStringReplacingAttachments(
+                in: storage, range: NSRange(location: 0, length: storage.length)
+            )
+            if plain == nil || plain?.contains("Copy") == true || !(plain?.contains("alphaToken") == true) {
+                failures.append("code-selection(\(label)): copy leaked chrome or lost code: \(plain ?? "nil")")
+            }
+        }
     }
 }
 '''

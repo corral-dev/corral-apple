@@ -135,7 +135,7 @@ private final class EdgeFadeTextView: UITextView {
 /// just to learn the parent size; that expands short user bubbles across the row.
 struct SelectableAttributedText: View {
     let attributed: AttributedString
-    var foreground: Color = .primary
+    var foreground: Color = Palette.inkPrimary
     var tint: Color = Palette.accent
     var fontStyle: SessionFontStyle = .bubbleBody
     var maxHeight: CGFloat? = nil
@@ -484,7 +484,7 @@ import QuartzCore
 /// height cap, with edge fades and the scroll-more report used on iOS.
 struct SelectableAttributedText: View {
     let attributed: AttributedString
-    var foreground: Color = .primary
+    var foreground: Color = Palette.inkPrimary
     var tint: Color = Palette.accent
     var fontStyle: SessionFontStyle = .bubbleBody
     var maxHeight: CGFloat? = nil
@@ -994,7 +994,7 @@ struct MacConversationTextSelection: ViewModifier {
         }
         let font = Typography.sessionUIFont(.bubbleBody, scale: sessionTextScale * interfaceScale)
         let style = MacConversationTextDocument.Style(
-            font: font, foreground: .labelColor, userForeground: NSColor(Palette.userBubbleForeground)
+            font: font, foreground: NSColor(Palette.inkPrimary), userForeground: NSColor(Palette.userBubbleForeground)
         )
         let document = documentOverride ?? document
         // This updates AppKit reference objects only, never SwiftUI state. The

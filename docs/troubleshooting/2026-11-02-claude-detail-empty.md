@@ -50,7 +50,7 @@ Simulator functional checks used the existing paired Duo simulator without point
 - Final simulator frames were inspected for both affected conversations, including live Pi commentary; the task-booted simulator was shut down.
 - A clean committed Developer ID Mac 0.3.160 (165) archive/export was prepared from the same source but not installed, notarized or published here. On resumption the installed executable matched the later shown-pane-focus delivery (`8643c70`, hash prefix `c5f3e6c9`), which descends from `8a996fd`; preserve that newer installation instead of overwriting it with the older `mac-prepared/` export. That process reported ready local control and attached data — not a rendered comparison. Mac/TUI screen acceptance remains unverified; neither uses the iOS lifecycle owner.
 
-The owning [release runbook](../https://github.com/corral-dev/corral/blob/main/docs/RELEASE_RUNBOOK.md#when-a-phase-fails) records the separate delivery-log failure and receipt-preserving recovery; do not attribute that maintainer-tool error to the conversation defect.
+The owning [release runbook](../https://github.com/corral-dev/corral-tui/blob/main/docs/RELEASE_RUNBOOK.md#when-a-phase-fails) records the separate delivery-log failure and receipt-preserving recovery; do not attribute that maintainer-tool error to the conversation defect.
 
 ## Remaining diagnostic improvement
 

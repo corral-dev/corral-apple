@@ -159,12 +159,12 @@ struct MessageBubbleView: View, Equatable {
         let unconfirmed = message.delivery == .needsReview
         return HStack(alignment: .firstTextBaseline, spacing: Space.xs * interfaceScale) {
             Image(systemName: unconfirmed ? "questionmark.circle" : "exclamationmark.circle")
-                .foregroundStyle(unconfirmed ? Color.secondary : Palette.danger)
+                .foregroundStyle(unconfirmed ? Palette.inkSecondary : Palette.danger)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.xs / 2 * interfaceScale) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.sm * interfaceScale) {
                     Text(unconfirmed ? "chat.delivery.unconfirmed" : "chat.delivery.failed")
-                        .foregroundStyle(unconfirmed ? Color.primary : Palette.danger)
+                        .foregroundStyle(unconfirmed ? Palette.inkPrimary : Palette.danger)
                     if let onRetry {
                         Button(action: onRetry) {
                             Text(unconfirmed ? "chat.delivery.retry_check" : "chat.delivery.retry")
@@ -177,7 +177,7 @@ struct MessageBubbleView: View, Equatable {
                 .interfaceFont(.footnote.weight(.semibold))
                 Text(verbatim: failureReason)
                     .interfaceFont(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .multilineTextAlignment(.leading)
@@ -229,7 +229,7 @@ struct MessageBubbleView: View, Equatable {
                             : (message.seq > 0
                                 ? (imageLoader?.rendered(text: body, dark: colorScheme == .dark, seq: message.seq) ?? ChatMarkdown.attributed(body))
                                 : ChatMarkdown.attributed(body)),
-                        foreground: isUser ? userForeground : Color.primary,
+                        foreground: isUser ? userForeground : Palette.inkPrimary,
                         // Match links and selection handles to the bubble's contrast pair.
                         tint: isUser ? userForeground : Palette.accent,
                         fontStyle: .bubbleBody,

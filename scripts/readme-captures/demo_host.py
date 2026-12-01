@@ -64,7 +64,7 @@ SESSIONS = [
             ("user", "Users get logged out when two tabs refresh at the same time. Find the cause and fix it."),
             ("assistant", "I'll trace how the session cookie is refreshed."),
             ("tool", "Bash", {"command": "rg -n \"refreshSession\" src"}, "src/auth/session.ts:42:export async function refreshSession(req) {\nsrc/auth/middleware.ts:18:  await refreshSession(req)"),
-            ("assistant", "## Cause\n\nBoth tabs call `refreshSession()` with the same refresh token. The second request arrives after the token rotated, so the server treats it as reuse and revokes the session.\n\n## Fix\n\n- Serialize refreshes per session with a short-lived lock.\n- Return the freshly rotated token to the waiting request instead of failing it.\n\n```ts\nconst token = await refreshLock.run(session.id, () => rotate(session))\n```"),
+            ("assistant", "## Cause\n\nBoth tabs call `refreshSession()` with the same refresh token. The second request arrives after the token rotated, so the server treats it as reuse and revokes the session.\n\n## Fix\n\n- Serialize refreshes per session with a short-lived lock.\n- Return the freshly rotated token to the waiting request instead of failing it.\n\n```ts\nexport async function refreshSession(session: Session) {\n  return refreshLock.run(session.id, () => rotate(session))\n}\n```"),
             ("user", "Looks good. Add a regression test."),
             ("tool", "Bash", {"command": "npm test -- auth"}, "PASS  tests/auth/refresh.test.ts\n  ✓ concurrent refreshes keep the session (38 ms)\n\nTests: 24 passed, 24 total"),
             ("assistant", "Added `concurrent refreshes keep the session`. It failed before the fix and passes now; the full auth suite is green."),

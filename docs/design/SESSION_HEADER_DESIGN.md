@@ -10,7 +10,7 @@ The redesign gives the header three responsibilities in order: identify the conv
 
 ## 2. Composition
 
-**Project in the header (owner report 2026-10-20):** the header must identify the project, not only the assistant — a fresh session showed `Claude · 新会话` over `Claude`, naming no project. The iPhone secondary row reads `● Assistant · Project ⌄`, where Project is `SessionPresentation.projectName(from:)` (the same leaf name the session list shows) and is omitted when empty. Project text truncates before the assistant name; the disclosure stays visible; the VoiceOver heading includes the project. The Mac pane header shows the same project as secondary text after the title, truncating the project before the title. The TUI pane title reads `Assistant · Project · Title` ([Terminal UI knowledge base](../https://github.com/corral-dev/corral/blob/main/docs/TERMINAL_UI_KNOWLEDGE_BASE.md)). Do not substitute a full path.
+**Project in the header (owner report 2026-10-20):** the header must identify the project, not only the assistant — a fresh session showed `Claude · 新会话` over `Claude`, naming no project. The iPhone secondary row reads `● Assistant · Project ⌄`, where Project is `SessionPresentation.projectName(from:)` (the same leaf name the session list shows) and is omitted when empty. Project text truncates before the assistant name; the disclosure stays visible; the VoiceOver heading includes the project. The Mac pane header shows the same project as secondary text after the title, truncating the project before the title. The TUI pane title reads `Assistant · Project · Title` ([Terminal UI knowledge base](../https://github.com/corral-dev/corral-tui/blob/main/docs/TERMINAL_UI_KNOWLEDGE_BASE.md)). Do not substitute a full path.
 
 **More action icon (2026-10-01):** the conversation's top-right More menu uses the plain horizontal `ellipsis` system symbol without a ring around the dots, retaining the native toolbar button surface, ≥44-point target, accessibility label and menu actions.
 
@@ -20,7 +20,7 @@ The redesign gives the header three responsibilities in order: identify the conv
 
 Delivery evidence: Release 1.0.76 (86) built, installed on the paired iPhone with matching version readback and uploaded to AppShelf; on-device visual acceptance remains unverified (launch denied because the phone was locked, captured screenshot black).
 
-**Session fork naming:** the existing same-assistant action follows the shared [Fork Session terminology contract](../https://github.com/corral-dev/corral/blob/main/docs/CROSS_RUNTIME_HANDOFF_KNOWLEDGE_BASE.md#session-fork-naming-2026-10-01), including menu and accessibility wording; the wire method remains `session.copy`. Delivery: 1.0.77 (87) installed with matching readback and uploaded; the later launch succeeded but both captured phone images were black, so the menu's physical visual acceptance remains unverified (signed build and localization checks passed).
+**Session fork naming:** the existing same-assistant action follows the shared [Fork Session terminology contract](../https://github.com/corral-dev/corral-tui/blob/main/docs/CROSS_RUNTIME_HANDOFF_KNOWLEDGE_BASE.md#session-fork-naming-2026-10-01), including menu and accessibility wording; the wire method remains `session.copy`. Delivery: 1.0.77 (87) installed with matching readback and uploaded; the later launch succeeded but both captured phone images were black, so the menu's physical visual acceptance remains unverified (signed build and localization checks passed).
 
 ```text
 System status bar — managed by iOS

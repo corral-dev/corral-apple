@@ -1,15 +1,21 @@
 #if os(macOS)
 import AppKit
 
-/// Optional media behavior; the text network does not own engine/cache policy.
-@MainActor protocol MacMessageMediaAttachment {
+/// Non-clickable attachment whose plain-text replacement and source offset span
+/// stay explicit for Copy and selection mapping.
+@MainActor protocol MacMessageTextAttachment {
     var original: String { get }
     var selectionLength: Int { get }
+}
+
+/// Clickable media/action attachment; zero-copy visual spacers conform only to
+/// `MacMessageTextAttachment` so mouse presses pass straight to text selection.
+@MainActor protocol MacMessageMediaAttachment: MacMessageTextAttachment {
     func open()
 }
 
 extension ChatCodeHeaderAttachment: MacMessageMediaAttachment {}
-extension ChatCodeFooterAttachment: MacMessageMediaAttachment {}
+extension ChatCodeFooterAttachment: MacMessageTextAttachment {}
 
 #if DEBUG
 /// Phase-2 first-scroll attribution: where does a newly realized row's
@@ -364,14 +370,14 @@ final class MacDirectMessageTextView: NSTextView {
     }
 
     override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
-        if let document, document.hasMultiBlockSelection {
+        if let document, document.hasSelection {
             return document.copySelection(to: pboard, types: types)
         }
         return super.writeSelection(to: pboard, types: types)
     }
 
     override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        if let document, document.hasMultiBlockSelection {
+        if let document, document.hasSelection {
             return document.copySelection(to: pboard, types: [type])
         }
         if type == .string, let storage = textStorage, NSMaxRange(selectedRange()) <= storage.length {
@@ -388,7 +394,7 @@ final class MacDirectMessageTextView: NSTextView {
         let selected = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
         var sources: [(NSRange, String)] = []
         selected.enumerateAttribute(.attachment, in: NSRange(location: 0, length: selected.length)) { value, range, _ in
-            if let media = value as? any MacMessageMediaAttachment { sources.append((range, media.original)) }
+            if let att = value as? any MacMessageTextAttachment { sources.append((range, att.original)) }
         }
         guard !sources.isEmpty else { return nil }
         for (range, source) in sources.reversed() { selected.replaceCharacters(in: range, with: source) }
@@ -1026,8 +1032,8 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
         let clamped = min(max(0, offset), block.engine.storage.length)
         var sourceOffset = clamped
         block.engine.storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: clamped)) { value, range, _ in
-            if let media = value as? any MacMessageMediaAttachment {
-                sourceOffset += media.selectionLength - range.length
+            if let att = value as? any MacMessageTextAttachment {
+                sourceOffset += att.selectionLength - range.length
             }
         }
         return Position(id: block.source.id, offset: sourceOffset)
@@ -1040,9 +1046,9 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
         var nativeCursor = 0
         let length = block.engine.storage.length
         block.engine.storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: length)) { value, range, stop in
-            guard let media = value as? any MacMessageMediaAttachment else { return }
+            guard let att = value as? any MacMessageTextAttachment else { return }
             sourceCursor += range.location - nativeCursor
-            let span = media.selectionLength
+            let span = att.selectionLength
             if position.offset <= sourceCursor { stop.pointee = true; return }
             if position.offset < sourceCursor + span {
                 nativeOffset = range.location

@@ -493,30 +493,18 @@ final class MessageBubbleLayoutTests: XCTestCase {
     }
 
     func testAssistantBubbleContrastsGroupedPageInLightMode() {
-        // Chat page uses systemGroupedBackground. Plain secondarySystemBackground
-        // resolves to the same gray in light mode — bubbles vanish. Grouped secondary
-        // is white-on-gray in light and stays elevated in dark.
-        let light = UITraitCollection(userInterfaceStyle: .light)
-        let page = UIColor.systemGroupedBackground.resolvedColor(with: light)
-        let plainSecondary = UIColor.secondarySystemBackground.resolvedColor(with: light)
-        let groupedSecondary = UIColor.secondarySystemGroupedBackground.resolvedColor(with: light)
-        let palette = UIColor(Palette.assistantBubble).resolvedColor(with: light)
-
-        XCTAssertEqual(
-            plainSecondary.cgColor,
-            page.cgColor,
-            "Sanity: plain secondary matches grouped page in light (the old bug)"
-        )
-        XCTAssertNotEqual(
-            groupedSecondary.cgColor,
-            page.cgColor,
-            "Grouped secondary must contrast the chat page in light mode"
-        )
-        XCTAssertEqual(
-            palette.cgColor,
-            groupedSecondary.cgColor,
-            "Palette.assistantBubble must use secondarySystemGroupedBackground"
-        )
+        // Chat page uses Pine Slate PageCanvas and assistant bubbles use ElevatedCanvas.
+        // Verify they remain visually distinct in both light and dark appearances.
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let page = UIColor(Palette.pageCanvas).resolvedColor(with: traits)
+            let bubble = UIColor(Palette.assistantBubble).resolvedColor(with: traits)
+            XCTAssertNotEqual(
+                bubble.cgColor,
+                page.cgColor,
+                "Assistant bubble must contrast the chat page in \(style == .dark ? "dark" : "light") mode"
+            )
+        }
     }
 
     func testUserMultiLineBubbleStaysInsideScrollContentMargins() async throws {

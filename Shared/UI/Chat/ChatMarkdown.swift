@@ -384,6 +384,13 @@ nonisolated enum ChatMarkdown: Sendable {
                 default: size = bodySize * 1.1
                 }
                 applyHeadingFont(to: &text, in: intentRange, size: size, weight: .semibold)
+                var headingAttrs = AttributeContainer()
+                #if canImport(UIKit)
+                headingAttrs.uiKit.foregroundColor = ChatMarkdownPalette.inkHeading
+                #else
+                headingAttrs.appKit.foregroundColor = ChatMarkdownPalette.inkHeading
+                #endif
+                text[intentRange].mergeAttributes(headingAttrs)
                 #if os(macOS)
                 let headingStyle = MacRhythm.heading(level: level)
                 if isBlockQuote {
@@ -409,9 +416,9 @@ nonisolated enum ChatMarkdown: Sendable {
                 if isBlockQuote {
                     var attrs = AttributeContainer()
                     #if canImport(UIKit)
-                    attrs.uiKit.foregroundColor = .secondaryLabel
+                    attrs.uiKit.foregroundColor = ChatMarkdownPalette.inkSecondary
                     #else
-                    attrs.appKit.foregroundColor = .secondaryLabelColor
+                    attrs.appKit.foregroundColor = ChatMarkdownPalette.inkSecondary
                     #endif
                     text[intentRange].mergeAttributes(attrs)
                 }
@@ -445,9 +452,9 @@ nonisolated enum ChatMarkdown: Sendable {
                     prefixAttr.presentationIntent = intentBlock
                     if isBlockQuote {
                         #if canImport(UIKit)
-                        prefixAttr.uiKit.foregroundColor = .secondaryLabel
+                        prefixAttr.uiKit.foregroundColor = ChatMarkdownPalette.inkSecondary
                         #else
-                        prefixAttr.appKit.foregroundColor = .secondaryLabelColor
+                        prefixAttr.appKit.foregroundColor = ChatMarkdownPalette.inkSecondary
                         #endif
                     }
 
@@ -461,9 +468,9 @@ nonisolated enum ChatMarkdown: Sendable {
             } else if isBlockQuote {
                 var attrs = AttributeContainer()
                 #if canImport(UIKit)
-                attrs.uiKit.foregroundColor = .secondaryLabel
+                attrs.uiKit.foregroundColor = ChatMarkdownPalette.inkSecondary
                 #else
-                attrs.appKit.foregroundColor = .secondaryLabelColor
+                attrs.appKit.foregroundColor = ChatMarkdownPalette.inkSecondary
                 #endif
                 text[intentRange].mergeAttributes(attrs)
                 let style = NSMutableParagraphStyle()
@@ -473,11 +480,19 @@ nonisolated enum ChatMarkdown: Sendable {
                 #if os(macOS)
                 style.lineSpacing = MacRhythm.lineSpacing
                 style.paragraphSpacing = MacRhythm.paragraphSpacing
+                #else
+                style.lineSpacing = MobileRhythm.lineSpacing
+                style.paragraphSpacing = MobileRhythm.paragraphSpacing
                 #endif
                 text[intentRange].paragraphStyle = style
             } else {
                 #if os(macOS)
                 text[intentRange].paragraphStyle = MacRhythm.paragraph(
+                    String(text[intentRange].characters),
+                    boldLead: isBoldOnly(text[intentRange])
+                )
+                #else
+                text[intentRange].paragraphStyle = MobileRhythm.paragraph(
                     String(text[intentRange].characters),
                     boldLead: isBoldOnly(text[intentRange])
                 )
@@ -510,7 +525,8 @@ nonisolated enum ChatMarkdown: Sendable {
         style.lineSpacing = MacRhythm.lineSpacing
         style.paragraphSpacing = continuing ? 2 : MacRhythm.paragraphSpacing
         #else
-        style.paragraphSpacing = continuing ? 2 : 6
+        style.lineSpacing = MobileRhythm.lineSpacing
+        style.paragraphSpacing = continuing ? 2 : MobileRhythm.paragraphSpacing
         #endif
         return style
     }
@@ -550,6 +566,25 @@ nonisolated enum ChatMarkdown: Sendable {
             style.lineSpacing = lineSpacing
             if boldLead {
                 style.paragraphSpacingBefore = 8
+                style.paragraphSpacing = introSpacing
+            } else {
+                let last = text.trimmingCharacters(in: .whitespacesAndNewlines).last
+                style.paragraphSpacing = last == ":" || last == "：" ? introSpacing : paragraphSpacing
+            }
+            return style
+        }
+    }
+    #else
+    enum MobileRhythm {
+        static let lineSpacing: CGFloat = 2.5
+        static let paragraphSpacing: CGFloat = 8
+        static let introSpacing: CGFloat = 4
+
+        static func paragraph(_ text: String, boldLead: Bool) -> NSParagraphStyle {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = lineSpacing
+            if boldLead {
+                style.paragraphSpacingBefore = 6
                 style.paragraphSpacing = introSpacing
             } else {
                 let last = text.trimmingCharacters(in: .whitespacesAndNewlines).last

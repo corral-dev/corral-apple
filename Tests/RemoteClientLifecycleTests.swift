@@ -321,6 +321,26 @@ final class RemoteClientLifecycleTests: XCTestCase {
         XCTAssertEqual(ready, 1, "A second gap within the spacing window is coalesced")
     }
 
+    func testUnrelatedChannelGapDoesNotRecoverOptedOutTerminalStream() async throws {
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 0, count: 32))
+        defer { client.disconnect() }
+        let stream = RemoteTerminalStream(sessionKey: "codex:active", client: client)
+        stream.start()
+        let epochBefore = stream.inspectionEpoch
+        var gapHandlerCalls = 0
+        client.addReadyHandler { gapHandlerCalls += 1 }
+        _ = client.subscribe(channel: "sessions")
+
+        for index in 0..<40 {
+            client.dispatch(["t": "evt", "c": "sessions", "d": ["kind": "patch", "index": index]])
+        }
+        try await Task.sleep(for: .milliseconds(250))
+
+        XCTAssertEqual(gapHandlerCalls, 1, "Sessions/list gap handlers must still fire")
+        XCTAssertEqual(stream.inspectionEpoch, epochBefore, "Unrelated channel gap must never reset active RemoteTerminalStream")
+        stream.stop()
+    }
+
     func testDisconnectFinishesBoundedSubscribers() async {
         let client = RemoteClient(devicePrivateKey: Data(repeating: 0, count: 32))
         let events = client.subscribeAll()

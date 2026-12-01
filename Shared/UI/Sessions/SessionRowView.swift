@@ -53,7 +53,7 @@ struct SessionRowView: View {
     private var titleText: some View {
         Text(SessionPresentation.displayTitle(for: session))
             .interfaceFont(.body.weight(.medium))
-            .foregroundStyle(.primary)
+            .foregroundStyle(Palette.inkHeading)
     }
 
     /// Always one line at ordinary sizes so every row has the same height; an
@@ -65,14 +65,14 @@ struct SessionRowView: View {
             if !preview.isEmpty {
                 Text(preview)
                     .interfaceFont(Typography.sessionPreview)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.inkSecondary)
                     .lineLimit(3)
                     .interfaceFrame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
             Text(preview.isEmpty ? " " : preview)
                 .interfaceFont(Typography.sessionPreview)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.inkSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .interfaceFrame(maxWidth: .infinity, alignment: .leading)
@@ -102,13 +102,13 @@ struct SessionRowView: View {
                     if !time.isEmpty {
                         Text(verbatim: "·")
                             .interfaceFont(Typography.sessionMeta)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Palette.inkTertiary)
                     }
                 }
                 if !time.isEmpty {
                     Text(time)
                         .interfaceFont(Typography.sessionMeta)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.inkSecondary)
                         .monospacedDigit()
                         .lineLimit(1)
                         .fixedSize()
@@ -232,9 +232,9 @@ struct SessionLoopCountLabel: View {
 
     private var foregroundStyle: AnyShapeStyle {
         switch SessionPresentation.loopTier(for: count) {
-        case .light: AnyShapeStyle(.tertiary)
-        case .medium: AnyShapeStyle(.secondary)
-        case .heavy: AnyShapeStyle(.primary.opacity(0.78))
+        case .light: AnyShapeStyle(Palette.inkTertiary)
+        case .medium: AnyShapeStyle(Palette.inkSecondary)
+        case .heavy: AnyShapeStyle(Palette.inkPrimary.opacity(0.84))
         }
     }
 }

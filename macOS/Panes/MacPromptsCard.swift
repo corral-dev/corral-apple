@@ -129,12 +129,11 @@ struct MacPromptsCard: View {
         .frame(width: width)
         .background {
             let shape = RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
-            shape.fill(onTerminal ? Color(nsColor: TerminalAppearance.background) : Color(.systemGroupedBackground))
-            shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.075 : 0.045))
+            shape.fill(onTerminal ? Color(nsColor: TerminalAppearance.background) : Palette.elevatedCanvas)
         }
         .overlay {
             RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.09), lineWidth: 0.5)
+                .strokeBorder(Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.08), lineWidth: 0.5)
         }
         .shadow(color: .black.opacity(overContent ? 0.10 : 0.06), radius: 8, y: 3)
         .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous))
@@ -144,9 +143,10 @@ struct MacPromptsCard: View {
         HStack(alignment: .firstTextBaseline, spacing: Space.sm * interfaceScale) {
             Text("session.detail.user_prompts")
                 .interfaceFont(.headline)
+                .foregroundStyle(Palette.inkHeading)
             Text(verbatim: prompts.count.formatted())
                 .interfaceFont(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.inkSecondary)
             Spacer(minLength: Space.sm * interfaceScale)
             Button {
                 setOpen(false)
@@ -204,17 +204,17 @@ struct MacPromptsCard: View {
             HStack(spacing: Space.sm * interfaceScale) {
                 Image(systemName: "arrow.down.to.line.compact")
                     .interfaceFont(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.inkSecondary)
                 Text("session.detail.user_prompts.jump_latest")
                     .interfaceFont(.body)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Palette.inkPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
             .interfacePadding(.horizontal, Space.sm + 2)
             .interfacePadding(.vertical, overContent ? 5 : 7)
             .interfaceFrame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(hoveredLatest ? 0.06 : 0), in: rowShape)
+            .background(Palette.inkPrimary.opacity(hoveredLatest ? 0.06 : 0), in: rowShape)
             .contentShape(rowShape)
         }
         .buttonStyle(.plain)
@@ -262,13 +262,13 @@ struct MacPromptsCard: View {
     private func stampText(_ stamp: String) -> some View {
         Text(verbatim: stamp)
             .interfaceFont(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Palette.inkSecondary)
     }
 
     private func promptText(_ prompt: RichMessage, lineLimit: Int) -> some View {
         Text(verbatim: Self.oneLine(prompt))
             .interfaceFont(.body)
-            .foregroundStyle(.primary)
+            .foregroundStyle(Palette.inkPrimary)
             .lineLimit(lineLimit)
             .fixedSize(horizontal: false, vertical: true)
             .multilineTextAlignment(.leading)
@@ -281,7 +281,7 @@ struct MacPromptsCard: View {
 
     private func rowFill(_ id: RichMessage.ID) -> Color {
         if currentID == id { return Color.accentColor.opacity(0.16) }
-        if hoveredID == id { return Color.primary.opacity(0.06) }
+        if hoveredID == id { return Palette.inkPrimary.opacity(0.06) }
         return .clear
     }
 

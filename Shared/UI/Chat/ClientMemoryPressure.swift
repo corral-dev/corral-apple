@@ -15,6 +15,12 @@ enum ClientMemoryPressure {
     private static var installed = false
     /// Extra per-owner cleanup (the Mac workspace evicts dormant panes here).
     private static var handlers: [UUID: @MainActor () -> Void] = [:]
+    private static let warningCooldown: Duration = .seconds(10)
+    private static let criticalCooldown: Duration = .seconds(2)
+    private static let clock = ContinuousClock()
+    private static var lastSystemPurgeAt: ContinuousClock.Instant?
+    private(set) static var isHandlingSystemPressure = false
+    private(set) static var systemPressureIsCritical = false
     #if canImport(UIKit)
     private static var token: NSObjectProtocol?
     #elseif os(macOS)
@@ -30,14 +36,15 @@ enum ClientMemoryPressure {
             object: nil,
             queue: .main
         ) { _ in
-            MainActor.assumeIsolated { purge() }
+            MainActor.assumeIsolated { _ = handleSystemPressure(isCritical: true) }
         }
         #elseif os(macOS)
         let source = DispatchSource.makeMemoryPressureSource(
             eventMask: [.warning, .critical], queue: .main
         )
-        source.setEventHandler {
-            MainActor.assumeIsolated { purge() }
+        source.setEventHandler { [weak source] in
+            let isCritical = source?.data.contains(.critical) == true
+            MainActor.assumeIsolated { _ = handleSystemPressure(isCritical: isCritical) }
         }
         source.resume()
         self.source = source
@@ -53,6 +60,32 @@ enum ClientMemoryPressure {
 
     static func removeHandler(_ id: UUID) {
         handlers[id] = nil
+    }
+
+    /// Coalesces automatic OS memory-pressure bursts so repeated `.warning`
+    /// signals do not stall active UI/terminal interaction on the main actor.
+    @discardableResult
+    static func handleSystemPressure(
+        isCritical: Bool,
+        now: ContinuousClock.Instant = clock.now
+    ) -> Bool {
+        let cooldown = isCritical ? criticalCooldown : warningCooldown
+        if let last = lastSystemPurgeAt, last.duration(to: now) < cooldown {
+            return false
+        }
+        lastSystemPurgeAt = now
+        isHandlingSystemPressure = true
+        systemPressureIsCritical = isCritical
+        defer {
+            isHandlingSystemPressure = false
+            systemPressureIsCritical = false
+        }
+        purge()
+        return true
+    }
+
+    static func resetSystemPressureCooldownForTests() {
+        lastSystemPurgeAt = nil
     }
 
     /// Drop only rebuildable caches; never user-visible history or state.

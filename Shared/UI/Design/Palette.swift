@@ -117,14 +117,21 @@ enum Palette {
 
     // MARK: - 气泡与表面
 
+    /// Pine Slate semantic ink roles (soft charcoal/off-white replacing raw #000/#FFF).
+    static let inkHeading = Color("InkHeading")
+    static let inkPrimary = Color("InkPrimary")
+    static let inkSecondary = Color("InkSecondary")
+    static let inkTertiary = Color("InkTertiary")
+    /// Soft Pine-tinted canvas and elevated card surfaces.
+    static let pageCanvas = Color("PageCanvas")
+    static let elevatedCanvas = Color("ElevatedCanvas")
+    static let sidebarSelection = Color("SidebarSelection")
+
     /// Quiet green message surfaces with neutral, appearance-matched text.
     static let userBubble = Color("UserBubble")
     static let userBubbleForeground = Color("UserBubbleForeground")
-    /// Assistant / card fill on `systemGroupedBackground` pages.
-    /// Must use the *Grouped* secondary token: plain `secondarySystemBackground`
-    /// matches the grouped page gray in light mode, so bubbles vanish (dark mode
-    /// still contrasts). White-on-gray in light; elevated dark in dark.
-    static let assistantBubble = Color(.secondarySystemGroupedBackground)
+    /// Assistant / card fill contrasting cleanly against `pageCanvas` in both appearances.
+    static let assistantBubble = Color("ElevatedCanvas")
     static let codeSurface = Color(.tertiarySystemFill)
     static let terminalBackground = Color(red: 0.08, green: 0.09, blue: 0.12)
 }

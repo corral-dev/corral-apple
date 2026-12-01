@@ -6,6 +6,20 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.7 (201) / iPhone 1.0.229 (250)
+
+### English
+
+- Adopt the Pine Slate palette, softer canvases, agent logos, and calmer reading rhythm across Mac and iPhone.
+- Restore visible drag-selection highlights and trailing spacer hit-testing inside chat code blocks on Mac and iPhone, and isolate/coalesce high-throughput terminal bursts alongside throttled, staggered GPU teardown so agent terminals stay responsive under high memory load.
+- Update CLI links to `corral-dev/corral-tui` and refresh Light/Dark Mac and iPhone README screenshots.
+
+### 简体中文
+
+- 在 Mac 与 iPhone 端统一切换为 Pine Slate 柔和配色、温暖画布质感、助手图标与更舒展的阅读节奏。
+- 修复气泡代码块内鼠标拖选高亮被底色卡片遮挡及末尾留白误吞点击的问题，并隔离/合并高吞吐终端输出与对系统内存告警的节流错峰 GPU 释放，消除高内存负载下 Agent 终端冻住数秒的卡顿。
+- 同步更新 CLI 仓库链接为 `corral-dev/corral-tui`，并重拍最新浅/深色 Mac 与 iPhone README 截图。
+
 ## Mac 1.0.6 (200)
 
 ### English

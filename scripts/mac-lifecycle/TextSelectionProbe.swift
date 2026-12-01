@@ -389,6 +389,228 @@ struct TextSelectionProbe {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         }
         check(released == nil, "conversation native-view cohort leaked")
-        print("PASS native multi-block selection: Unicode/RTF Copy, history/streaming/zoom preservation, pane isolation, tables, 120 actual row deallocations, 120 stable-view reattachments, focus transfers and bounded cohort release")
+
+        verifyMarkdownCodeBlockDragSelection()
+        print("PASS native multi-block selection: Unicode/RTF Copy, history/streaming/zoom preservation, pane isolation, tables, Markdown code-block drag/footer/header/pixels, 120 actual row deallocations, 120 stable-view reattachments, focus transfers and bounded cohort release")
+    }
+
+    @MainActor private static func renderMarkdown(_ markdown: String, font: NSFont, isUser: Bool) -> NSAttributedString {
+        let attributed = ChatMarkdown.attributed(markdown)
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+        let full = NSRange(location: 0, length: mutable.length)
+        let reference = ChatMarkdown.referenceBodyPointSize
+        mutable.enumerateAttributes(in: full, options: []) { attrs, range, _ in
+            if let existing = attrs[.font] as? NSFont {
+                let ratio = existing.pointSize / max(reference, 1)
+                let resolved = NSFont(descriptor: existing.fontDescriptor, size: font.pointSize * ratio) ?? font
+                mutable.addAttribute(.font, value: resolved, range: range)
+            } else {
+                mutable.addAttribute(.font, value: font, range: range)
+            }
+            if attrs[.foregroundColor] == nil {
+                mutable.addAttribute(.foregroundColor, value: NSColor.labelColor, range: range)
+            }
+        }
+        ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: isUser)
+        MacMarkdownTable.apply(to: mutable, source: attributed, bodyFont: font)
+        ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
+        MacPathLinks.apply(to: mutable, workingDirectory: nil)
+        return mutable
+    }
+
+    @MainActor private static func verifyMarkdownCodeBlockDragSelection() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 640),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        defer { window.close() }
+
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 640))
+        window.contentView = root
+        let owner = NSObject()
+        let document = MacConversationTextDocument()
+        let font = NSFont.systemFont(ofSize: 14)
+        let style = MacConversationTextDocument.Style(font: font, foreground: .labelColor, userForeground: .labelColor)
+
+        let block1Markdown = """
+        Intro line before code.
+
+        ```swift
+        let firstCodeValue = 111
+        let secondCodeValue = 222
+        let thirdCodeValue = 333
+        ```
+        """
+        let block2Markdown = "Following block summary."
+        document.update(
+            identity: ObjectIdentifier(owner),
+            sources: [
+                .init(id: 1, text: block1Markdown, isUser: false),
+                .init(id: 2, text: block2Markdown, isUser: false),
+            ],
+            style: style
+        ) { renderMarkdown($0.text, font: style.font, isUser: $0.isUser) }
+
+        let s1 = require(document.size(for: 1, proposalWidth: 460, font: font, hugWidth: false), "missing block1 size")
+        let s2 = require(document.size(for: 2, proposalWidth: 460, font: font, hugWidth: false), "missing block2 size")
+        let v1 = require(document.textView(for: 1) as? MacDirectMessageTextView, "missing block1 view")
+        let v2 = require(document.textView(for: 2) as? MacDirectMessageTextView, "missing block2 view")
+        for v in [v1, v2] {
+            v.isEditable = false
+            v.isSelectable = true
+            v.drawsBackground = false
+            v.isVerticallyResizable = false
+            v.isHorizontallyResizable = false
+        }
+        // Stack top-to-bottom visually inside AppKit's bottom-up root view.
+        let m1 = MacMessageTextMount(frame: NSRect(x: 20, y: 200, width: 460, height: s1.height))
+        let m2 = MacMessageTextMount(frame: NSRect(x: 20, y: 120, width: 460, height: s2.height))
+        root.addSubview(m1)
+        root.addSubview(m2)
+        m1.attach(v1)
+        m2.attach(v2)
+        root.layoutSubtreeIfNeeded()
+
+        let storage1 = require(document.storage(for: 1), "missing storage1")
+        let layout1 = require(document.layout(for: 1), "missing layout1")
+        let container1 = require(document.container(for: 1), "missing container1")
+        layout1.ensureLayout(for: container1)
+        let ns1 = storage1.string as NSString
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        func copyText(from view: MacDirectMessageTextView) -> String {
+            check(document.copySelection(to: pasteboard, types: [.rtf, .string]),
+                  "document.copySelection failed on code block")
+            let docString = require(pasteboard.string(forType: .string), "missing pasteboard string from copySelection")
+            pasteboard.declareTypes([.string], owner: nil)
+            check(view.writeSelection(to: pasteboard, type: .string),
+                  "writeSelection(type: .string) failed on code block")
+            let viewString = require(pasteboard.string(forType: .string), "missing pasteboard string from writeSelection")
+            check(docString == viewString, "copySelection and writeSelection disagreed: \(docString) vs \(viewString)")
+            return docString
+        }
+        func postDrag(from view: MacDirectMessageTextView, startWin: NSPoint, endWin: NSPoint) {
+            func evt(_ type: NSEvent.EventType, _ pt: NSPoint) -> NSEvent {
+                NSEvent.mouseEvent(
+                    with: type, location: pt, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+                )!
+            }
+            NSApp.postEvent(evt(.leftMouseDragged, endWin), atStart: false)
+            NSApp.postEvent(evt(.leftMouseUp, endWin), atStart: false)
+            view.mouseDown(with: evt(.leftMouseDown, startWin))
+        }
+        func rectForSubstring(_ needle: String) -> CGRect {
+            let r = ns1.range(of: needle)
+            check(r.location != NSNotFound, "missing needle \(needle)")
+            let gr = layout1.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+            return layout1.boundingRect(forGlyphRange: gr, in: container1)
+        }
+
+        // 1. Horizontal single-line drag inside fenced code block
+        let rLine1 = rectForSubstring("firstCodeValue = 111")
+        postDrag(
+            from: v1,
+            startWin: v1.convert(NSPoint(x: rLine1.minX + 1, y: rLine1.midY), to: nil),
+            endWin: v1.convert(NSPoint(x: rLine1.maxX - 1, y: rLine1.midY), to: nil)
+        )
+        check(v1.selectedRange().length > 0, "horizontal code-block drag left empty selection")
+        let singleCopied = copyText(from: v1)
+        check(singleCopied.contains("firstCodeValue"), "horizontal code drag lost expected token: \(singleCopied.debugDescription)")
+        check(!singleCopied.contains("swift") && !singleCopied.contains("Copy"), "code Copy leaked header chrome: \(singleCopied)")
+
+        // Verify pixels visibly change inside selected line vs unselected line 2
+        let rLine2 = rectForSubstring("secondCodeValue = 222")
+        let rep = require(v1.bitmapImageRepForCachingDisplay(in: v1.bounds), "missing bitmap rep")
+        v1.cacheDisplay(in: v1.bounds, to: rep)
+        let sx = CGFloat(rep.pixelsWide) / max(v1.bounds.width, 1)
+        let sy = CGFloat(rep.pixelsHigh) / max(v1.bounds.height, 1)
+        let selColor = rep.colorAt(x: Int((rLine1.minX + 2) * sx), y: Int((rLine1.minY + 1) * sy))!.usingColorSpace(.sRGB)!
+        let unselColor = rep.colorAt(x: Int((rLine2.minX + 2) * sx), y: Int((rLine2.minY + 1) * sy))!.usingColorSpace(.sRGB)!
+        let delta = max(abs(selColor.redComponent - unselColor.redComponent), abs(selColor.blueComponent - unselColor.blueComponent))
+        check(delta > 0.03, "drag-selected code block background must visibly contrast unselected line (delta=\(delta))")
+
+        // 2. Multi-line drag from line 1 down to line 3 inside code block
+        let rLine3 = rectForSubstring("thirdCodeValue = 333")
+        postDrag(
+            from: v1,
+            startWin: v1.convert(NSPoint(x: rLine1.minX + 1, y: rLine1.midY), to: nil),
+            endWin: v1.convert(NSPoint(x: rLine3.maxX - 1, y: rLine3.midY), to: nil)
+        )
+        let multiLineCopied = copyText(from: v1)
+        check(multiLineCopied.contains("firstCodeValue") && multiLineCopied.contains("secondCodeValue") && multiLineCopied.contains("thirdCodeValue"),
+              "multi-line code drag missed lines: \(multiLineCopied.debugDescription)")
+
+        // 3. Drag starting inside trailing bottom 6pt ChatCodeFooterAttachment spacer -> must NOT swallow mouseDown
+        var footerLineRect: CGRect?
+        storage1.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage1.length)) { val, range, _ in
+            guard val is ChatCodeFooterAttachment else { return }
+            let g = layout1.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            footerLineRect = layout1.lineFragmentRect(forGlyphAt: g.location, effectiveRange: nil)
+        }
+        let footerRect = require(footerLineRect, "missing ChatCodeFooterAttachment")
+        postDrag(
+            from: v1,
+            startWin: v1.convert(NSPoint(x: footerRect.minX + 24, y: footerRect.midY), to: nil),
+            endWin: v1.convert(NSPoint(x: rLine3.minX + 2, y: rLine3.midY), to: nil)
+        )
+        let footerDragCopied = copyText(from: v1)
+        check(footerDragCopied.contains("thirdCodeValue"),
+              "drag starting from ChatCodeFooterAttachment spacer was swallowed: \(footerDragCopied.debugDescription)")
+
+        // 4. Right blank area & left card margin drag on short line
+        postDrag(
+            from: v1,
+            startWin: v1.convert(NSPoint(x: 420, y: rLine1.midY), to: nil),
+            endWin: v1.convert(NSPoint(x: 4, y: rLine1.midY), to: nil)
+        )
+        let marginDragCopied = copyText(from: v1)
+        check(marginDragCopied.contains("firstCodeValue = 111"),
+              "right-to-left card margin drag failed: \(marginDragCopied.debugDescription)")
+
+        // 5. Cross-message drag starting in block 1 code card down into block 2 prose
+        let rIntro2 = layout1 // unused alias check
+        _ = rIntro2
+        let crossCopiedBefore = document.hasMultiBlockSelection
+        _ = crossCopiedBefore
+        let g2 = document.layout(for: 2)!.glyphRange(forCharacterRange: NSRange(location: 5, length: 4), actualCharacterRange: nil)
+        let r2 = document.layout(for: 2)!.boundingRect(forGlyphRange: g2, in: document.container(for: 2)!)
+        postDrag(
+            from: v1,
+            startWin: v1.convert(NSPoint(x: rLine2.minX + 2, y: rLine2.midY), to: nil),
+            endWin: v2.convert(NSPoint(x: r2.maxX, y: r2.midY), to: nil)
+        )
+        check(document.hasMultiBlockSelection, "cross-block drag from code card into next block failed")
+        let crossCopied = document.selectedPlainText()
+        check(crossCopied.contains("thirdCodeValue = 333") && crossCopied.contains("Following"),
+              "cross-block copy missing trailing code or following block: \(crossCopied.debugDescription)")
+
+        // 6. Click on ChatCodeHeaderAttachment copies raw code cleanly without broken selection
+        var headerAttachment: ChatCodeHeaderAttachment?
+        var headerRect: CGRect?
+        storage1.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage1.length)) { val, range, _ in
+            guard let att = val as? ChatCodeHeaderAttachment else { return }
+            headerAttachment = att
+            let g = layout1.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            headerRect = layout1.lineFragmentRect(forGlyphAt: g.location, effectiveRange: nil)
+        }
+        let header = require(headerAttachment, "missing ChatCodeHeaderAttachment")
+        let hRect = require(headerRect, "missing header rect")
+        let hPoint = v1.convert(NSPoint(x: hRect.minX + 20, y: hRect.midY), to: nil)
+        v1.mouseDown(with: NSEvent.mouseEvent(
+            with: .leftMouseDown, location: hPoint, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1
+        )!)
+        check(header.isCopied, "clicking code card header strip did not mark isCopied")
+
+        m1.releaseTextView()
+        m2.releaseTextView()
     }
 }

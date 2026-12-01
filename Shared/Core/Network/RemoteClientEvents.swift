@@ -46,6 +46,8 @@ final class RemoteEventDelivery {
     var retentionDepth: (events: Int, bytes: Int) { (queue.count, queuedBytes) }
 
     private static let streamKindMarker = Data("\"stream\"".utf8)
+    private static let outputKindMarker = Data("\"output\"".utf8)
+    private static let maxCoalescedTerminalBytes = 256 * 1024
 
     func push(_ event: RemoteEvent, size: Int) -> Outcome {
         guard !finished else { return .terminated }
@@ -55,7 +57,7 @@ final class RemoteEventDelivery {
             return .droppedInGap
         }
         if let tail = queue.last,
-           let coalesced = Self.coalescedStreamReplacement(tail: tail, incoming: event, incomingSize: size) {
+           let coalesced = Self.coalescedReplacement(tail: tail, incoming: event, incomingSize: size) {
             queue[queue.count - 1] = coalesced
             queuedBytes = max(0, queuedBytes - tail.size + coalesced.size)
             wake()
@@ -75,6 +77,71 @@ final class RemoteEventDelivery {
         queuedBytes += size
         wake()
         return .enqueued
+    }
+
+    private static func coalescedReplacement(
+        tail: (event: RemoteEvent, size: Int),
+        incoming: RemoteEvent,
+        incomingSize: Int
+    ) -> (event: RemoteEvent, size: Int)? {
+        if let coalescedStream = coalescedStreamReplacement(tail: tail, incoming: incoming, incomingSize: incomingSize) {
+            return coalescedStream
+        }
+        return coalescedTerminalReplacement(tail: tail, incoming: incoming, incomingSize: incomingSize)
+    }
+
+    private static func flexibleInt(_ value: Any?) -> Int? {
+        if let int = value as? Int { return int }
+        if let int64 = value as? Int64 { return Int(exactly: int64) }
+        if let double = value as? Double, double.isFinite, double.rounded() == double {
+            return Int(exactly: double)
+        }
+        return nil
+    }
+
+    private static func terminalOutputEnvelope(_ event: RemoteEvent) -> (firstSeq: Int, seq: Int, data: Data)? {
+        guard event.channel.hasPrefix("term:") else { return nil }
+        if let raw = event.rawEnvelopeData, raw.range(of: outputKindMarker) == nil {
+            return nil
+        }
+        let dict = event.data
+        guard (dict["resync"] as? Bool) != true,
+              (dict["kind"] as? String) == "output",
+              let seq = flexibleInt(dict["seq"]),
+              let encoded = dict["data"] as? String,
+              let data = Data(base64Encoded: encoded) else {
+            return nil
+        }
+        let firstSeq = flexibleInt(dict["first_seq"]) ?? seq
+        guard seq >= firstSeq else { return nil }
+        return (firstSeq, seq, data)
+    }
+
+    private static func coalescedTerminalReplacement(
+        tail: (event: RemoteEvent, size: Int),
+        incoming: RemoteEvent,
+        incomingSize: Int
+    ) -> (event: RemoteEvent, size: Int)? {
+        guard tail.event.channel == incoming.channel,
+              let prev = terminalOutputEnvelope(tail.event),
+              let next = terminalOutputEnvelope(incoming),
+              next.firstSeq == prev.seq + 1 else {
+            return nil
+        }
+        let combinedLength = prev.data.count + next.data.count
+        guard combinedLength <= maxCoalescedTerminalBytes else { return nil }
+        var combined = Data()
+        combined.reserveCapacity(combinedLength)
+        combined.append(prev.data)
+        combined.append(next.data)
+        let encoded = combined.base64EncodedString()
+        let merged: [String: Any] = [
+            "kind": "output",
+            "first_seq": prev.firstSeq,
+            "seq": next.seq,
+            "data": encoded,
+        ]
+        return (RemoteEvent(channel: incoming.channel, data: merged), encoded.utf8.count)
     }
 
     private static func streamDataIfPresent(_ event: RemoteEvent) -> [String: Any]? {
@@ -217,10 +284,14 @@ nonisolated enum RemoteEventSizing {
 
 @MainActor extension RemoteClient {
     /// 注册「通道已就绪」回调；返回用于取消注册的标识。
+    ///
+    /// - Parameter onEventGap: Whether local subscriber overflow (`noteEventGap`)
+    ///   should also invoke this handler. Channel-scoped streams that already consume
+    ///   their own `resync` marker pass `false` so unrelated channel bursts never reset them.
     @discardableResult
-    func addReadyHandler(_ handler: @escaping @MainActor () -> Void) -> UUID {
+    func addReadyHandler(onEventGap: Bool = true, _ handler: @escaping @MainActor () -> Void) -> UUID {
         let id = UUID()
-        readyHandlers[id] = handler
+        readyHandlers[id] = ReadyHandler(notifyOnEventGap: onEventGap, action: handler)
         return id
     }
 
@@ -228,10 +299,10 @@ nonisolated enum RemoteEventSizing {
         readyHandlers[id] = nil
     }
 
-    func notifyReadyHandlers() {
+    func notifyReadyHandlers(forEventGap: Bool = false) {
         let handlers = Array(readyHandlers.values)
-        for handler in handlers {
-            handler()
+        for handler in handlers where !forEventGap || handler.notifyOnEventGap {
+            handler.action()
         }
     }
 
@@ -458,9 +529,9 @@ nonisolated enum RemoteEventSizing {
             guard let self, !Task.isCancelled else { return }
             self.gapResyncScheduled = false
             self.lastGapResyncAt = Date()
-            // Existing re-pull path: list re-watch, conversation catch-up,
-            // screen watch and terminal snapshot. Bounded and idempotent.
-            self.notifyReadyHandlers()
+            // Existing re-pull path: list re-watch, conversation catch-up and
+            // session screen recovery. Streams opted out keep running uninterrupted.
+            self.notifyReadyHandlers(forEventGap: true)
         }
     }
 }

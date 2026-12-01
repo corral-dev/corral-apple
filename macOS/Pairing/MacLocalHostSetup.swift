@@ -376,14 +376,14 @@ nonisolated enum MacHostCommand {
         let target = CLIVersionSyncPolicy.normalizedVersion(version)
         let script = """
         set -euo pipefail
-        if curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral/v$1/install.sh" -o /tmp/corral-install-$$.sh 2>/dev/null; then
+        if curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral-tui/v$1/install.sh" -o /tmp/corral-install-$$.sh 2>/dev/null; then
           CORRAL_VERSION="v$1" bash /tmp/corral-install-$$.sh
           status=$?
           rm -f /tmp/corral-install-$$.sh
           exit $status
         fi
         rm -f /tmp/corral-install-$$.sh
-        curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral/main/install.sh" | bash
+        curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral-tui/main/install.sh" | bash
         """
         let output = try await run(
             URL(fileURLWithPath: "/bin/bash"),

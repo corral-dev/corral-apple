@@ -222,7 +222,10 @@ final class MacWorkspace {
     private func releaseRebuildableResources() {
         paneSurfaces.releaseDetachedTextViews()
         paneSurfaces.evictDormant(visible: Set(paneKeys))
-        terminals.releaseHiddenRenderers()
+        terminals.releaseHiddenRenderers(
+            staggered: ClientMemoryPressure.isHandlingSystemPressure,
+            keepMostRecent: ClientMemoryPressure.isHandlingSystemPressure && !ClientMemoryPressure.systemPressureIsCritical
+        )
         ConversationTailCache.clearMemoryCache()
     }
 

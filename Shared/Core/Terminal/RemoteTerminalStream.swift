@@ -163,7 +163,7 @@ final class RemoteTerminalStream {
             Self.inspectionStream = self
         }
         #endif
-        readyHandlerID = client.addReadyHandler { [weak self] in self?.recover() }
+        readyHandlerID = client.addReadyHandler(onEventGap: false) { [weak self] in self?.recover() }
         recover()
     }
 
@@ -690,7 +690,8 @@ final class RemoteTerminalStream {
             }
         case "output":
             guard synced, let data = payload.decodedData else { return }
-            guard seq == lastSeq + 1 else {
+            let expectedFirst = payload.firstSeq ?? seq
+            guard expectedFirst == lastSeq + 1, seq >= expectedFirst else {
                 synced = false
                 requestResync()
                 return
@@ -759,6 +760,7 @@ final class RemoteTerminalStream {
 
 private nonisolated struct TerminalStreamPayload: Decodable, Sendable {
     let resync: Bool
+    let firstSeq: Int?
     let seq: Int
     let kind: String?
     let cols: Int?
@@ -767,10 +769,12 @@ private nonisolated struct TerminalStreamPayload: Decodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case resync, seq, kind, cols, rows, data
+        case firstSeq = "first_seq"
     }
 
     init(dictionary payload: [String: Any]) {
         resync = payload["resync"] as? Bool == true
+        firstSeq = (payload["first_seq"] as? Int)
         seq = (payload["seq"] as? Int) ?? 0
         kind = payload["kind"] as? String
         cols = payload["cols"] as? Int
@@ -781,6 +785,7 @@ private nonisolated struct TerminalStreamPayload: Decodable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         resync = container.decodeFlexibleBool(forKey: .resync)
+        firstSeq = container.contains(.firstSeq) ? container.decodeFlexibleInt(forKey: .firstSeq) : nil
         seq = container.decodeFlexibleInt(forKey: .seq, default: 0)
         kind = container.decodeFlexibleOptionalString(forKey: .kind)
         cols = container.contains(.cols) ? container.decodeFlexibleInt(forKey: .cols) : nil

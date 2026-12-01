@@ -47,10 +47,10 @@ struct AnswerOptionsView: View {
         VStack(alignment: .leading, spacing: Space.md * interfaceScale) {
             HStack(spacing: Space.sm * interfaceScale) {
                 Image(systemName: "questionmark.circle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.inkSecondary)
                 Text("chat.question.title")
                     .sessionFont(.sectionHeader)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Palette.inkHeading)
                 Spacer(minLength: Space.xs * interfaceScale)
                 if isSubmitting {
                     ProgressView().interfaceControlSize(.small)
@@ -117,7 +117,7 @@ struct AnswerOptionsView: View {
                         Text(question.prompt ?? question.summary ?? question.detail ?? question.name ?? String(localized: "chat.question.generic"))
                             .sessionFont(.bubbleBody)
                             .multilineTextAlignment(.leading)
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(Palette.inkPrimary)
                             .interfaceFrame(maxWidth: .infinity, alignment: .leading)
                         if !expandedQuestionIDs.contains(question.questionID),
                            let summary = answerSummary(question) {

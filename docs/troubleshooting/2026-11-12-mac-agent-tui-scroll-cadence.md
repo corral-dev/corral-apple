@@ -62,7 +62,7 @@ Next attribution is sustained-scroll transaction/feed/presentation alignment wit
 
 ## Cause and repair (2026-11-14)
 
-The cause was the host publish path, not the renderer. An agent full-screen redraw arrives as ~4–7 KB, under the 8 KiB coalescing bypass, so two successive redraws merged into one publication and the first waited out the remaining 12 ms window. Replaying the recorded 60-line/s feed measured 20.8 ms p95 publish delay with 277 publications where 417 frames were available; a 2 KiB bypass measured 0.5 ms and 417. `TerminalStream._COALESCE_MAX_PENDING_BYTES` is now 2 KiB; component reasoning is in the [CLI performance KB](../https://github.com/corral-dev/corral/blob/main/docs/PERFORMANCE_KNOWLEDGE_BASE.md#the-8-kib-bypass-merged-redraws-measured-2026-11-14). No client code, SwiftTerm pin, renderer, opacity, mouse or scroll policy changed.
+The cause was the host publish path, not the renderer. An agent full-screen redraw arrives as ~4–7 KB, under the 8 KiB coalescing bypass, so two successive redraws merged into one publication and the first waited out the remaining 12 ms window. Replaying the recorded 60-line/s feed measured 20.8 ms p95 publish delay with 277 publications where 417 frames were available; a 2 KiB bypass measured 0.5 ms and 417. `TerminalStream._COALESCE_MAX_PENDING_BYTES` is now 2 KiB; component reasoning is in the [CLI performance KB](../https://github.com/corral-dev/corral-tui/blob/main/docs/PERFORMANCE_KNOWLEDGE_BASE.md#the-8-kib-bypass-merged-redraws-measured-2026-11-14). No client code, SwiftTerm pin, renderer, opacity, mouse or scroll policy changed.
 
 Alternating control/repair runs, one visible unoccluded window, one sustained one-cell-per-event workload, same host and machine:
 

@@ -303,7 +303,7 @@ struct MacSidebar: View {
                         HStack(spacing: Space.sm * interfaceScale) {
                             Text(verbatim: title(for: section))
                                 .interfaceFont(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                                .foregroundStyle(Palette.inkSecondary)
                                 .fixedSize()
                             VStack(spacing: 0) {
                                 Divider()
@@ -312,7 +312,7 @@ struct MacSidebar: View {
                                 .frame(maxWidth: .infinity)
                             Text(verbatim: section.items.count.formatted())
                                 .interfaceFont(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
+                                .foregroundStyle(Palette.inkTertiary)
                                 .fixedSize()
                         }
                         .interfaceFrame(height: MacSidebarMetrics.sectionHeight)
@@ -544,6 +544,11 @@ struct MacSidebar: View {
             .listRowInsets(.vertical, 0)
             .listRowSeparator(.visible, edges: .bottom)
             .listRowSeparatorTint(Color(nsColor: .separatorColor).opacity(0.5), edges: .bottom)
+            .listRowBackground(
+                isRowSelected
+                    ? RoundedRectangle(cornerRadius: 8 * interfaceScale, style: .continuous).fill(Palette.sidebarSelection)
+                    : nil
+            )
             .background(NativeSidebarSelection(
                 revealSerial: workspace.navigation.host.revealKey == session.key ? pendingRevealSerial : nil,
                 isSelected: isRowSelected,

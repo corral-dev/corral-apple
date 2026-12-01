@@ -13,7 +13,7 @@ struct ChatTimeSeparator: View {
             calendar: calendar, timeZone: timeZone
         ))
         .interfaceFont(.subheadline)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Palette.inkSecondary)
         .multilineTextAlignment(.center)
         .interfaceFrame(maxWidth: .infinity, alignment: .center)
         .interfacePadding(.vertical, Space.sm)

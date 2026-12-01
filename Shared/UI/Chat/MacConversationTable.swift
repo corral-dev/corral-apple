@@ -343,7 +343,7 @@ struct MacConversationTable: NSViewRepresentable {
         private let separatorLabel: NSTextField = {
             let field = NSTextField(labelWithString: "")
             field.alignment = .center
-            field.textColor = .secondaryLabelColor
+            field.textColor = NSColor(Palette.inkSecondary)
             field.lineBreakMode = .byTruncatingTail
             field.isSelectable = false
             field.drawsBackground = false
@@ -357,7 +357,7 @@ struct MacConversationTable: NSViewRepresentable {
             button.isBordered = false
             button.bezelStyle = .inline
             button.imagePosition = .imageOnly
-            button.contentTintColor = .secondaryLabelColor
+            button.contentTintColor = NSColor(Palette.inkSecondary)
             button.focusRingType = .none
             button.alphaValue = 0
             button.isEnabled = false

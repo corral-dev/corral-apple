@@ -229,19 +229,11 @@ private struct MarkdownFilePageView: View {
     }
 
     private static var canvasBackground: Color {
-        #if canImport(UIKit)
-        Color(.systemBackground)
-        #else
-        Color(.textBackgroundColor)
-        #endif
+        Palette.pageCanvas
     }
 
     private static var surfaceBackground: Color {
-        #if canImport(UIKit)
-        Color(.secondarySystemBackground)
-        #else
-        Color(.secondarySystemGroupedBackground)
-        #endif
+        Palette.elevatedCanvas
     }
 
     private static var surfaceHeaderBackground: Color {

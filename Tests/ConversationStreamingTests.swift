@@ -213,4 +213,55 @@ final class ConversationStreamingTests: XCTestCase {
         ]))
         XCTAssertTrue(store.streamingDrafts.isEmpty)
     }
+
+    func testRemoteEventDeliveryCoalescesContiguousTermOutputWithoutResync() async {
+        let delivery = RemoteEventDelivery(channel: "term:codex:t1")
+        var expected = ""
+        for seq in 1...60 {
+            let chunk = "line-\(seq)\n"
+            expected += chunk
+            let payload: [String: Any] = [
+                "kind": "output",
+                "seq": seq,
+                "data": Data(chunk.utf8).base64EncodedString(),
+            ]
+            let outcome = delivery.push(RemoteEvent(channel: "term:codex:t1", data: payload), size: 64)
+            XCTAssertEqual(outcome, .enqueued)
+        }
+        XCTAssertFalse(delivery.isGapped, "contiguous terminal output burst must coalesce without triggering a gap")
+        XCTAssertEqual(delivery.retentionDepth.events, 1)
+
+        let first = await delivery.next()
+        delivery.finish()
+        XCTAssertEqual(first?.data["first_seq"] as? Int, 1)
+        XCTAssertEqual(first?.data["seq"] as? Int, 60)
+        let decoded = (first?.data["data"] as? String).flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertEqual(decoded, expected)
+
+        // Feed the coalesced output into RemoteTerminalStream and ensure contiguity stays intact.
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 0, count: 32))
+        defer { client.disconnect() }
+        final class RecordingSink: TerminalStreamSink {
+            var fed = Data()
+            func terminalReset(grid: TerminalGrid, data: Data) { fed = data }
+            func terminalFeed(_ data: Data) { fed.append(data) }
+            func terminalRevealPrompt(_ query: String) -> Bool { false }
+        }
+        let sink = RecordingSink()
+        let stream = RemoteTerminalStream(sessionKey: "codex:t1", client: client)
+        stream.sink = sink
+        stream.inspectionHandle([
+            "kind": "snapshot",
+            "seq": 0,
+            "cols": 80,
+            "rows": 24,
+            "data": Data("boot".utf8).base64EncodedString(),
+        ])
+        XCTAssertEqual(stream.phase, .live)
+        if let first {
+            stream.inspectionHandle(first.data)
+        }
+        XCTAssertEqual(stream.phase, .live)
+        XCTAssertEqual(String(decoding: sink.fed, as: UTF8.self), "boot" + expected)
+    }
 }

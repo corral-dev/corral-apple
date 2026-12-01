@@ -89,7 +89,7 @@ struct ChatActivityFooter: View {
             }
             Text(state.label)
                 .interfaceFont(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .interfacePadding(.vertical, Space.sm)

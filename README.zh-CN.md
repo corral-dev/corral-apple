@@ -4,41 +4,48 @@
 <h1 align="center">Corral iPhone 与 Mac 客户端</h1>
 <p align="center"><strong>随时跟进编程助手，让任务继续往前走。</strong></p>
 
-通过原生 Apple 客户端实时阅读回复、回答助手提问，并向 Claude Code、Codex、OpenCode、Cursor、Pi 或 Antigravity 发送下一条指令。助手运行在 macOS 或 Linux 上的 [Corral 开发机](https://github.com/corral-dev/corral)。
+<p align="center">
+  <a href="https://github.com/corral-dev/corral-apple/releases/latest"><img src="https://img.shields.io/github/v/release/corral-dev/corral-apple?color=256B4C&label=Mac%20release" alt="最新 Mac 版本"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%2026%2B%20%7C%20iOS%2017%2B-256B4C" alt="支持平台">
+  <a href="https://github.com/x0c/homebrew-tap"><img src="https://img.shields.io/badge/homebrew--cask-x0c%2Ftap%2Fcorral--mac-256B4C" alt="Homebrew Cask"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 许可证"></a>
+</p>
 
-- **看到谁在等你。** 在同一个会话列表里跟进六种助手。
-- **同时处理多个会话。** Mac 上最多四个分屏并排显示。
-- **自由切换视图。** 每个 Mac 分屏都可在实时对话视图与助手终端之间切换。
-- **快速找到任务。** 按助手或项目筛选，并支持全文搜索对话内容。
-- **随手回复。** 在 Mac 上用键盘快捷键操作、排队追问，或直接从 iPhone 回复。
+通过原生 Apple 客户端实时阅读回复、回答助手提问，并向 Claude Code、Codex、OpenCode、Cursor、Pi 或 Antigravity 发送下一条指令。助手运行在 macOS 或 Linux 上的 [Corral 开发机](https://github.com/corral-dev/corral-tui)。
+
+- **看到谁在等你。** 在同一个会话列表里跟进六种助手，状态圆点与终端侧保持一致。
+- **多会话并排切换。** Mac 上最多四个分屏并排展示，每一格都能在富文本对话与助手原生实时终端之间自由切换。
+- **代码块与图表清晰可读。** 语法高亮圆角代码卡片支持拖选和一键复制、内联渲染 Mermaid/PlantUML 图表，并支持点击消息内的文件路径（带 `:line` 直接在 Finder 定位）。
+- **追问排队与用量查看。** 助手忙碌时按 `⌥↩`（或点发送菜单）排队追问，并在开发机启用 Subswap 插件后直接在应用内查看助手限额。
+- **筛选与全文搜索。** 支持按助手或项目筛选、离线优先热缓存秒开，以及跨会话全文检索。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-split-dark.png">
-    <img src="docs/screenshots/mac-split-light.png" alt="Corral Mac 版：左侧为会话列表，右侧并排显示一个 Claude Code 会话和一个 Codex 评审会话" width="100%">
+    <img src="docs/screenshots/mac-split-light.png" alt="Corral Mac 版：左侧为会话列表，右侧并排显示一个 Claude Code 会话和一个 Codex 评审会话（含语法高亮代码块）" width="100%">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/iphone-sessions-dark.png">
-    <img src="docs/screenshots/iphone-sessions-light.png" alt="Corral iPhone 版会话列表（演示数据）" width="45%">
+    <img src="docs/screenshots/iphone-sessions-light.png" alt="Corral iPhone 版会话列表（演示数据，覆盖六种助手）" width="45%">
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/iphone-chat-dark.png">
-    <img src="docs/screenshots/iphone-chat-light.png" alt="Corral iPhone 版代码评审对话（含工具调用）" width="45%">
+    <img src="docs/screenshots/iphone-chat-light.png" alt="Corral iPhone 版代码评审对话（含语法高亮代码块与工具调用）" width="45%">
   </picture>
 </p>
 
 ## 安装
 
-**Mac 版**支持 Homebrew Cask 一键安装或下载签名 DMG。**iPhone 版**目前是源码测试版，需使用 Xcode 构建，尚无公开的 App Store 或 TestFlight 下载。
+**Mac 版**支持 Homebrew Cask 一键安装或下载已签名公证的 DMG。**iPhone 版**目前是源码测试版，需使用 Xcode 构建，尚无公开的 App Store 或 TestFlight 下载。
 
 | 客户端 | 要求 |
 | --- | --- |
 | Mac | macOS 26+（从源码构建还需要带有 macOS 26 SDK 的 Xcode） |
 | iPhone | iOS 17+、Xcode、自己的签名团队及一台实体 iPhone |
-| 开发机 | 在 macOS 或 Linux 上安装 [Corral CLI](https://github.com/corral-dev/corral#install) 和至少一个编程助手 |
+| 开发机 | 在 macOS 或 Linux 上安装 [Corral CLI](https://github.com/corral-dev/corral-tui#install) 和至少一个编程助手 |
 
 ### Mac
 
@@ -105,7 +112,7 @@ brew install x0c/tap/corral
 corral remote pair
 ```
 
-若已安装 Corral，只需执行 `corral remote pair`。也可选择[其他 CLI 安装方式](https://github.com/corral-dev/corral#install)。
+若已安装 Corral，只需执行 `corral remote pair`。也可选择[其他 CLI 安装方式](https://github.com/corral-dev/corral-tui#install)。
 
 在同一局域网内打开 Apple 客户端，扫描或粘贴配对码即可。配对会授权客户端读取并操作开发机上的会话；若只需查看，可使用 `corral remote pair --readonly`。请保密配对码，并保持开发机唤醒。
 
@@ -131,9 +138,9 @@ corral remote pair
 
 | 仓库 | 说明 |
 | :--- | :--- |
-| **[corral](https://github.com/corral-dev/corral)** | 面向 Claude Code、Codex、OpenCode、Cursor、Pi 和 Antigravity 的本地优先终端工作区与主机 CLI。 |
+| **[corral-tui](https://github.com/corral-dev/corral-tui)** | 面向 Claude Code、Codex、OpenCode、Cursor、Pi 和 Antigravity 的本地优先终端工作区与主机 CLI。 |
 | **[corral-relay](https://github.com/corral-dev/corral-relay)** | 自建端到端加密中继与 APNs 推送桥接服务，用于跨网络连接 Corral。 |
-| **[subswap](https://github.com/x0c/subswap)** | 查剩余额度，一键切换 Claude Code、Codex、Cursor、Kimi Code 和 OpenCode 账号，不用反复登录。 |
+| **[subswap](https://github.com/x0c/subswap)** | 查剩余额度，一键切换 Claude Code、Codex、Cursor、Kimi Code、OpenCode、Command Code 和 Antigravity 账号，不用反复登录。 |
 | **[agentsync](https://github.com/x0c/agentsync)** | 以一份本地源统一同步 `AGENTS.md`、`CLAUDE.md`、skills 和 MCP 配置到各编程助手。 |
 | **[agent-doc-skills](https://github.com/x0c/agent-doc-skills)** | 可导航的项目知识库 skills（`doc-init`、`doc-update`、`doc-compact`），让编程助手不再每个会话都重新认识你的仓库。 |
 | **[sesskit](https://github.com/x0c/sesskit)** | 从磁盘解析并导出 Claude Code、Codex、OpenCode、Cursor、Pi 和 Antigravity 的本地会话记录。 |

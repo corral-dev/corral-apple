@@ -50,6 +50,7 @@ final class MacTerminalSessions {
 
     private var terminals: [String: Terminal] = [:]
     @ObservationIgnored private var clock: UInt64 = 0
+    @ObservationIgnored private var hiddenReleaseTask: Task<Void, Never>?
 
     /// The live terminal for `key` on `client`, without creating one.
     func terminal(for key: String, client: RemoteClient?) -> Terminal? {
@@ -106,15 +107,43 @@ final class MacTerminalSessions {
 
     /// Another machine: none of these terminals belong to it.
     func reset() {
+        hiddenReleaseTask?.cancel()
+        hiddenReleaseTask = nil
         for terminal in terminals.values { terminal.close() }
         terminals.removeAll()
     }
 
-    /// Release GPU renderers for hidden terminals immediately under memory
-    /// pressure without closing any session or discarding scrollback.
-    func releaseHiddenRenderers() {
-        for terminal in terminals.values where !terminal.view.isShown {
-            terminal.view.releaseMetalRendererIfHidden()
+    /// Release GPU renderers for hidden terminals without closing any session
+    /// or discarding scrollback. OS pressure staggers teardowns across yields
+    /// so tearing down many hidden surfaces never stalls an active foreground TUI.
+    func releaseHiddenRenderers(staggered: Bool = false, keepMostRecent: Bool = false) {
+        hiddenReleaseTask?.cancel()
+        hiddenReleaseTask = nil
+        let sortedHidden = terminals.values
+            .filter { !$0.view.isShown }
+            .sorted { $0.lastShown < $1.lastShown }
+        let targets = (keepMostRecent && sortedHidden.count > 1)
+            ? Array(sortedHidden.dropLast())
+            : sortedHidden
+        guard !targets.isEmpty else { return }
+        guard staggered else {
+            for terminal in targets {
+                terminal.view.releaseMetalRendererIfHidden()
+            }
+            return
+        }
+        let keys = targets.map(\.key)
+        hiddenReleaseTask = Task { @MainActor [weak self] in
+            for key in keys {
+                guard !Task.isCancelled, let self else { return }
+                if let terminal = self.terminals[key], !terminal.view.isShown {
+                    terminal.view.releaseMetalRendererIfHidden()
+                }
+                await Task.yield()
+            }
+            if !Task.isCancelled {
+                self?.hiddenReleaseTask = nil
+            }
         }
     }
 

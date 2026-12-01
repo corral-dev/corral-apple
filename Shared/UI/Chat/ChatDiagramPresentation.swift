@@ -150,7 +150,7 @@ extension ChatDiagramAttachment: MacMessageMediaAttachment {}
 #endif
 
 extension ChatCodeHeaderAttachment: ChatSourceAttachment, ChatTextAttachmentOpening {}
-extension ChatCodeFooterAttachment: ChatSourceAttachment, ChatTextAttachmentOpening {}
+extension ChatCodeFooterAttachment: ChatSourceAttachment {}
 
 struct ChatDiagramInspection: Identifiable {
     let id = UUID()
