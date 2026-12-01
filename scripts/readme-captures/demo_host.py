@@ -213,7 +213,7 @@ def _pi_rows(sid: str, cwd: str, title: str, turns: list, start: float) -> list[
     return rows
 
 
-def write_fixtures(home: Path) -> tuple[list[str], dict[str, Path]]:
+def write_fixtures_with_paths(home: Path) -> tuple[list[str], dict[str, Path]]:
     """Write every sample session in its runtime's native layout; return session keys & paths."""
     now = time.time()
     keys: list[str] = []
@@ -247,6 +247,11 @@ def write_fixtures(home: Path) -> tuple[list[str], dict[str, Path]]:
     if codex_index:
         _write_jsonl(home / ".codex" / "session_index.jsonl", codex_index, now)
     return keys, paths
+
+
+def write_fixtures(home: Path) -> list[str]:
+    """Write every sample session in its runtime's native layout; return session keys."""
+    return write_fixtures_with_paths(home)[0]
 
 
 def _install_fake_subswap(home: Path) -> Path:
@@ -449,7 +454,7 @@ def main() -> int:
     home = _check_isolation()
     tmux_sandbox = _isolate_tmux_sandbox()
     _install_fake_subswap(home)
-    keys, paths = write_fixtures(home)
+    keys, paths = write_fixtures_with_paths(home)
     live_tmux = _start_live_codex_tmux(home, keys, paths)
 
     from corral import plugins

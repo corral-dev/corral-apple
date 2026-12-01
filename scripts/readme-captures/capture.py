@@ -65,8 +65,8 @@ MAC_SHOTS = {
     "quotas": {"indexes": [0, 1], "extra_args": ["-CorralInspectChat", "-CorralInspectPromptsClosed", "-CorralInspectQuotas"]},
 }
 IPHONE_SHOTS = {
-    "sessions": {"indexes": [], "markers": ["Studio Mac", "logged out"]},
-    "chat": {"indexes": [0], "markers": ["Fix", "full auth suite"]},
+    "sessions": {"indexes": [], "markers": ["logged out", "refresh-lock"]},
+    "chat": {"indexes": [0], "markers": ["refreshLock", "Codex review"]},
 }
 # Pairing on a cold simulator takes a while; terminating mid-pairing wedges the
 # session list on its spinner forever (the feed never starts its retry loop),
@@ -79,6 +79,33 @@ IPHONE_POLL_INTERVAL = 5.0
 IPHONE_STABILIZE = 4.0
 IPHONE_DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 SIMULATOR_NAME = "Corral README Capture"
+WINSHOT = Path.home() / ".gemini" / "antigravity-cli" / "skills" / "macos-window-screenshot" / "scripts" / "winshot.py"
+MAC_WALLPAPERS = {
+    "light": Path("/System/Library/Desktop Pictures/iMac Silver.heic"),
+    "dark": Path("/System/Library/Desktop Pictures/Radial Sky Blue.heic"),
+}
+
+
+def start_display_wake_if_needed() -> subprocess.Popen | None:
+    """Keep a virtual display awake on closed-lid Macs during window capture."""
+    if not WINSHOT.is_file():
+        return None
+    try:
+        res = subprocess.run([sys.executable, str(WINSHOT), "status"],
+                             capture_output=True, text=True, timeout=10)
+        if res.returncode == 0:
+            info = json.loads(res.stdout)
+            displays = info.get("displays") or []
+            if any(d.get("active") and not d.get("asleep") for d in displays) and not info.get("locked"):
+                return None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    proc = subprocess.Popen(
+        [sys.executable, str(WINSHOT), "wake", "--seconds", "420"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    time.sleep(2.0)
+    return proc
 
 
 def log(message: str) -> None:
@@ -306,9 +333,10 @@ def launch_client(app: Path, run_dir: Path, pair_url: str | None, keys: list[str
     sys.exit("the Debug client did not start")
 
 
-def find_window(helper: Path, pid: int, timeout: float = 20) -> int:
+def find_window(helper: Path, pid: int, timeout: float = 45) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        subprocess.run(["/usr/bin/caffeinate", "-u", "-t", "2"], capture_output=True)
         result = subprocess.run([str(helper), "window-id", str(pid)], capture_output=True, text=True)
         if result.returncode == 0:
             return int(result.stdout.strip())
@@ -432,19 +460,23 @@ def stop_demo_host(process: subprocess.Popen) -> None:
 
 
 def capture_iphone(app: Path, info: dict, appearances: list[str], helper: Path,
-                   run_dir: Path, stage, failures: list) -> None:
+                   run_dir: Path, stage, failures: list,
+                   selected_shots: set[str] | None = None) -> None:
     sim = Simulator()
     try:
         run(["xcrun", "simctl", "install", sim.udid, str(app)], capture_output=True)
         common = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         # Pair on a cold start first; later launches reuse the stored machine
         # (the pairing code is one-time, and relaunching mid-pairing wedges).
-        sim.launch(common, {"CORRAL_INSPECTION_PAIR_URL": info["pair_url"]})
+        sim.launch([*common, "-CorralInspectLight", "-CorralInspectSessions"],
+                   {"CORRAL_INSPECTION_PAIR_URL": info["pair_url"]})
         probe = run_dir / "probe.png"
-        if not wait_for_markers(sim, helper, probe, ["Studio Mac"], IPHONE_PAIR_TIMEOUT, "pairing"):
-            failures.append("iphone pairing: 'Studio Mac' never appeared in the host list")
+        if not wait_for_markers(sim, helper, probe, ["logged out"], IPHONE_PAIR_TIMEOUT, "pairing"):
+            failures.append("iphone pairing: sessions list never loaded after pairing")
             return
         for shot, spec in IPHONE_SHOTS.items():
+            if selected_shots is not None and shot not in selected_shots:
+                continue
             for appearance in appearances:
                 name = f"iphone-{shot}-{appearance}.png"
                 if spec["indexes"]:
@@ -505,6 +537,8 @@ def main() -> int:
                         help="also copy accepted images here, e.g. ../cli/docs/screenshots")
     parser.add_argument("--source", choices=["head", "worktree"], default="head",
                         help="build the committed client (default) or the working tree")
+    parser.add_argument("--no-wallpaper", action="store_true",
+                        help="keep bare transparent Mac windows without framing on a system wallpaper")
     parser.add_argument("--settle", type=float, default=12, help="seconds to let each Mac screen settle (iPhone shots poll for content instead)")
     parser.add_argument("--deny", action="append", default=[], help="extra private term for the OCR gate")
     parser.add_argument("--keep", action="store_true", help="keep the run directory for debugging")
@@ -532,7 +566,8 @@ def main() -> int:
     written: list[Path] = []
     failures: list[str] = []
 
-    def accept(name: str, expected_size: str | None) -> None:
+    def accept(name: str, expected_size: str | None, appearance: str = "light",
+               frame_wallpaper: bool = False) -> None:
         staged, target = run_dir / name, args.out / name
         lines = json.loads(run([str(helper), "ocr", str(staged)], capture_output=True).stdout)[str(staged)]
         problems = privacy_violations(lines, terms)
@@ -542,6 +577,12 @@ def main() -> int:
             staged.unlink()
             failures.append(f"{name}: {', '.join(problems)}")
             return
+        if frame_wallpaper:
+            bg = MAC_WALLPAPERS.get(appearance)
+            bg_arg = str(bg) if bg and bg.is_file() else "none"
+            framed = run_dir / f"framed-{name}"
+            run([str(helper), "frame", str(staged), bg_arg, appearance, str(framed)], capture_output=True)
+            framed.replace(staged)
         compress(staged)
         shutil.move(staged, target)
         written.append(target)
@@ -558,6 +599,8 @@ def main() -> int:
 
     host = None
     mac_state = None
+    wake_proc = None
+    requested_shots = {s.strip() for s in args.shots.split(",") if s.strip()} if args.shots else None
     try:
         # Each client gets its own demo host: pairing codes are one-time, so
         # the iPhone pairing would otherwise expire the Mac's code.
@@ -565,16 +608,22 @@ def main() -> int:
             host, info = start_demo_host(run_dir, free_port())
             log(f"demo host ready with {len(info['session_keys'])} fictional sessions")
             try:
-                capture_iphone(apps["iphone"], info, appearances, helper, run_dir, stage_iphone, failures)
+                iphone_filter = (requested_shots & set(IPHONE_SHOTS)) if requested_shots else None
+                if requested_shots is None or iphone_filter or clients == ["iphone"]:
+                    capture_iphone(apps["iphone"], info, appearances, helper, run_dir,
+                                   stage_iphone, failures,
+                                   selected_shots=requested_shots if clients == ["iphone"] else iphone_filter)
             finally:
                 stop_demo_host(host)
                 host = None
         if "mac" in apps:
+            wake_proc = start_display_wake_if_needed()
             host, info = start_demo_host(run_dir, free_port())
             log(f"demo host ready with {len(info['session_keys'])} fictional sessions")
             mac_state = MacState.save(run_dir)
             mac_paired = False
-            selected_shots = {s.strip() for s in args.shots.split(",") if s.strip()} if args.shots else None
+            mac_filter = (requested_shots & set(MAC_SHOTS)) if requested_shots else None
+            selected_shots = requested_shots if clients == ["mac"] else mac_filter
             for shot, spec in MAC_SHOTS.items():
                 if selected_shots is not None and shot not in selected_shots:
                     continue
@@ -603,10 +652,16 @@ def main() -> int:
                     os.kill(pid, signal.SIGTERM)
                     while pid in corral_app_pids():
                         time.sleep(0.2)
-                    accept(name, args.size)
+                    accept(name, args.size, appearance=appearance, frame_wallpaper=not args.no_wallpaper)
     finally:
         if mac_state is not None:
             mac_state.restore(apps["mac"])
+        if wake_proc is not None:
+            wake_proc.terminate()
+            try:
+                wake_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                wake_proc.kill()
         if host is not None:
             stop_demo_host(host)
         if args.keep:
