@@ -57,10 +57,12 @@ INSTALLED_APP = Path("/Applications/Corral.app")
 DERIVED_DATA = APPLE / ".derivedData-readme"  # --source worktree only
 CAPTURE_ROOT = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "corral" / "development" / "readme-capture"
 
-# Shot name -> sessions to open, by index into demo_host.SESSIONS, plus fictional
-# strings that must be OCR-visible before the shot counts. Mac opens them side
-# by side; iPhone opens the first one, or the session list when empty.
-MAC_SHOTS = {"split": [0, 1]}
+# Shot name -> sessions to open, by index into demo_host.SESSIONS, plus optional extra
+# launch flags. Mac opens them side by side; iPhone opens the first one, or the session list.
+MAC_SHOTS = {
+    "split": {"indexes": [0, 1], "extra_args": []},
+    "workflows": {"indexes": [0], "extra_args": ["-CorralInspectWorkflowsDemo"]},
+}
 IPHONE_SHOTS = {
     "sessions": {"indexes": [], "markers": ["Studio Mac", "logged out"]},
     "chat": {"indexes": [0], "markers": ["Fix", "full auth suite"]},
@@ -274,7 +276,8 @@ def start_demo_host(run_dir: Path, port: int) -> tuple[subprocess.Popen, dict]:
     return process, info
 
 
-def launch_client(app: Path, run_dir: Path, pair_url: str | None, keys: list[str], appearance: str, size: str) -> int:
+def launch_client(app: Path, run_dir: Path, pair_url: str | None, keys: list[str], appearance: str,
+                  size: str, extra_args: list[str] | None = None) -> int:
     mac_config = run_dir / "mac-config"
     mac_config.mkdir(exist_ok=True)
     env = {
@@ -287,7 +290,8 @@ def launch_client(app: Path, run_dir: Path, pair_url: str | None, keys: list[str
     args = ["-ApplePersistenceIgnoreState", "YES", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-CorralInspectConversation", "-CorralInspectChat", "-CorralInspectPromptsClosed",
             "-CorralInspectKeyWindow",
-            "-CorralInspectDark" if appearance == "dark" else "-CorralInspectLight"]
+            "-CorralInspectDark" if appearance == "dark" else "-CorralInspectLight",
+            *(extra_args or ())]
     cmd = ["open", "-n", "-g", "-F"]
     for key, value in env.items():
         cmd += ["--env", f"{key}={value}"]
@@ -569,11 +573,13 @@ def main() -> int:
             log(f"demo host ready with {len(info['session_keys'])} fictional sessions")
             mac_state = MacState.save(run_dir)
             mac_paired = False
-            for shot, indexes in MAC_SHOTS.items():
+            for shot, spec in MAC_SHOTS.items():
+                indexes = spec["indexes"]
+                extra_args = spec.get("extra_args", [])
                 keys = [info["session_keys"][i] for i in indexes]
                 for appearance in appearances:
                     pid = launch_client(apps["mac"], run_dir, None if mac_paired else info["pair_url"],
-                                        keys, appearance, args.size)
+                                        keys, appearance, args.size, extra_args=extra_args)
                     mac_paired = True
                     find_window(helper, pid)
                     time.sleep(args.settle)
