@@ -203,6 +203,14 @@ struct MacRootView: View {
             if let raw = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_PAIR_URL"], let url = URL(string: raw) {
                 await pair(url: url, deviceName: "Corral README Capture")
             }
+            if arguments.contains("-CorralInspectQuotas") {
+                for _ in 0..<40 where !subswapPluginAvailable {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                if subswapPluginAvailable {
+                    showQuotas = true
+                }
+            }
             if arguments.contains("-CorralInspectWorkflows") || arguments.contains("-CorralInspectWorkflowsDemo") {
                 if let host = appModel.selectedHost {
                     let wfFeed = ensureWorkflowFeed(for: host)

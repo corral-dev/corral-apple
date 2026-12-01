@@ -5,7 +5,7 @@
 <p align="center"><strong>Keep your coding agents moving, wherever you are.</strong></p>
 <p align="center">
   Native Apple clients for <a href="https://github.com/corral-dev/corral-tui">Corral</a>.<br>
-  Review rich Markdown replies, drag-select inside syntax-highlighted code cards, switch to live Metal terminals, inspect workflow graphs, and answer agent prompts on the go.
+  Switch between rich Markdown chat and live Metal agent terminals, jump straight to any turn via Your Prompts, inspect multi-step workflow graphs, monitor account quotas, and answer prompts from your phone.
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-split-dark.png">
-    <img src="docs/screenshots/mac-split-light.png" alt="Corral for Mac showing a Claude Code session and a Codex review side by side, with syntax-highlighted code cards and session sidebar" width="100%">
+    <img src="docs/screenshots/mac-split-light.png" alt="Corral for Mac showing split-pane conversations, syntax-highlighted rounded code cards, and expanded Your prompts outline" width="100%">
   </picture>
 </p>
 
@@ -30,62 +30,92 @@
 <tr>
 <td width="46%" valign="middle">
 
-### Multi-Pane Mac Split View & Chat / Terminal Toggle
+### Side-by-Side Chat UI & Live Metal Agent Terminals
 
-Open up to four live agent panes side by side across your host sessions. Switch any pane cleanly between rendered Pine Slate conversation cards and a Metal-backed live interactive terminal without losing scroll position or queued drafts.
+Open up to four panes on Mac and toggle any pane cleanly between rendered Pine Slate Markdown chat and your host's live interactive Agent TUI—rendered natively via Metal without dropping scroll state, queued drafts, or active `tmux` processes.
 
 [Mac installation →](#mac)
 
 </td>
 <td width="54%">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-split-dark.png">
-    <img src="docs/screenshots/mac-split-light.png" alt="Corral for Mac displaying side-by-side Claude Code and Codex panes with rounded syntax-highlighted code cards" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-terminal-dark.png">
+    <img src="docs/screenshots/mac-terminal-light.png" alt="Corral for Mac with rendered Claude Code chat on the left beside a live Metal-rendered Codex terminal on the right" width="100%">
   </picture>
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Live Workflow Graph & Fallback Routing
+### Your Prompts Outline, Code Cards & Follow-Up Queue
 
-Inspect multi-step `corral workflow` runs right inside a workspace pane. Track completed, running, waiting, and failed steps across assistants, inspect structured JSON outputs, view automatic quota fallbacks (`claude` → `codex`), and resume from a specific step.
+Jump across long conversations cleanly: expand the floating **Your prompts** card (`4`) to leap to any prior prompt in **both** Chat view and live Terminal scrollback (`Back to latest` restores live tail). Select text freely inside syntax-highlighted code cards, click `:line` links to reveal files in Finder, and queue follow-ups (`⌥↩`) while agents are running.
+
+</td>
+<td width="54%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-split-dark.png">
+    <img src="docs/screenshots/mac-split-light.png" alt="Corral for Mac showing two conversations side by side with expanded Your prompts outline cards and copyable rounded code blocks" width="100%">
+  </picture>
+</td>
+</tr>
+<tr>
+<td width="46%" valign="middle">
+
+### Live Workflow Graph & Quota Fallback
+
+Monitor multi-phase `corral workflow` runs right inside a workspace pane. Track completed, running, waiting, and failed steps across assistants, inspect structured JSON step outputs, see automatic quota fallback routing (`claude` → `codex`), and resume from a specific step.
 
 </td>
 <td width="54%">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-workflows-dark.png">
-    <img src="docs/screenshots/mac-workflows-light.png" alt="Corral for Mac live 24-module workflow DAG graph alongside step details, JSON output, and Resume from This Step action" width="100%">
+    <img src="docs/screenshots/mac-workflows-light.png" alt="Corral for Mac live 24-module workflow DAG graph alongside JSON output inspector and Resume from This Step" width="100%">
   </picture>
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Smart Mobile Triage & Filters
+### Real-Time Multi-Assistant Quotas
 
-Monitor Claude Code, Codex, OpenCode, Cursor, Pi, and Antigravity sessions away from your desk. Surface waiting (`?`) and unread (`●`) sessions first, filter by assistant or project over offline-first cached history, and connect over LAN or your own [corral-relay](https://github.com/corral-dev/corral-relay).
+Inspect read-only 5-hour and 7-day remaining quotas and countdowns across Claude Code, Codex, Antigravity, OpenCode, and Pi in real time via the host's [subswap](https://github.com/x0c/subswap) plugin—on both Mac (`⌘⇧Q` / toolbar gauge) and iPhone.
+
+</td>
+<td width="54%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-quotas-dark.png">
+    <img src="docs/screenshots/mac-quotas-light.png" alt="Corral Account Quotas sheet displaying live ring gauges and reset timers across Claude, Codex, and Antigravity" width="100%">
+  </picture>
+</td>
+</tr>
+<tr>
+<td width="46%" valign="middle">
+
+### Smart Mobile Triage & Offline Cache
+
+Keep moving from your iPhone: surface waiting (`?`) and unread (`●`) sessions first across all six assistants, filter by assistant or project over frame-0 offline cache, search history across sessions, and connect over Wi-Fi or self-hosted [corral-relay](https://github.com/corral-dev/corral-relay).
 
 </td>
 <td width="54%" align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/iphone-sessions-dark.png">
-    <img src="docs/screenshots/iphone-sessions-light.png" alt="Corral for iPhone showing multi-assistant session triage, status cues, and project filters" width="70%">
+    <img src="docs/screenshots/iphone-sessions-light.png" alt="Corral for iPhone session list with status cues and project/assistant filters" width="70%">
   </picture>
 </td>
 </tr>
 <tr>
 <td width="46%" valign="middle">
 
-### Rich Code Cards, Follow-Up Queue & Replies
+### Mobile Chat, Questions & Attachments
 
-Read native TextKit Markdown with syntax-highlighted rounded code cards, mouse drag-selection, one-click Copy, clickable `:line` file links that open in Finder on Mac, structured tool activity, and follow-up prompt queuing (`⌥↩` on Mac) while an agent is busy.
+Read clean syntax-highlighted code blocks on the go, answer interactive multi-select or custom agent questions, dictate voice instructions, attach photos or files straight to the host, and jump directly to waiting sessions from APNs push alerts.
 
 </td>
 <td width="54%" align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/iphone-chat-dark.png">
-    <img src="docs/screenshots/iphone-chat-light.png" alt="Corral for iPhone conversation view with code cards, tool calls, and composer" width="70%">
+    <img src="docs/screenshots/iphone-chat-light.png" alt="Corral for iPhone conversation view with code blocks and tool execution details" width="70%">
   </picture>
 </td>
 </tr>
@@ -93,11 +123,10 @@ Read native TextKit Markdown with syntax-highlighted rounded code cards, mouse d
 
 **Also in the box:**
 
-- **Direct push notifications:** Configure APNs on your self-hosted relay to receive alerts when an agent waits for confirmation or finishes a run—tapping the notification opens that session straight away.
-- **Attachments & voice:** Send photos, files, or voice-to-text prompts directly into active sessions.
-- **Usage limits:** View read-only assistant quota remaining and reset windows in the app when your host runs [subswap](https://github.com/x0c/subswap).
-- **Synchronized CLI & auto-updates:** Launching or updating Corral for Mac automatically installs or updates the matching `corral` CLI on your host without overwriting editable developer checkouts, and checks updates silently via Sparkle.
-- **Offline-first speed:** Cached conversation history hydrates on frame 0 so switching sessions feels instant even before live updates finish syncing.
+- **Full-text search across every assistant:** Query conversation history on your host cleanly without opening panes or interrupting live agents.
+- **Inline Mermaid, Graphviz & PlantUML diagrams:** View architecture sketches right inline with dark/light rendering.
+- **Zero-spinner offline-first launch:** Cached conversations render on frame 0 while live state syncs seamlessly in the background.
+- **Synchronized CLI & Sparkle auto-updates:** Launching or updating Corral for Mac automatically installs/updates the matching `corral` CLI on your host without touching developer editable checkouts.
 
 ---
 
@@ -112,23 +141,23 @@ Read native TextKit Markdown with syntax-highlighted rounded code cards, mouse d
   <kbd>Antigravity</kbd>
 </p>
 
-Your agents continue running on a [Corral host](https://github.com/corral-dev/corral-tui) on macOS or Linux.
+All assistants run natively on your macOS or Linux [Corral host](https://github.com/corral-dev/corral-tui).
 
 ---
 
 ## Install
 
-The **Mac app** is distributed via Homebrew Cask or as a signed, notarized DMG. The **iPhone app** is a source beta built with Xcode; public App Store and TestFlight builds are not available yet.
+The **Mac app** is available via Homebrew Cask or as a signed, notarized DMG download. The **iPhone app** is built from source with Xcode; public App Store and TestFlight builds are not available yet.
 
 | Client | Requirements |
 | --- | --- |
-| Mac | macOS 26+ (building from source also requires Xcode with the macOS 26 SDK) |
-| iPhone | iOS 17+, Xcode, your own Apple signing team, and a physical iPhone |
+| Mac | macOS 26+ (source builds also need Xcode with macOS 26 SDK) |
+| iPhone | iOS 17+, Xcode, your own signing team, and a physical iPhone |
 | Host | [Corral CLI](https://github.com/corral-dev/corral-tui#install) on macOS or Linux with at least one installed coding assistant |
 
 ### Mac
 
-Install the signed Mac app via Homebrew Cask (also installs the matching `corral` CLI):
+Install via Homebrew Cask (automatically installs the matching `corral` CLI):
 
 ```bash
 brew install --cask x0c/tap/corral-mac
@@ -136,43 +165,32 @@ brew install --cask x0c/tap/corral-mac
 
 Or download the [signed Mac DMG](https://github.com/corral-dev/corral-apple/releases/latest) and drag Corral to Applications.
 
-Corral for Mac and the CLI share synchronized version numbers: `corral update` keeps `/Applications/Corral.app` aligned, and the Mac app self-updates via Sparkle.
-
 <details>
-<summary>Already installed via DMG, or updating with Homebrew</summary>
-
-Register an existing `/Applications/Corral.app` with Homebrew:
+<summary>Already installed via DMG, or updating via Homebrew</summary>
 
 ```bash
 brew install --cask --adopt x0c/tap/corral-mac
-```
-
-Update registered installs:
-
-```bash
 brew update && brew upgrade --cask x0c/tap/corral-mac
 ```
 
-Because Sparkle also updates the app in place, Homebrew's recorded version can occasionally trail an in-app update—this is expected; avoid routine `--force` reinstalls. See [Homebrew's self-updating apps FAQ](https://docs.brew.sh/FAQ#how-does-brew-upgrade-handle-apps-that-update-themselves).
+Sparkle updates check hourly in the background and install cleanly on quit. Because in-app updates can move ahead of Homebrew's cask receipt, occasional version differences in `brew list` are expected; see [Homebrew's self-updating apps FAQ](https://docs.brew.sh/FAQ#how-does-brew-upgrade-handle-apps-that-update-themselves).
 
 </details>
 
 <details>
 <summary>Build from source (macOS)</summary>
 
-With Xcode and its command-line tools installed:
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/corral-dev/corral-apple/main/install.sh | bash
 ```
 
-Open Corral from `~/Applications` (override with `CORRAL_APP_DIR`).
+Installs to `~/Applications` (override via `CORRAL_APP_DIR`).
 
 </details>
 
 ### iPhone
 
-Install [XcodeGen](https://github.com/yonaskolb/XcodeGen), clone the source, and generate the Xcode project:
+Install [XcodeGen](https://github.com/yonaskolb/XcodeGen), clone, and generate `Corral.xcodeproj`:
 
 ```bash
 git clone https://github.com/corral-dev/corral-apple.git
@@ -180,38 +198,36 @@ cd corral-apple
 xcodegen generate
 ```
 
-Open `Corral.xcodeproj`, choose your signing team and unique bundle identifiers, and build onto your iPhone. See the [build and signing guide](docs/PUBLIC_BUILD_GUIDE.md) for configuring the shared Keychain group and notification service extension.
+Open `Corral.xcodeproj`, choose your signing team and unique bundle identifiers, and deploy to your iPhone. See the [build and signing guide](docs/PUBLIC_BUILD_GUIDE.md) for the shared Keychain group and notification service extension.
 
 ---
 
 ## Pair with Your Host
-
-On the machine running your agents:
 
 ```bash
 brew install x0c/tap/corral
 corral remote pair
 ```
 
-Scan or paste the pairing code inside the app on the same Wi-Fi network (add `--readonly` for view-only access). Keep the host awake for agents and remote access to remain active.
+Scan or paste the pairing code inside the app on the same Wi-Fi network (`--readonly` for view-only access). Keep the host awake so hosted agents remain reachable.
 
-### Access Outside Your Local Network
+### Cross-Network Access & Push Alerts
 
-Run your own [Corral relay](https://github.com/corral-dev/corral-relay#quick-start) and point your host at its `wss://` endpoint. Open-source builds do not bundle a shared hosted relay. Configure matching APNs credentials on your relay to enable iPhone push alerts.
+Deploy your own [Corral relay](https://github.com/corral-dev/corral-relay#quick-start) and point your host at its `wss://` endpoint. Open-source builds do not bundle a shared hosted relay. Configure matching APNs credentials on your relay for iPhone push notifications.
 
 ---
 
 ## Privacy & Help
 
-- Remote session payloads and notifications are end-to-end encrypted; relays see only routing IDs, timestamps, and byte counts.
-- Device keys live in Keychain; conversation caches remain strictly local on device. See [PRIVACY.md](PRIVACY.md).
-- **Resources:** [Build and signing guide](docs/PUBLIC_BUILD_GUIDE.md) · [Report a bug or request a feature](https://github.com/corral-dev/corral-apple/issues/new/choose) · [Contributing](CONTRIBUTING.md) · [CLA](CLA.md) · [Security reporting](https://github.com/corral-dev/corral-apple/security/advisories/new)
+- Remote payloads and push notifications use end-to-end encryption; relays see only routing IDs, timestamps, and byte counts.
+- Keys live in Apple Keychain; conversation caches stay strictly local on-device. See [PRIVACY.md](PRIVACY.md).
+- **Links:** [Build & signing guide](docs/PUBLIC_BUILD_GUIDE.md) · [Issues](https://github.com/corral-dev/corral-apple/issues/new/choose) · [Contributing](CONTRIBUTING.md) · [CLA](CLA.md) · [Security](https://github.com/corral-dev/corral-apple/security/advisories/new)
 
 ## Related Tools
 
 | Repository | Description |
 | :--- | :--- |
-| **[corral-tui](https://github.com/corral-dev/corral-tui)** | Local-first terminal workspace and host CLI for Claude Code, Codex, OpenCode, Cursor, Pi, and Antigravity. |
+| **[corral-tui](https://github.com/corral-dev/corral-tui)** | Local-first terminal cockpit, live TUI host, A2A messaging, workflows, and CLI. |
 | **[corral-relay](https://github.com/corral-dev/corral-relay)** | Self-hosted, end-to-end encrypted relay and APNs bridge for connecting Corral across networks. |
 | **[subswap](https://github.com/x0c/subswap)** | Check remaining quota and switch Claude Code, Codex, Cursor, Kimi Code, OpenCode, Command Code, and Antigravity accounts without logging out. |
 | **[agentsync](https://github.com/x0c/agentsync)** | Sync `AGENTS.md`, `CLAUDE.md`, skills, and MCP configs across coding agents from one local source of truth. |
@@ -220,4 +236,4 @@ Run your own [Corral relay](https://github.com/corral-dev/corral-relay#quick-sta
 
 ## License
 
-[GPL-3.0-only](LICENSE). Corral's name and floral-hat artwork follow a separate [brand policy](BRAND_POLICY.md). Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[GPL-3.0-only](LICENSE). Corral's name and floral-hat artwork follow [BRAND_POLICY.md](BRAND_POLICY.md). Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

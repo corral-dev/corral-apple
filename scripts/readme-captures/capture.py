@@ -57,11 +57,12 @@ INSTALLED_APP = Path("/Applications/Corral.app")
 DERIVED_DATA = APPLE / ".derivedData-readme"  # --source worktree only
 CAPTURE_ROOT = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "corral" / "development" / "readme-capture"
 
-# Shot name -> sessions to open, by index into demo_host.SESSIONS, plus optional extra
-# launch flags. Mac opens them side by side; iPhone opens the first one, or the session list.
+# Shot name -> sessions to open, by index into demo_host.SESSIONS, plus launch flags.
 MAC_SHOTS = {
-    "split": {"indexes": [0, 1], "extra_args": []},
-    "workflows": {"indexes": [0], "extra_args": ["-CorralInspectWorkflowsDemo"]},
+    "split": {"indexes": [0, 1], "extra_args": ["-CorralInspectChat", "-CorralInspectPromptsOpen"]},
+    "terminal": {"indexes": [0, 1], "extra_args": ["-CorralInspectTerminal", "-CorralInspectPromptsClosed"]},
+    "workflows": {"indexes": [0], "extra_args": ["-CorralInspectChat", "-CorralInspectWorkflowsDemo", "-CorralInspectPromptsClosed"]},
+    "quotas": {"indexes": [0, 1], "extra_args": ["-CorralInspectChat", "-CorralInspectPromptsClosed", "-CorralInspectQuotas"]},
 }
 IPHONE_SHOTS = {
     "sessions": {"indexes": [], "markers": ["Studio Mac", "logged out"]},
@@ -288,8 +289,7 @@ def launch_client(app: Path, run_dir: Path, pair_url: str | None, keys: list[str
     if pair_url:
         env["CORRAL_INSPECTION_PAIR_URL"] = pair_url
     args = ["-ApplePersistenceIgnoreState", "YES", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-            "-CorralInspectConversation", "-CorralInspectChat", "-CorralInspectPromptsClosed",
-            "-CorralInspectKeyWindow",
+            "-CorralInspectConversation", "-CorralInspectKeyWindow",
             "-CorralInspectDark" if appearance == "dark" else "-CorralInspectLight",
             *(extra_args or ())]
     cmd = ["open", "-n", "-g", "-F"]
@@ -497,6 +497,7 @@ def compress(path: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Capture privacy-safe README screenshots of the Corral clients.")
     parser.add_argument("--clients", default="mac,iphone", help="comma-separated: mac, iphone")
+    parser.add_argument("--shots", default="", help="comma-separated subset of Mac/iPhone shot names (default: all)")
     parser.add_argument("--appearance", choices=["light", "dark", "both"], default="both")
     parser.add_argument("--size", default="1440x900", help="Mac window size in points, WIDTHxHEIGHT")
     parser.add_argument("--out", type=Path, default=APPLE / "docs" / "screenshots")
@@ -573,7 +574,10 @@ def main() -> int:
             log(f"demo host ready with {len(info['session_keys'])} fictional sessions")
             mac_state = MacState.save(run_dir)
             mac_paired = False
+            selected_shots = {s.strip() for s in args.shots.split(",") if s.strip()} if args.shots else None
             for shot, spec in MAC_SHOTS.items():
+                if selected_shots is not None and shot not in selected_shots:
+                    continue
                 indexes = spec["indexes"]
                 extra_args = spec.get("extra_args", [])
                 keys = [info["session_keys"][i] for i in indexes]

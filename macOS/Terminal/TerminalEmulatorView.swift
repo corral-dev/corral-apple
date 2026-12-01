@@ -121,6 +121,11 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
         metalEnableAttempted = true
         do {
             try terminal.setUseMetal(true)
+            #if DEBUG
+            if InspectionLaunchOptions.forcesKeyWindowControls {
+                terminal.suspendsRenderingWhenNotVisible = false
+            }
+            #endif
             terminal.releaseBackingStoreIfIdle()
         } catch {
             #if DEBUG
@@ -209,6 +214,9 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
         terminal.subviews.compactMap { $0 as? NSScroller }.forEach { $0.isHidden = true }
         applyPalette()
         #if DEBUG
+        if InspectionLaunchOptions.forcesKeyWindowControls {
+            terminal.suspendsRenderingWhenNotVisible = false
+        }
         Self.inspectionLatest = self
         Self.startRenderLoggingIfRequested()
         #endif

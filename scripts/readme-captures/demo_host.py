@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
@@ -61,13 +62,16 @@ SESSIONS = [
     {
         "runtime": "claude", "project": "webapp", "age": 40, "title": "Fix the login race",
         "turns": [
-            ("user", "Users get logged out when two tabs refresh at the same time. Find the cause and fix it."),
-            ("assistant", "I'll trace how the session cookie is refreshed."),
+            ("user", "Users get logged out when two tabs refresh at the same time. Find the cause."),
+            ("assistant", "I'll trace how the session cookie is refreshed across concurrent requests."),
             ("tool", "Bash", {"command": "rg -n \"refreshSession\" src"}, "src/auth/session.ts:42:export async function refreshSession(req) {\nsrc/auth/middleware.ts:18:  await refreshSession(req)"),
-            ("assistant", "## Cause\n\nBoth tabs call `refreshSession()` with the same refresh token. The second request arrives after the token rotated, so the server treats it as reuse and revokes the session.\n\n## Fix\n\n- Serialize refreshes per session with a short-lived lock.\n- Return the freshly rotated token to the waiting request instead of failing it.\n\n```ts\nexport async function refreshSession(session: Session) {\n  return refreshLock.run(session.id, () => rotate(session))\n}\n```"),
-            ("user", "Looks good. Add a regression test."),
+            ("assistant", "## Cause\n\nBoth tabs call `refreshSession()` with the same refresh token. The second request arrives after rotation, so the server revokes the session.\n\n## Fix\n\n- Serialize refreshes per session with a short-lived lock.\n- Return the freshly rotated token to waiting requests.\n\n```ts\nexport async function refreshSession(session: Session) {\n  return refreshLock.run(session.id, () => rotate(session))\n}\n```"),
+            ("user", "Handle cancellation and cache errors cleanly in finally."),
+            ("assistant", "Updated `refreshLock.run` so waiter queues release in `finally` and failed rotations clear immediately instead of poisoning retries."),
+            ("user", "Add a regression test for concurrent tab refreshes."),
             ("tool", "Bash", {"command": "npm test -- auth"}, "PASS  tests/auth/refresh.test.ts\n  ✓ concurrent refreshes keep the session (38 ms)\n\nTests: 24 passed, 24 total"),
-            ("assistant", "Added `concurrent refreshes keep the session`. It failed before the fix and passes now; the full auth suite is green."),
+            ("user", "Summarize what passed before handoff to Codex review."),
+            ("assistant", "Added `concurrent refreshes keep the session` and verified all 24 auth tests pass. Ready for Codex review."),
         ],
     },
     {
@@ -209,10 +213,11 @@ def _pi_rows(sid: str, cwd: str, title: str, turns: list, start: float) -> list[
     return rows
 
 
-def write_fixtures(home: Path) -> list[str]:
-    """Write every sample session in its runtime's native layout; return session keys."""
+def write_fixtures(home: Path) -> tuple[list[str], dict[str, Path]]:
+    """Write every sample session in its runtime's native layout; return session keys & paths."""
     now = time.time()
     keys: list[str] = []
+    paths: dict[str, Path] = {}
     codex_index: list[dict] = []
     for spec in SESSIONS:
         cwd = home / "work" / spec["project"]
@@ -236,10 +241,205 @@ def write_fixtures(home: Path) -> list[str]:
             stamp = _iso(start).replace(":", "-").replace(".", "-")
             path = home / ".pi" / "agent" / "sessions" / slug / f"{stamp}_{sid}.jsonl"
             _write_jsonl(path, _pi_rows(sid, str(cwd), spec["title"], spec["turns"], start), end)
-        keys.append(f"{runtime}:{sid}")
+        key = f"{runtime}:{sid}"
+        keys.append(key)
+        paths[key] = path
     if codex_index:
         _write_jsonl(home / ".codex" / "session_index.jsonl", codex_index, now)
-    return keys
+    return keys, paths
+
+
+def _install_fake_subswap(home: Path) -> Path:
+    """Provide a fictional read-only `subswap` binary for isolated quota captures."""
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    subswap = bin_dir / "subswap"
+    script = """#!/usr/bin/env python3
+import json, sys
+from datetime import datetime, timedelta, timezone
+
+if sys.argv[1:2] == ["--version"]:
+    print("subswap 1.17.2")
+    raise SystemExit(0)
+if sys.argv[1:3] == ["status", "--help"]:
+    print("Usage: subswap status [OPTIONS]")
+    print("      --json        Emit JSON")
+    print("      --no-metrics  Omit metrics")
+    raise SystemExit(0)
+if sys.argv[1:2] == ["status"]:
+    now = datetime.now(timezone.utc)
+    iso_now = now.isoformat(timespec="seconds").replace("+00:00", "Z")
+    r5h = (now + timedelta(hours=3, minutes=18)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    r7d = (now + timedelta(days=4, hours=9)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    r1h = (now + timedelta(minutes=42)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    payload = {
+        "schema_version": 1,
+        "generated_at": iso_now,
+        "daemon_running": True,
+        "stale_after_ms": 120000,
+        "auto_swap": {"enabled": False, "threshold": 0.9},
+        "warn_pct": 0.8,
+        "exhausted_pct": 1.0,
+        "provider_order": ["claude", "codex", "antigravity", "opencode", "pi"],
+        "accounts": [
+            {
+                "id": "demo-claude",
+                "provider": "claude",
+                "provider_display_name": "Claude",
+                "display_label": "demo-claude@example.com",
+                "active": True,
+                "billing": "flat",
+                "manual_only": False,
+                "fetch_state": "ready",
+                "cached_at": iso_now,
+                "quotas": [
+                    {"provider": "claude", "account_id": "demo-claude", "window": "five_hour", "used": 28, "limit": 100, "reset_at": r5h, "status": "ok", "note": ""},
+                    {"provider": "claude", "account_id": "demo-claude", "window": "seven_day", "used": 41, "limit": 100, "reset_at": r7d, "status": "ok", "note": ""},
+                ],
+            },
+            {
+                "id": "demo-codex",
+                "provider": "codex",
+                "provider_display_name": "Codex",
+                "display_label": "demo-codex@example.com",
+                "active": True,
+                "billing": "flat",
+                "manual_only": False,
+                "fetch_state": "ready",
+                "cached_at": iso_now,
+                "quotas": [
+                    {"provider": "codex", "account_id": "demo-codex", "window": "five_hour", "used": 14, "limit": 100, "reset_at": r1h, "status": "ok", "note": ""},
+                    {"provider": "codex", "account_id": "demo-codex", "window": "seven_day", "used": 32, "limit": 100, "reset_at": r7d, "status": "ok", "note": ""},
+                ],
+            },
+            {
+                "id": "demo-agy",
+                "provider": "antigravity",
+                "provider_display_name": "Antigravity",
+                "display_label": "demo-workspace@example.com",
+                "active": True,
+                "billing": "flat",
+                "manual_only": False,
+                "fetch_state": "ready",
+                "cached_at": iso_now,
+                "quotas": [
+                    {"provider": "antigravity", "account_id": "demo-agy", "window": "gemini_5h", "used": 19, "limit": 100, "reset_at": r5h, "status": "ok", "note": ""},
+                    {"provider": "antigravity", "account_id": "demo-agy", "window": "claude_5h", "used": 64, "limit": 100, "reset_at": r5h, "status": "ok", "note": ""},
+                ],
+            },
+        ],
+    }
+    print(json.dumps(payload))
+    raise SystemExit(0)
+raise SystemExit(2)
+"""
+    subswap.write_text(script)
+    subswap.chmod(0o755)
+    os.environ["CORRAL_DEPENDENCY_SUBSWAP"] = str(subswap)
+    os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+    return subswap
+
+
+def _isolate_tmux_sandbox() -> tempfile.TemporaryDirectory[str]:
+    """Point keepalive/liveness tmux sockets exclusively at a short isolated /tmp dir (parent + scan_worker)."""
+    sandbox = tempfile.TemporaryDirectory(prefix="cmux-", dir="/tmp")
+    tmux_root = sandbox.name
+    sitecustomize = Path(tmux_root) / "sitecustomize.py"
+    sitecustomize.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "_tdir = os.environ.get('CORRAL_DEMO_TMUX_DIR')\n"
+        "if _tdir:\n"
+        "    from corral import keepalive, liveness\n"
+        "    from corral.legacy_names import SOCKET_NAME\n"
+        "    _orig = keepalive.tmux_env\n"
+        "    def _iso_env(base=None):\n"
+        "        e = _orig(base)\n"
+        "        e['TMUX_TMPDIR'] = _tdir\n"
+        "        return e\n"
+        "    def _iso_exists(sock):\n"
+        "        return sock == SOCKET_NAME and (Path(_tdir) / f'tmux-{os.getuid()}' / sock).exists()\n"
+        "    keepalive.tmux_env = _iso_env\n"
+        "    liveness._socket_may_exist = _iso_exists\n"
+    )
+    os.environ["CORRAL_DEMO_TMUX_DIR"] = tmux_root
+    cur_pp = os.environ.get("PYTHONPATH", "")
+    os.environ["PYTHONPATH"] = f"{tmux_root}{os.pathsep}{cur_pp}" if cur_pp else tmux_root
+    from corral import keepalive, liveness
+    from corral.legacy_names import SOCKET_NAME
+
+    orig_tmux_env = keepalive.tmux_env
+
+    def _isolated_tmux_env(base=None):
+        env = orig_tmux_env(base)
+        env["TMUX_TMPDIR"] = tmux_root
+        return env
+
+    def _isolated_socket_exists(socket: str) -> bool:
+        return socket == SOCKET_NAME and (Path(tmux_root) / f"tmux-{os.getuid()}" / socket).exists()
+
+    keepalive.tmux_env = _isolated_tmux_env
+    liveness._socket_may_exist = _isolated_socket_exists
+    return sandbox
+
+
+def _start_live_codex_tmux(home: Path, keys: list[str], paths: dict[str, Path]) -> str | None:
+    """Launch an isolated tmux pane displaying a synthetic live Codex TUI for capture."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("tmux") or len(keys) < 2:
+        return None
+    codex_key = keys[1]
+    codex_sid = codex_key.split(":", 1)[1]
+    rollout_path = str(paths[codex_key])
+    from corral import keepalive
+
+    keepalive._ensure_config_file()
+    name = keepalive.session_name("codex", codex_sid)
+    claim_dir = home / ".cache" / "corral" / "codex-claims"
+    claim_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    claim_path = str(claim_dir / f"{codex_sid[:8]}.json")
+    tui_lines = [
+        "\033[2J\033[H",
+        "\033[1;34m╭─ >_ OpenAI Codex · gpt-5.3-codex · webapp ────╮\033[0m\n",
+        "\033[1;34m│\033[0m \033[2mpeer · [from claude:m8ay1sd7] refresh-lock\033[0m   \033[1;34m│\033[0m\n",
+        "\033[1;34m╰───────────────────────────────────────────────╯\033[0m\n\n",
+        "\033[34m•\033[0m \033[1mExplored\033[0m 2 files · src/auth/session.ts, refresh-lock.ts\n",
+        "\033[34m•\033[0m \033[1mRan\033[0m git diff --stat main\n",
+        "  \033[2msrc/auth/refresh-lock.ts | 41 +++++++++++++++++++++\033[0m\n",
+        "  \033[2msrc/auth/session.ts      | 12 ++++++------\033[0m\n\n",
+        "\033[32m✓\033[0m \033[1mTests:\033[0m 24 passed, 24 total (38 ms)\n",
+        "  \033[32m+ Waiters release in finally block on cancellation\033[0m\n",
+        "  \033[32m+ Failed rotation clears inflight cache immediately\033[0m\n\n",
+        "\033[2m──────────────────────────────────────────────────\033[0m\n",
+        "\033[1;34m›\033[0m Summarize findings back to Claude via corral\033[7m \033[0m\n",
+        "\033[2m  gpt-5.3-codex high · /work/webapp · 96% left\033[0m\033[?25l",
+    ]
+    tui_script = claim_dir / f"{codex_sid[:8]}-tui.py"
+    tui_script.write_text(
+        "import json, os, signal, sys\n"
+        f"open({claim_path!r}, 'w').write(json.dumps({{'thread_id': {codex_sid!r}, 'rollout_path': {rollout_path!r}, 'pid': os.getpid()}}))\n"
+        f"_screen = {''.join(tui_lines)!r}\n"
+        "def _draw(*_):\n"
+        "    sys.stdout.write(_screen)\n"
+        "    sys.stdout.flush()\n"
+        "_draw()\n"
+        "signal.signal(signal.SIGWINCH, _draw)\n"
+        "while True:\n"
+        "    signal.pause()\n"
+    )
+    subprocess.run(
+        [*keepalive.tmux_argv(), "new-session", "-d", "-s", name, "-x", "64", "-y", "28",
+         sys.executable, str(tui_script)],
+        env=keepalive.tmux_env(),
+        check=True,
+    )
+    for _ in range(20):
+        if Path(claim_path).is_file():
+            break
+        time.sleep(0.1)
+    return name
 
 
 def main() -> int:
@@ -247,11 +447,16 @@ def main() -> int:
     parser.add_argument("--port", type=int, required=True, help="loopback/LAN port for the demo host")
     args = parser.parse_args()
     home = _check_isolation()
-    keys = write_fixtures(home)
+    tmux_sandbox = _isolate_tmux_sandbox()
+    _install_fake_subswap(home)
+    keys, paths = write_fixtures(home)
+    live_tmux = _start_live_codex_tmux(home, keys, paths)
 
+    from corral import plugins
     from corral.remote import config as remote_config
     from corral.remote import crypto, pairing
 
+    plugins.ensure_default_official_plugins(sync_skills=False, ensure_dependencies=False)
     state = remote_config.load_state()
     state.host_name = HOST_NAME
     state.relay_enabled = False
@@ -274,6 +479,14 @@ def main() -> int:
         asyncio.run(RemoteDaemon(remote_config.load_state()).run())
     except KeyboardInterrupt:
         pass
+    finally:
+        if live_tmux:
+            import subprocess
+            from corral import keepalive
+
+            subprocess.run([*keepalive.tmux_argv(live_tmux), "kill-session", "-t", live_tmux],
+                           env=keepalive.tmux_env(), check=False)
+        tmux_sandbox.cleanup()
     return 0
 
 
