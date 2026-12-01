@@ -125,7 +125,6 @@ enum Palette {
     /// Soft Pine-tinted canvas and elevated card surfaces.
     static let pageCanvas = Color("PageCanvas")
     static let elevatedCanvas = Color("ElevatedCanvas")
-    static let sidebarSelection = Color("SidebarSelection")
 
     /// Quiet green message surfaces with neutral, appearance-matched text.
     static let userBubble = Color("UserBubble")

@@ -80,8 +80,10 @@ private struct MessageImageTile: View {
     private static let placeholderSize = CGSize(width: 200, height: 140)
 
     @State private var phase: Phase
+    #if !os(iOS)
     @State private var quickLookURL: URL?
     @State private var isOpening = false
+    #endif
     @Environment(\.displayScale) private var displayScale
 
     init(
@@ -110,7 +112,9 @@ private struct MessageImageTile: View {
             .task(id: LoadKey(seq: seq, ref: reference.ref, tier: loader.inlineTier())) {
                 await load()
             }
+            #if !os(iOS)
             .quickLookPreview($quickLookURL)
+            #endif
     }
 
     @ViewBuilder
@@ -130,11 +134,13 @@ private struct MessageImageTile: View {
                     .resizable()
                     .interfaceFrame(width: displaySize(of: image).width, height: displaySize(of: image).height)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous))
+                    #if !os(iOS)
                     .overlay {
                         if isOpening {
                             ProgressView().tint(isUser ? userForeground : Palette.accent)
                         }
                     }
+                    #endif
             }
             .buttonStyle(PressableButtonStyle())
             .accessibilityLabel(Text(verbatim: reference.displayName))
@@ -185,8 +191,18 @@ private struct MessageImageTile: View {
         }
     }
 
-    /// User-initiated: fetch the best quality and hand it to the system viewer.
+    /// User-initiated: present the floating gallery immediately on iOS (with background
+    /// full-quality upgrade) or hand a full-quality file to Quick Look on macOS.
     private func openFullImage() {
+        #if os(iOS)
+        guard case .loaded(let inlineImage) = phase else { return }
+        loader.openFullImage(
+            seq: seq,
+            ref: reference.ref,
+            name: reference.displayName,
+            previewImage: inlineImage
+        )
+        #else
         guard !isOpening else { return }
         isOpening = true
         Task {
@@ -197,6 +213,7 @@ private struct MessageImageTile: View {
                 name: reference.displayName
             )
         }
+        #endif
     }
 }
 
@@ -211,6 +228,9 @@ struct LocalEchoImagesView: View {
     @Environment(\.interfaceScale) private var interfaceScale
     let payloads: [Data]
     let isUser: Bool
+    #if os(iOS)
+    @State private var floatingPreview: FloatingImagePreviewItem?
+    #endif
 
     /// Matches `MessageImageTile`: the swap to the confirmed preview must not
     /// move the bubble or the messages below it.
@@ -219,21 +239,36 @@ struct LocalEchoImagesView: View {
 
     var body: some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: Space.sm * interfaceScale) {
-            ForEach(Array(payloads.prefix(ChatImageReference.maxPerMessage).enumerated()), id: \.offset) { _, data in
-                tile(for: data)
+            ForEach(Array(payloads.prefix(ChatImageReference.maxPerMessage).enumerated()), id: \.offset) { index, data in
+                tile(for: data, at: index)
             }
         }
+        #if os(iOS)
+        .floatingImagePreview($floatingPreview)
+        #endif
     }
 
     @ViewBuilder
-    private func tile(for data: Data) -> some View {
+    private func tile(for data: Data, at index: Int) -> some View {
         if let image = PlatformImage(data: data) {
-            Image(platformImage: image)
+            let rendered = Image(platformImage: image)
                 .resizable()
                 .interfaceFrame(width: size(of: image).width, height: size(of: image).height)
                 .clipShape(RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous))
+            #if os(iOS)
+            Button {
+                openEchoGallery(at: index)
+            } label: {
+                rendered
+            }
+            .buttonStyle(PressableButtonStyle())
+            .accessibilityLabel(Text("chat.image.sending"))
+            .accessibilityAddTraits(.isImage)
+            #else
+            rendered
                 .accessibilityLabel(Text("chat.image.sending"))
                 .accessibilityAddTraits(.isImage)
+            #endif
         } else {
             RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
                 .fill(isUser ? Palette.userBubbleForeground.opacity(0.12) : Color(.tertiarySystemFill))
@@ -249,6 +284,32 @@ struct LocalEchoImagesView: View {
                 .accessibilityLabel(Text("chat.image.sending"))
         }
     }
+
+    #if os(iOS)
+    private func openEchoGallery(at tappedIndex: Int) {
+        let bounded = Array(payloads.prefix(ChatImageReference.maxPerMessage))
+        var pages: [FloatingImagePage] = []
+        var resolvedIndex = 0
+        for (offset, data) in bounded.enumerated() {
+            guard let thumb = PlatformImage(data: data) else { continue }
+            if offset == tappedIndex { resolvedIndex = pages.count }
+            let title = String(localized: "composer.image_index \(offset + 1)")
+            let raw = data
+            pages.append(FloatingImagePage(
+                key: "echo-\(offset)",
+                title: title,
+                initialImage: thumb
+            ) {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    FloatingImagePreviewItem.decodeImage(data: raw)
+                }.value
+                return FloatingImagePreviewItem.LoadedPayload(image: decoded ?? thumb, fileURL: nil)
+            })
+        }
+        guard !pages.isEmpty else { return }
+        floatingPreview = FloatingImagePreviewItem(pages: pages, initialIndex: resolvedIndex)
+    }
+    #endif
 
     private func size(of image: PlatformImage) -> CGSize {
         // A decoded payload is in pixels; the tile lays it out in points.

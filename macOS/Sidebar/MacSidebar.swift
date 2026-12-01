@@ -544,11 +544,6 @@ struct MacSidebar: View {
             .listRowInsets(.vertical, 0)
             .listRowSeparator(.visible, edges: .bottom)
             .listRowSeparatorTint(Color(nsColor: .separatorColor).opacity(0.5), edges: .bottom)
-            .listRowBackground(
-                isRowSelected
-                    ? RoundedRectangle(cornerRadius: 8 * interfaceScale, style: .continuous).fill(Palette.sidebarSelection)
-                    : nil
-            )
             .background(NativeSidebarSelection(
                 revealSerial: workspace.navigation.host.revealKey == session.key ? pendingRevealSerial : nil,
                 isSelected: isRowSelected,

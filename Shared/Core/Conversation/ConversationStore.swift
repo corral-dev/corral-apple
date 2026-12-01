@@ -30,10 +30,11 @@ final class ConversationStore {
     private(set) var streamingDrafts: [StreamingDraft] = [] {
         didSet {
             if oldValue != streamingDrafts {
-                refreshTimeline()
+                refreshStreamingTimeline()
             }
         }
     }
+    @ObservationIgnored private var historyRowCount = 0
     @ObservationIgnored private var nextStreamSeq = -1_000_000
     @ObservationIgnored private var streamSeqByID: [String: Int] = [:]
     @ObservationIgnored private var suppressTimelineRefresh = false
@@ -51,23 +52,40 @@ final class ConversationStore {
     private func refreshTimeline() {
         guard !suppressTimelineRefresh else { return }
         userPromptsCacheSeqs = nil
-        let next = ConversationMessagePolicy.timelineItems(
-            from: visibleMessages, preserving: timelineItems, streamingDrafts: streamingDrafts
-        )
-        // Switching panes re-evaluates bodies without new data; assigning an
-        // equal array still notifies Observation and rebuilds every row.
-        let timelineChanged = next != timelineItems
-        if timelineChanged {
+        var next = ConversationMessagePolicy.timelineItems(from: visibleMessages, preserving: timelineItems)
+        historyRowCount = next.count
+        next.append(contentsOf: ConversationMessagePolicy.streamingItems(from: streamingDrafts))
+        // An equal assignment still notifies Observation and rebuilds rows.
+        if next != timelineItems {
             timelineItems = next
+            recordTimelineRefresh(changed: true)
+        } else {
+            recordTimelineRefresh(changed: false)
         }
+        refreshRunningToolFlag()
+    }
+
+    private func refreshStreamingTimeline() {
+        guard !suppressTimelineRefresh else { return }
+        // The retained history projection is unchanged; drafts only own this suffix.
+        let suffix = historyRowCount..<timelineItems.count
+        let next = ConversationMessagePolicy.streamingItems(from: streamingDrafts)
+        if !timelineItems[suffix].elementsEqual(next) {
+            timelineItems.replaceSubrange(suffix, with: next)
+            recordTimelineRefresh(changed: true)
+        } else {
+            recordTimelineRefresh(changed: false)
+        }
+    }
+
+    private func recordTimelineRefresh(changed: Bool) {
         #if DEBUG
-        if timelineChanged {
+        if changed {
             ConversationStore.timelineRebuilds &+= 1
         } else {
             ConversationStore.timelineSkips &+= 1
         }
         #endif
-        refreshRunningToolFlag()
     }
 
     /// Whether any message carries a running non-question tool. ChatView reads

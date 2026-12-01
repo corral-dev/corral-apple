@@ -34,6 +34,7 @@ struct MacPendingPaneView: View {
             .modifier(MacPaneReorderHandle(key: pending.key))
             .background(headerSurface)
         }
+        .background(Palette.pageCanvas)
         .contentShape(Rectangle())
         .onTapGesture { workspace.focus(pending.key) }
         .modifier(MacPaneMoveActions(key: pending.key))

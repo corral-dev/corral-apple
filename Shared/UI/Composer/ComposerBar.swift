@@ -61,6 +61,9 @@ struct ComposerBar: View {
     @State private var macFocusTrigger = 0
     @State private var recall = ComposerHistory()
     @State private var quickLookURL: URL?
+    #if os(iOS)
+    @State private var floatingPreview: FloatingImagePreviewItem?
+    #endif
     @State private var openingImageID: UUID?
     @State private var previewFailed = false
     @State private var attachmentError: String?
@@ -139,6 +142,9 @@ struct ComposerBar: View {
             .onChange(of: focused) { _, isFocused in onFocusChange?(isFocused) }
             #endif
             .quickLookPreview($quickLookURL)
+            #if os(iOS)
+            .floatingImagePreview($floatingPreview)
+            #endif
             .onChange(of: quickLookURL) { oldURL, newURL in
                 if let oldURL, oldURL != newURL {
                     DraftImagePreview.remove(oldURL)
@@ -159,6 +165,9 @@ struct ComposerBar: View {
                 openingImageID = nil
                 if let quickLookURL { DraftImagePreview.remove(quickLookURL) }
                 quickLookURL = nil
+                #if os(iOS)
+                floatingPreview = nil
+                #endif
             }
             #if DEBUG
             .onChange(of: inspectionSubmitRequest) { _, request in
@@ -172,12 +181,17 @@ struct ComposerBar: View {
                 let inspectImage = arguments.contains("-CorralInspectDraftImage")
                 let inspectFile = arguments.contains("-CorralInspectDraftFile")
                 guard inspectImage || inspectFile else { return }
-                if attachments.isEmpty, let fixture = DraftImageInspection.attachment() {
-                    attachments = [fixture]
-                    if arguments.contains("-CorralInspectDraftImageOpen") {
-                        try? await Task.sleep(for: .milliseconds(600))
-                        guard !Task.isCancelled else { return }
-                        openImagePreview(fixture)
+                if attachments.isEmpty {
+                    let fixtures = arguments.contains("-CorralInspectDraftMultiImage")
+                        ? DraftImageInspection.attachments()
+                        : [DraftImageInspection.attachment()].compactMap { $0 }
+                    if let first = fixtures.first {
+                        attachments = fixtures
+                        if arguments.contains("-CorralInspectDraftImageOpen") {
+                            try? await Task.sleep(for: .milliseconds(600))
+                            guard !Task.isCancelled else { return }
+                            openImagePreview(first)
+                        }
                     }
                 }
                 if inspectFile, fileAttachments.isEmpty {
@@ -495,6 +509,42 @@ struct ComposerBar: View {
     }
 
     private func openImagePreview(_ item: DraftImageAttachment) {
+        #if os(iOS)
+        clearFocus()
+        let initialIndex = attachments.firstIndex(where: { $0.id == item.id }) ?? 0
+        let tempBox = DraftPreviewCleanupBox()
+        let pages: [FloatingImagePage] = attachments.enumerated().map { index, attachment in
+            let title = String(localized: "composer.image_index \(index + 1)")
+            let base64 = attachment.base64
+            let preview = attachment.preview
+            return FloatingImagePage(
+                key: attachment.id.uuidString,
+                title: title,
+                initialImage: preview
+            ) {
+                async let fileURL = DraftImagePreview.prepare(base64: base64)
+                async let decoded = Task.detached(priority: .userInitiated) {
+                    guard let data = Data(base64Encoded: base64) else { return nil as UIImage? }
+                    return FloatingImagePreviewItem.decodeImage(data: data)
+                }.value
+                let preparedURL = await fileURL
+                let fullImage = await decoded
+                if Task.isCancelled {
+                    if let preparedURL { DraftImagePreview.remove(preparedURL) }
+                    return nil
+                }
+                if let preparedURL { tempBox.urls.append(preparedURL) }
+                return FloatingImagePreviewItem.LoadedPayload(image: fullImage, fileURL: preparedURL)
+            }
+        }
+        floatingPreview = FloatingImagePreviewItem(
+            pages: pages,
+            initialIndex: initialIndex,
+            onDismiss: {
+                tempBox.cleanUp()
+            }
+        )
+        #else
         guard openingImageID == nil else { return }
         openingImageID = item.id
         Task {
@@ -515,9 +565,44 @@ struct ComposerBar: View {
                 previewFailed = true
             }
         }
+        #endif
     }
 
     private func openFilePreview(_ item: DraftFileAttachment) {
+        #if os(iOS)
+        if FloatingImagePreviewItem.isPreviewableImage(filename: item.name) {
+            clearFocus()
+            let imageFiles = fileAttachments.filter { FloatingImagePreviewItem.isPreviewableImage(filename: $0.name) }
+            let initialIndex = imageFiles.firstIndex(where: { $0.id == item.id }) ?? 0
+            let tempBox = DraftPreviewCleanupBox()
+            let pages: [FloatingImagePage] = imageFiles.map { file in
+                let initial = FloatingImagePreviewItem.decodeImage(data: file.data)
+                let name = file.name
+                let data = file.data
+                return FloatingImagePage(
+                    key: file.id.uuidString,
+                    title: name,
+                    initialImage: initial
+                ) {
+                    let preparedURL = await DraftImagePreview.prepareFile(name: name, data: data)
+                    if Task.isCancelled {
+                        if let preparedURL { DraftImagePreview.remove(preparedURL) }
+                        return nil
+                    }
+                    if let preparedURL { tempBox.urls.append(preparedURL) }
+                    return FloatingImagePreviewItem.LoadedPayload(image: initial, fileURL: preparedURL)
+                }
+            }
+            floatingPreview = FloatingImagePreviewItem(
+                pages: pages,
+                initialIndex: initialIndex,
+                onDismiss: {
+                    tempBox.cleanUp()
+                }
+            )
+            return
+        }
+        #endif
         guard openingImageID == nil else { return }
         openingImageID = item.id
         Task {
@@ -804,6 +889,20 @@ enum ComposerAttachmentSource {
         [UTType.rtf, .rtfd, .html].contains { provider.hasItemConformingToTypeIdentifier($0.identifier) }
     }
 }
+
+#if os(iOS)
+@MainActor
+private final class DraftPreviewCleanupBox {
+    var urls: [URL] = []
+
+    func cleanUp() {
+        for url in urls {
+            DraftImagePreview.remove(url)
+        }
+        urls.removeAll()
+    }
+}
+#endif
 
 #if os(macOS)
 private extension NSTextView {

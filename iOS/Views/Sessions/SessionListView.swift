@@ -36,6 +36,7 @@ struct SessionSplitContext {
 struct SessionListView: View {
     static let listRecheckInterval = HostSessionFeed.listRecheckInterval
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var appModel
     @Environment(MobileTerminalSessions.self) private var terminals
 
@@ -43,6 +44,11 @@ struct SessionListView: View {
     /// Shared live list plumbing (also drives the Mac sidebar).
     @State private var feed: HostSessionFeed
     private var listStore: SessionListStore { feed.listStore }
+    /// Unified plain-list canvas: pure white in light mode and deep obsidian
+    /// `PageCanvas` in dark mode across filters, rows, headers, and empty tail.
+    private var listBackground: Color {
+        colorScheme == .dark ? Palette.pageCanvas : Palette.elevatedCanvas
+    }
     private var isLoading: Bool { feed.isLoading }
     private var loadError: String? { feed.loadError }
 
@@ -151,6 +157,7 @@ struct SessionListView: View {
                             Label(loadError, systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.secondary)
                                 .font(.footnote)
+                                .listRowBackground(listBackground)
                         }
                     }
                     ForEach(sections) { section in
@@ -165,6 +172,7 @@ struct SessionListView: View {
                                         onDelete: { target in Task { await deleteSession(target) } },
                                         contextActions: contextActions(for: session)
                                     )
+                                    .listRowBackground(listBackground)
                                     .onAppear { listStore.rememberOpened(session) }
                                 }
                             }
@@ -177,7 +185,6 @@ struct SessionListView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .background(Palette.elevatedCanvas)
                 .contentMargins(.top, Space.sm, for: .scrollContent)
                 .contentMargins(.bottom, searchBarClearance, for: .scrollContent)
                 .listSectionSpacing(Space.sm)
@@ -233,6 +240,7 @@ struct SessionListView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(listBackground)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(
             text: Bindable(listStore).searchQuery,
@@ -507,6 +515,7 @@ struct SessionListView: View {
                     ) {
                         FulltextResultRow(session: row.session, match: row.match)
                     }
+                    .listRowBackground(listBackground)
                     .onAppear { retainSearchResult(row.session) }
                 }
                 if let result = fulltext.result, result.total > result.matches.count {
@@ -515,9 +524,11 @@ struct SessionListView: View {
                         .foregroundStyle(.secondary)
                         .listRowInsets(SessionListLayout.rowInsets)
                         .listRowSeparator(.hidden)
+                        .listRowBackground(listBackground)
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .contentMargins(.top, Space.sm, for: .scrollContent)
             .contentMargins(.bottom, searchBarClearance, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)

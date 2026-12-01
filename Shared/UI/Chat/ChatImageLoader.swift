@@ -77,8 +77,14 @@ final class ChatImageLoader {
     /// Bumped when an inline image arrives or definitively fails, so the
     /// bubble can replace its placeholder or drop the attachment.
     private(set) var revision = 0
-    /// Quick Look target opened from an inline image attachment.
+    /// Quick Look target opened from an inline image attachment (macOS).
     var previewURL: URL?
+    #if os(iOS)
+    /// Floating gesture viewer target opened from an inline or mention image attachment (iOS/iPadOS).
+    var floatingPreview: FloatingImagePreviewItem?
+    /// Supplies ordered conversation messages so swiping left/right traverses all conversation images.
+    @ObservationIgnored var visibleMessagesProvider: (() -> [RichMessage])?
+    #endif
     private var failedRefs: Set<String> = []
     #if DEBUG
     /// Inspection-only local bitmap for the production chat path; Release and
@@ -332,7 +338,7 @@ final class ChatImageLoader {
             ) { [weak self] in
                 let fallback = (candidate.ref as NSString).lastPathComponent
                 let name = candidate.alt.isEmpty ? fallback : candidate.alt
-                self?.openFullImage(seq: seq, ref: candidate.ref, name: name)
+                self?.openFullImage(seq: seq, ref: candidate.ref, name: name, previewImage: hit)
             }
             if grouped[candidate.insertionAt] == nil {
                 insertionOffsets.append(candidate.insertionAt)
@@ -372,12 +378,88 @@ final class ChatImageLoader {
         return AttributedString(output)
     }
 
-    func openFullImage(seq: Int, ref: String, name: String) {
+    func openFullImage(seq: Int, ref: String, name: String, previewImage: PlatformImage? = nil) {
+        #if os(iOS)
+        let tier = inlineTier()
+        let tappedInitial = previewImage ?? cachedImage(seq: seq, ref: ref, tier: tier)
+        let (pages, initialIndex) = buildConversationGallery(
+            tappedSeq: seq,
+            tappedRef: ref,
+            tappedName: name,
+            tappedImage: tappedInitial,
+            tier: tier
+        )
+        floatingPreview = FloatingImagePreviewItem(pages: pages, initialIndex: initialIndex)
+        #else
         Task { [weak self] in
             guard let self else { return }
             self.previewURL = await self.fullImageFile(seq: seq, ref: ref, name: name)
         }
+        #endif
     }
+
+    #if os(iOS)
+    private func buildConversationGallery(
+        tappedSeq: Int,
+        tappedRef: String,
+        tappedName: String,
+        tappedImage: PlatformImage?,
+        tier: ChatImageTier
+    ) -> (pages: [FloatingImagePage], initialIndex: Int) {
+        let messages = visibleMessagesProvider?() ?? []
+        var pages: [FloatingImagePage] = []
+        var tappedIndex: Int?
+
+        for message in messages where message.seq > 0 {
+            guard let text = message.text, !text.isEmpty else { continue }
+            let refs = ChatImageReferenceCache.references(in: text)
+            for reference in refs {
+                let isTapped = (message.seq == tappedSeq && reference.ref == tappedRef)
+                if failedRefs.contains("\(message.seq)|\(reference.ref)") && !isTapped {
+                    continue
+                }
+                let cached = cachedImage(seq: message.seq, ref: reference.ref, tier: tier)
+                if reference.kind == .mention && cached == nil && !isTapped {
+                    continue
+                }
+                if isTapped {
+                    tappedIndex = pages.count
+                }
+                let pageSeq = message.seq
+                let pageRef = reference.ref
+                let pageName = isTapped && !tappedName.isEmpty ? tappedName : reference.displayName
+                pages.append(FloatingImagePage(
+                    key: "\(pageSeq)|\(pageRef)",
+                    title: pageName,
+                    initialImage: isTapped ? (tappedImage ?? cached) : cached
+                ) { [weak self] in
+                    await self?.fullImagePayload(seq: pageSeq, ref: pageRef, name: pageName)
+                })
+            }
+        }
+
+        if let tappedIndex {
+            return (pages, tappedIndex)
+        }
+
+        let fallback = FloatingImagePage(
+            key: "\(tappedSeq)|\(tappedRef)",
+            title: tappedName,
+            initialImage: tappedImage
+        ) { [weak self] in
+            await self?.fullImagePayload(seq: tappedSeq, ref: tappedRef, name: tappedName)
+        }
+        return ([fallback], 0)
+    }
+
+    func fullImagePayload(seq: Int, ref: String, name: String) async -> FloatingImagePreviewItem.LoadedPayload? {
+        guard let url = await fullImageFile(seq: seq, ref: ref, name: name) else { return nil }
+        let decoded = await Task.detached(priority: .userInitiated) {
+            FloatingImagePreviewItem.decodeImage(from: url)
+        }.value
+        return FloatingImagePreviewItem.LoadedPayload(image: decoded, fileURL: url)
+    }
+    #endif
 
     private static var displayScale: CGFloat {
         #if canImport(UIKit)

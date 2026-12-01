@@ -43,7 +43,7 @@ struct ComposerFollowUpQueueView: View {
         }
         .background {
             if reduceTransparency {
-                cardShape.fill(Color(.secondarySystemGroupedBackground))
+                cardShape.fill(Palette.elevatedCanvas)
             } else {
                 cardShape.fill(.regularMaterial)
             }

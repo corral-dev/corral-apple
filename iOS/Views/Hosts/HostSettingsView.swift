@@ -262,7 +262,7 @@ struct SessionTextSizeSettingsView: View {
                 .padding(Space.base)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Palette.pageCanvas)
 
             VStack(spacing: Space.sm) {
                 scaleLabel
@@ -297,7 +297,7 @@ struct SessionTextSizeSettingsView: View {
         .environment(\.sessionTextScale, activeScale)
         .navigationTitle("settings.session_text_size")
         .navigationBarTitleDisplayMode(.inline)
-        .background(Color(.systemGroupedBackground))
+        .background(Palette.pageCanvas)
     }
 
     @ViewBuilder

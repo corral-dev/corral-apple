@@ -77,7 +77,7 @@ struct NewSessionSheet: View {
                 .frame(maxWidth: 600, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Palette.pageCanvas)
             .navigationTitle("session.new.title")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: NewSessionRoute.self) { _ in

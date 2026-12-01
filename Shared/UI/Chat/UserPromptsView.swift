@@ -38,7 +38,7 @@ struct UserPromptsView: View {
                     }
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Palette.pageCanvas)
             .navigationTitle("session.detail.user_prompts")
             .inlineNavigationTitle()
             .toolbar {

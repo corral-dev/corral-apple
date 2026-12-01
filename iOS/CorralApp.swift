@@ -5,7 +5,7 @@ import UserNotifications
 @main
 struct CorralApp: App {
     @UIApplicationDelegateAdaptor(CorralAppDelegate.self) private var appDelegate
-    @State private var appModel = AppModel()
+    @State private var appModel: AppModel
     /// Ticket already routed for the pending tap. A new ticket replaces the
     /// notification path with the tapped host; repeats of the routed ticket no-op.
     @State private var routedTicket: UInt64?

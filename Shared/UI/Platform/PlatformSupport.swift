@@ -20,12 +20,12 @@ extension NSColor {
     static let systemGroupedBackground = NSColor(named: "PageCanvas") ?? .textBackgroundColor
     static let secondarySystemGroupedBackground = NSColor(named: "ElevatedCanvas") ?? NSColor(name: nil) { appearance in
         appearance.isDark
-            ? NSColor(srgbRed: 0.118, green: 0.141, blue: 0.133, alpha: 1)
+            ? NSColor(srgbRed: 0.118, green: 0.129, blue: 0.153, alpha: 1)
             : NSColor(srgbRed: 0.949, green: 0.965, blue: 0.957, alpha: 1)
     }
     static let tertiarySystemGroupedBackground = NSColor(name: nil) { appearance in
         appearance.isDark
-            ? NSColor(srgbRed: 0.149, green: 0.176, blue: 0.165, alpha: 1)
+            ? NSColor(srgbRed: 0.153, green: 0.169, blue: 0.196, alpha: 1)
             : NSColor(srgbRed: 0.918, green: 0.941, blue: 0.929, alpha: 1)
     }
     static let tertiarySystemBackground = secondarySystemGroupedBackground

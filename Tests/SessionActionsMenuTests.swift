@@ -186,7 +186,7 @@ final class SessionActionsMenuTests: XCTestCase {
             sessionID: "631fad3d-fc68-43cf-9342-7b0f33af7a65",
             title: "demo"
         )
-        XCTAssertEqual(normal.resolvedCorralID, "ccm7k4bh")
+        XCTAssertEqual(normal.resolvedCorralID, "claude:m7k4bhmg")
 
         let provisional = SessionSummary(
             key: "claude:tmp",

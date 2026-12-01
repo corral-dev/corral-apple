@@ -232,7 +232,7 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
     /// Without this each frame sent its own mark-read RPC.
     @State private var lastReadAck = Date.distantPast
 
-    var body: some View {
+    private var measuredTimeline: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
                 header
@@ -242,7 +242,7 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
             .chatReadableColumn()
             .nativeOverlayScrollers()
             #if os(iOS)
-            .installChatPinchZoom()
+            .installChatScrollInteractions(onScrollToTop: scrollToHistoryTop)
             #endif
         }
         #if os(macOS)
@@ -336,6 +336,10 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
             if isUserScrolling, !latestPending, followsLatest != state.nearBottom { followsLatest = state.nearBottom }
             loadEarlierIfReading()
         }
+    }
+
+    var body: some View {
+        measuredTimeline
         .onChange(of: onPullToLoadEarlier == nil) { _, _ in
             loadEarlierIfReading()
         }
@@ -426,6 +430,21 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         withTransaction(transaction, body)
     }
 
+    #if os(iOS)
+    private func scrollToHistoryTop() {
+        // UIKit delivered the status-bar intent. Let the same SwiftUI position
+        // own its landing instead of also running UIKit's offset animation.
+        jumpGeneration += 1
+        isJumping = false
+        latestPending = false
+        followsLatest = false
+        userHasScrolled = true
+        autoLoadHeld = false
+        withoutAnimation { position.scrollTo(edge: .top) }
+        loadEarlierIfReading()
+    }
+    #endif
+
     private func loadEarlierIfReading() {
         guard let load = onPullToLoadEarlier, !isAutoLoading, !autoLoadHeld, !isJumping,
               ChatAutoLoadEarlierPolicy.shouldLoad(
@@ -435,10 +454,16 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
                   userHasScrolled: userHasScrolled
               ) else { return }
         isAutoLoading = true
-        // Keep the row the reader is looking at in place once older rows land above it.
+        #if os(macOS)
         let anchor = followsLatest ? nil : topVisibleID
+        #endif
         Task { @MainActor in
             let loaded = await load()
+            #if os(iOS)
+            // Use the last visible row before the prepend lays out. The reader
+            // can reach a different row (or return to latest) during the fetch.
+            let anchor = followsLatest || isJumping ? nil : topVisibleID
+            #endif
             if loaded, let anchor {
                 withoutAnimation { position.scrollTo(id: anchor, anchor: .top) }
             }
@@ -521,7 +546,7 @@ private struct CompatibleChatScrollView<Header: View, Content: View>: View {
                 }
                 .scrollTargetLayout()
                 #if os(iOS)
-                .installChatPinchZoom()
+                .installChatScrollInteractions()
                 #endif
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                     contentHeight = $0

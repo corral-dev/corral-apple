@@ -520,7 +520,14 @@ struct SessionDetailView: View {
             fileLoader = ChatFileLoader(client: appModel.client, hostID: hostID, sessionKey: session.key)
         }
         #endif
-        if let conversationStore { return conversationStore }
+        if let conversationStore {
+            #if os(iOS)
+            imageLoader?.visibleMessagesProvider = { [weak conversationStore] in
+                conversationStore?.visibleMessages ?? []
+            }
+            #endif
+            return conversationStore
+        }
         let client = appModel.client
         let conv = ConversationStore(
             sessionKey: session.key,
@@ -529,6 +536,11 @@ struct SessionDetailView: View {
             attention: session.attention,
             hostID: hostID
         )
+        #if os(iOS)
+        imageLoader?.visibleMessagesProvider = { [weak conv] in
+            conv?.visibleMessages ?? []
+        }
+        #endif
         if let metadataStore {
             conv.onSessionMetadata = { summary, revision in
                 metadataStore.applySessionEvent(summary, revision: revision)
@@ -568,9 +580,9 @@ struct SessionDetailView: View {
 
     private var pageBackground: Color {
         #if os(iOS)
-        isShowingAgentTerminal ? activeTerminalBackgroundRGB.swiftUIColor : Color(.systemGroupedBackground)
+        isShowingAgentTerminal ? activeTerminalBackgroundRGB.swiftUIColor : Palette.pageCanvas
         #else
-        Color(.systemGroupedBackground)
+        Palette.pageCanvas
         #endif
     }
 
@@ -691,6 +703,17 @@ struct SessionDetailView: View {
                     }
                 }
             ))
+            #if os(iOS)
+            .floatingImagePreview(Binding(
+                get: { fileLoader?.floatingImagePreview ?? imageLoader?.floatingPreview },
+                set: { value in
+                    if value == nil {
+                        fileLoader?.floatingImagePreview = nil
+                        imageLoader?.floatingPreview = nil
+                    }
+                }
+            ))
+            #endif
             #if os(iOS)
             .fullScreenCover(item: Binding(
                 get: { fileLoader?.markdownPresentation },

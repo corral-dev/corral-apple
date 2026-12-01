@@ -50,6 +50,7 @@ let package = Package(
                 "ChatScrollMomentumTests.swift",
                 "ChatTopAlignmentLayoutTests.swift",
                 "ChatWorkingLayoutTests.swift",
+                "FloatingImagePreviewTests.swift",
                 "HostConnectionTests.swift",
                 "MessageBubbleLayoutTests.swift",
                 "NewSessionChoiceLayoutTests.swift",

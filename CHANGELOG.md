@@ -6,6 +6,22 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.8 (202) / iPhone 1.0.230 (256)
+
+### English
+
+- Refine dark mode with clean cool-charcoal surfaces, crisp emerald accents, and restored pure-white light bubbles, unifying canvas backgrounds across the composer, Mac pane footers, and Agent TUI.
+- iPhone and iPad: replace QuickLook with a floating gesture image viewer supporting pinch-to-zoom, drag-to-dismiss, and horizontal swiping across multiple images.
+- iPhone and iPad: keep status-bar jumps to the top anchored in conversation history without snapping back on live updates, and reduce launch and streaming overhead.
+- Mac: preserve native inset selection pills in the sidebar, unify Corral session IDs onto `<runtime>:<8-char>`, and refresh README capability showcases.
+
+### 简体中文
+
+- 优化暗色模式为干净无偏绿的微冷深炭灰底面与清透翠绿点缀，恢复浅色模式纯白消息气泡，并统一输入框、Mac 分屏底栏与 Agent TUI 的画布底色。
+- iPhone 和 iPad：以悬浮手势看图器替代系统 QuickLook，支持双指缩放、下拉关闭及多图左右滑动切换。
+- iPhone 和 iPad：点击状态栏回到顶部浏览历史时保持位置稳定、不被新消息拉回底部，并降低启动与实时流式渲染开销。
+- Mac：恢复侧栏原生内缩选中胶囊边距，将会话引用 ID 统一为 `<runtime>:<8位短码>`，并更新 README 能力演示截图。
+
 ## Mac 1.0.7 (201) / iPhone 1.0.229 (250)
 
 ### English

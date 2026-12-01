@@ -59,7 +59,7 @@ struct QuestionPolishFixtureView: View {
             }
             .interfacePadding(Space.base)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(Palette.pageCanvas)
     }
 }
 #endif

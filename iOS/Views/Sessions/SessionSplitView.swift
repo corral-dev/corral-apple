@@ -534,7 +534,7 @@ private struct SessionSplitView: View {
                 .foregroundStyle(Palette.onAccent)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGroupedBackground))
+            .background(Palette.pageCanvas)
             .navigationBarTitleDisplayMode(.inline)
         } else if let route = selection,
                   let pending = pendingNotificationRequest,
@@ -556,7 +556,7 @@ private struct SessionSplitView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGroupedBackground))
+            .background(Palette.pageCanvas)
             .navigationTitle(pending.title ?? "")
             .navigationBarTitleDisplayMode(.inline)
         } else {
@@ -569,7 +569,7 @@ private struct SessionSplitView: View {
                     .foregroundStyle(Palette.onAccent)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGroupedBackground))
+            .background(Palette.pageCanvas)
         }
     }
 }

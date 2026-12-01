@@ -227,6 +227,7 @@ struct MacPaneView: View {
                 showingWorkflowID: $showingWorkflowID,
                 onSelectWorkflow: { showingWorkflowID = $0 }
             )
+            .background(Palette.pageCanvas)
         }
         #if DEBUG
         .onChange(of: sessionWorkflows.first?.wfID, initial: true) { _, firstWF in

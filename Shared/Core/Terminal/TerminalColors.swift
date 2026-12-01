@@ -59,25 +59,33 @@ nonisolated struct TerminalColorScheme: Sendable {
     var backgroundRGB: TerminalRGB { TerminalRGB(background) }
     var foregroundRGB: TerminalRGB { TerminalRGB(foreground) }
 
+    #if os(macOS)
+    private static let darkBackground: RGB = (21, 23, 27)      // #15171B (Mac PageCanvas dark)
+    private static let lightBackground: RGB = (250, 251, 251)  // #FAFBFB (Mac PageCanvas light)
+    #else
+    private static let darkBackground: RGB = (14, 16, 19)      // #0E1013 (iOS PageCanvas dark)
+    private static let lightBackground: RGB = (239, 243, 241)  // #EFF3F1 (iOS PageCanvas light)
+    #endif
+
     static let dark = TerminalColorScheme(
-        background: (20, 23, 31),
-        foreground: (232, 235, 240),
+        background: darkBackground,
+        foreground: (225, 228, 232),
         ansi: [
-            (32, 37, 48), (242, 82, 82), (62, 214, 114), (245, 200, 66),
-            (74, 148, 255), (212, 116, 255), (46, 212, 224), (206, 212, 222),
-            (114, 122, 138), (255, 117, 117), (104, 240, 152), (255, 222, 107),
-            (122, 179, 255), (232, 158, 255), (107, 238, 247), (255, 255, 255),
+            (32, 36, 42), (242, 82, 82), (62, 214, 114), (245, 200, 66),
+            (74, 148, 255), (212, 116, 255), (46, 212, 224), (198, 204, 212),
+            (114, 121, 132), (255, 117, 117), (104, 240, 152), (255, 222, 107),
+            (122, 179, 255), (232, 158, 255), (107, 238, 247), (242, 244, 247),
         ]
     )
 
     static let light = TerminalColorScheme(
-        background: (255, 255, 255),
-        foreground: (24, 28, 34),
+        background: lightBackground,
+        foreground: (34, 41, 38),
         ansi: [
-            (31, 36, 44), (209, 47, 47), (22, 138, 62), (178, 114, 0),
-            (26, 102, 224), (158, 66, 212), (10, 132, 148), (207, 214, 223),
-            (110, 119, 133), (235, 68, 68), (30, 168, 79), (209, 138, 0),
-            (48, 128, 250), (184, 88, 238), (16, 158, 176), (242, 244, 248),
+            (44, 51, 48), (209, 47, 47), (22, 138, 62), (178, 114, 0),
+            (26, 102, 224), (158, 66, 212), (10, 132, 148), (195, 203, 199),
+            (110, 119, 115), (235, 68, 68), (30, 168, 79), (209, 138, 0),
+            (48, 128, 250), (184, 88, 238), (16, 158, 176), (224, 230, 227),
         ]
     )
 

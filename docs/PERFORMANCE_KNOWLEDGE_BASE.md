@@ -9,6 +9,7 @@ Also covers native Mac split resizing and sidebar switching, including measured 
 - [会话列表首屏](#会话列表首屏)
 - [对话尾部缓存](#对话尾部缓存重开--换网--离线)
 - [高频事件处理](#高频事件处理)
+- [Mobile launch and stream projection](#mobile-launch-and-stream-projection)
 - [Capped message scrolling](#capped-message-scrolling-owner-report-2026-10-27)
 - [Main-thread budget](#main-thread-budget-2026-10-05)
 - [Mac conversation width reflow](#mac-conversation-width-reflow-owner-ruling-2026-11-16)
@@ -290,6 +291,17 @@ These rules follow Swift's actor reentrancy: state can change across `await`, an
 - 合并消息时按稳定序号去重后统一排序，禁止对服务端一批消息逐条插入并逐条排序。序号重复必须后到覆盖先到，禁止用「键必须唯一」的建表方式——重复键会直接闪退。本地负序号气泡按发出时的最新正式序号锚定插入（`localAfterSeq`），禁止「全部正式在前、全部本地在后」——助手正式回复先到时会把用户刚发的话甩到末尾；退出重进只剩正式消息时顺序又正常，正是这一症状。
 - 对话气泡 Markdown 必须走有上限与缓存的解析（`ChatMarkdown`）：完整语法（含标题/列表/表格）仍在有界同步路径上完成，并缓存结果；禁止在 `body` 里对任意长度正文反复同步 `AttributedString(markdown:)`，也禁止为「更全语法」引入第三方库却仍无上限。超长正文改纯文本；否则场景刷新会卡满主线程，触发 `0x8BADF00D` watchdog 杀进程。
 - 终端画布的默认背景只画一次；默认空白格不创建文本布局或背景填充。带背景、反色、下划线或真实字符的格子仍须完整绘制，不能以性能名义丢失终端语义。
+
+## Mobile launch and stream projection
+
+- iOS creates one root `AppModel` in `CorralApp.init`, after registering the notification delegate. Do not also initialize the `@State` declaration: Swift evaluates that default even when the initializer replaces it, repeating preference/cache reads and scheduling setup work for a discarded model. The Mac app already initializes its root model once.
+- A draft-only event updates only the synthetic message suffix of `ConversationStore.timelineItems`. The prefix can contain both official history and local sends; its ordering, tool-group IDs, prompt projection and running-tool flag do not depend on a draft. A batch that changes history still refreshes the prefix and the latest draft suffix together before publishing, including official-message reconciliation, pagination and resets. Blank or metadata-only draft changes do not publish an unchanged timeline. This is Corral's presentation projection; it changes neither SessKit's history contract nor the remote protocol.
+
+`ConversationStreamingTests.testLongHistoryStreamBurst` times 240 deltas against 300 preloaded messages. Timing starts after payload and history construction and stops before checking the final draft and full unchanged prefix. Run the test three times against each revision on the same iOS simulator. On the same iOS 27.1 iPhone Duo simulator in Debug, the three baseline runs at `3f7a6f5` took 8.74, 8.82 and 9.26 seconds; the optimized runs at `2602780` took 1.09, 1.10 and 1.88 ms. The simulator passed all 21 streaming cases (seven cases × three iterations). The portable Debug suite passed 597 XCTest and 26 Swift Testing cases. Initial simulator build-and-test attempts reported test-runner SIGKILL, so timing and coverage come from successful `test-without-building` runs of the already-built artifacts. This measures client-side conversation projection, not Markdown rendering, network latency, frame rate or physical iPhone performance. Apple’s [SwiftUI performance session](https://developer.apple.com/videos/play/wwdc2025/306/) describes the separate view-update and hitch measurements.
+
+The wire-backed regression checks two live draft IDs, an invisible revision-only update, a blank replacement, a real message arriving during streaming, clear, and reset. On the baseline the prompt projection recomputes on a draft-only update; the regression fails on that extra recomputation. The optimized test keeps the existing prompt cache until history changes and still publishes the right text and identifiers.
+
+The signed Release artifacts were produced from `2602780` with local build-number overrides. Mac 1.0.7 (202) was installed, opened and read back with the local data channel ready. The optimized simulator app launched through the default route and displayed its session list; its existing Debug long-message fixture also rendered correctly in a fresh frame. iOS 1.0.229 (253) was uploaded after signature and runtime-dependency checks, and AppShelf confirmed installation on an enrolled device. Direct the paired iPhone inventory, physical launch and physical interaction timing remain unverified. The TUI does not consume this native projection. The builds retain only the existing diagnostics described in [Compiler diagnostics](#compiler-diagnostics-2026-10-07), including the notification extension dSYM warning in the local iOS build.
 
 ## Capped message scrolling (owner report, 2026-10-27)
 

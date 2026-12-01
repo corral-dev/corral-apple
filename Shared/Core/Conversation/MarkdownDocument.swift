@@ -92,6 +92,29 @@ nonisolated struct MarkdownDocument: Sendable {
     let headings: [HeadingItem]
     let blockLineRanges: [Int: ClosedRange<Int>]
 
+    var embeddedImages: [EmbeddedImage] {
+        var result: [EmbeddedImage] = []
+        for block in blocks {
+            switch block {
+            case .image(_, let image):
+                if image.linkURL == nil { result.append(image) }
+            case .list(_, let items):
+                for item in items {
+                    for image in item.images where image.linkURL == nil {
+                        result.append(image)
+                    }
+                }
+            case .blockQuote(_, _, let images):
+                for image in images where image.linkURL == nil {
+                    result.append(image)
+                }
+            default:
+                continue
+            }
+        }
+        return result
+    }
+
     func blockID(forLine line: Int) -> Int? {
         guard line > 0, !blocks.isEmpty else { return nil }
         if let exact = blocks.first(where: { block in

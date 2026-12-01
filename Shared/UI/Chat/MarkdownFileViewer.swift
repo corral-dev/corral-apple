@@ -23,6 +23,9 @@ struct MarkdownFileViewer: View {
 
     @State private var localStack: [ChatFileLoader.MarkdownPresentation] = []
     @State private var localQuickLookURL: URL?
+    #if os(iOS)
+    @State private var localFloatingImage: FloatingImagePreviewItem?
+    #endif
 
     private var pushedIDsBinding: Binding<[UUID]> {
         if let loader {
@@ -51,6 +54,26 @@ struct MarkdownFileViewer: View {
         }
         return $localQuickLookURL
     }
+
+    #if os(iOS)
+    private var floatingImageBinding: Binding<FloatingImagePreviewItem?> {
+        if let loader {
+            return Binding(
+                get: { loader.viewerFloatingImagePreview },
+                set: { loader.viewerFloatingImagePreview = $0 }
+            )
+        }
+        return $localFloatingImage
+    }
+
+    private func handleFloatingImagePreview(_ item: FloatingImagePreviewItem) {
+        if let loader {
+            loader.viewerFloatingImagePreview = item
+        } else {
+            localFloatingImage = item
+        }
+    }
+    #endif
 
     private func layerPresentation(for layerID: UUID) -> ChatFileLoader.MarkdownPresentation? {
         if let loader {
@@ -108,6 +131,7 @@ struct MarkdownFileViewer: View {
         }
         .quickLookPreview(quickLookBinding)
         #if os(iOS)
+        .floatingImagePreview(floatingImageBinding)
         .overlay {
             if let download = loader?.nonMarkdownDownload, download.error == nil {
                 inViewerDownloadOverlay(download)
@@ -133,24 +157,55 @@ struct MarkdownFileViewer: View {
         for layer: ChatFileLoader.MarkdownPresentation,
         isRoot: Bool
     ) -> some View {
+        let onRetryLayer: () -> Void = {
+            if let loader {
+                loader.retryMarkdown(layerID: layer.id)
+            } else if isRoot {
+                onRetry()
+            }
+        }
+        let onNested: (ChatFileLink) -> Void = { link in
+            openNestedLink(from: layer, link: link)
+        }
+        let onPreviewFallback: (_ title: String, _ image: PlatformImage, _ fileURL: URL?) -> Void = { title, _, fileURL in
+            #if !os(iOS)
+            if let fileURL {
+                handleSystemPreview(fileURL)
+            }
+            #else
+            if let fileURL {
+                handleFloatingImagePreview(FloatingImagePreviewItem(title: title, fileURL: fileURL))
+            }
+            #endif
+        }
+        #if os(iOS)
         MarkdownFilePageView(
             presentation: layer,
             hostID: hostID,
             loader: loader,
             canOpenNestedFiles: loader != nil || onOpenLocalLink != nil,
-            onRetry: {
-                if let loader {
-                    loader.retryMarkdown(layerID: layer.id)
-                } else if isRoot {
-                    onRetry()
-                }
-            },
+            onRetry: onRetryLayer,
             onDismiss: onDismiss,
             onSystemPreview: handleSystemPreview,
-            onOpenNestedLink: { link in
-                openNestedLink(from: layer, link: link)
-            }
+            onFloatingImagePreview: { item in
+                handleFloatingImagePreview(item)
+            },
+            onImagePreview: onPreviewFallback,
+            onOpenNestedLink: onNested
         )
+        #else
+        MarkdownFilePageView(
+            presentation: layer,
+            hostID: hostID,
+            loader: loader,
+            canOpenNestedFiles: loader != nil || onOpenLocalLink != nil,
+            onRetry: onRetryLayer,
+            onDismiss: onDismiss,
+            onSystemPreview: handleSystemPreview,
+            onImagePreview: onPreviewFallback,
+            onOpenNestedLink: onNested
+        )
+        #endif
     }
 
     private func inViewerDownloadOverlay(_ download: ChatFileLoader.NonMarkdownDownload) -> some View {
@@ -199,6 +254,10 @@ private struct MarkdownFilePageView: View {
     let onRetry: () -> Void
     let onDismiss: () -> Void
     let onSystemPreview: ((URL) -> Void)?
+    #if os(iOS)
+    let onFloatingImagePreview: ((FloatingImagePreviewItem) -> Void)?
+    #endif
+    let onImagePreview: ((_ title: String, _ image: PlatformImage, _ fileURL: URL?) -> Void)?
     let onOpenNestedLink: (ChatFileLink) -> Void
 
     @Environment(\.interfaceScale) private var interfaceScale
@@ -430,7 +489,16 @@ private struct MarkdownFilePageView: View {
                     linkHandler: { url in
                         handleInDocumentLink(url)
                     },
-                    onSystemPreview: onSystemPreview
+                    onSystemPreview: onSystemPreview,
+                    onImagePreview: { tappedImage, bitmap, previewURL in
+                        openEmbeddedImageGallery(
+                            tappedImage: tappedImage,
+                            bitmap: bitmap,
+                            previewURL: previewURL,
+                            in: document,
+                            file: file
+                        )
+                    }
                 )
             }
 
@@ -440,6 +508,77 @@ private struct MarkdownFilePageView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+    }
+
+    private func openEmbeddedImageGallery(
+        tappedImage: MarkdownDocument.EmbeddedImage,
+        bitmap: PlatformImage,
+        previewURL: URL?,
+        in document: MarkdownDocument,
+        file: LoadedChatFile
+    ) {
+        #if os(iOS)
+        let allImages = document.embeddedImages
+        let initialIndex = allImages.firstIndex(where: { $0.id == tappedImage.id }) ?? 0
+        let docDir = file.localURL.deletingLastPathComponent()
+        let seq = presentation.seq
+        let via = presentation.childVia
+        let weakLoader = loader
+        let pages: [FloatingImagePage]
+        if allImages.isEmpty {
+            pages = [
+                FloatingImagePage(
+                    key: tappedImage.id,
+                    title: tappedImage.displayName,
+                    initialImage: bitmap,
+                    fileURL: previewURL
+                )
+            ]
+        } else {
+            pages = allImages.map { embedded in
+                let isTapped = embedded.id == tappedImage.id
+                let memKey = MarkdownImageCache.cacheKey(
+                    hostID: weakLoader?.hostID,
+                    seq: seq,
+                    via: via,
+                    ref: embedded.ref
+                )
+                let cachedBitmap = isTapped ? bitmap : MarkdownImageCache.memory.object(forKey: memKey as NSString)
+                let cachedURL = isTapped
+                    ? previewURL
+                    : (weakLoader?.cachedEmbeddedFile(seq: seq, via: via, ref: embedded.ref)?.localURL
+                        ?? MarkdownImageCache.cachedLocalPreviewURL(for: embedded.ref, relativeTo: docDir))
+                let ref = embedded.ref
+                let loaderClosure: (@MainActor () async -> FloatingImagePreviewItem.LoadedPayload?)?
+                if cachedBitmap != nil && cachedURL != nil {
+                    loaderClosure = nil
+                } else {
+                    loaderClosure = {
+                        if case .loaded(let img, let url) = await MarkdownImageCache.resolveEmbeddedImage(
+                            ref: ref,
+                            seq: seq,
+                            via: via,
+                            documentDirectory: docDir,
+                            loader: weakLoader
+                        ) {
+                            return FloatingImagePreviewItem.LoadedPayload(image: img, fileURL: url)
+                        }
+                        return nil
+                    }
+                }
+                return FloatingImagePage(
+                    key: embedded.id,
+                    title: embedded.displayName,
+                    initialImage: cachedBitmap,
+                    fileURL: cachedURL,
+                    loadFull: loaderClosure
+                )
+            }
+        }
+        onFloatingImagePreview?(FloatingImagePreviewItem(pages: pages, initialIndex: initialIndex))
+        #else
+        onImagePreview?(tappedImage.displayName, bitmap, previewURL)
+        #endif
     }
 
     @ViewBuilder
@@ -683,6 +822,7 @@ private struct MarkdownRenderedScrollView<Header: View>: View {
     @ViewBuilder let header: () -> Header
     let linkHandler: (URL) -> (() -> Void)?
     let onSystemPreview: ((URL) -> Void)?
+    let onImagePreview: ((_ image: MarkdownDocument.EmbeddedImage, _ bitmap: PlatformImage, _ fileURL: URL?) -> Void)?
 
     @Environment(\.interfaceScale) private var interfaceScale
 
@@ -772,7 +912,8 @@ private struct MarkdownRenderedScrollView<Header: View>: View {
                 loader: loader,
                 surfaceBackground: surfaceBackground,
                 linkHandler: linkHandler,
-                onSystemPreview: onSystemPreview
+                onSystemPreview: onSystemPreview,
+                onImagePreview: onImagePreview
             )
 
         case .list(_, let items):
@@ -803,7 +944,8 @@ private struct MarkdownRenderedScrollView<Header: View>: View {
                                 loader: loader,
                                 surfaceBackground: surfaceBackground,
                                 linkHandler: linkHandler,
-                                onSystemPreview: onSystemPreview
+                                onSystemPreview: onSystemPreview,
+                                onImagePreview: onImagePreview
                             )
                             .padding(.leading, Space.lg * interfaceScale)
                         }
@@ -1173,6 +1315,139 @@ private enum MarkdownImageCache {
         let ext = fallbackURL?.pathExtension.lowercased() ?? ""
         return ext.isEmpty ? "png" : ext
     }
+
+    static func cachedLocalPreviewURL(for ref: String, relativeTo directory: URL) -> URL? {
+        if let url = URL(string: ref), let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            let disk = remoteDiskURL(for: url.absoluteString)
+            return FileManager.default.fileExists(atPath: disk.path) ? disk : nil
+        }
+        return resolveLocalURL(ref: ref, relativeTo: directory)
+    }
+
+    enum ResolveOutcome {
+        case loaded(PlatformImage, URL?)
+        case failed(retryable: Bool)
+        case cancelled
+    }
+
+    static func resolveEmbeddedImage(
+        ref rawRef: String,
+        seq: Int,
+        via: [String],
+        documentDirectory: URL,
+        loader: ChatFileLoader?
+    ) async -> ResolveOutcome {
+        let memKey = cacheKey(hostID: loader?.hostID, seq: seq, via: via, ref: rawRef)
+        if let hit = memory.object(forKey: memKey as NSString) {
+            let previewURL = loader?.cachedEmbeddedFile(seq: seq, via: via, ref: rawRef)?.localURL
+                ?? cachedLocalPreviewURL(for: rawRef, relativeTo: documentDirectory)
+            return .loaded(hit, previewURL)
+        }
+
+        let ref = rawRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ref.isEmpty else { return .failed(retryable: false) }
+
+        if ref.lowercased().hasPrefix("data:") {
+            let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+                guard let data = decodeDataURI(ref) else { return nil }
+                return decodeCGImage(data)
+            }.value
+            guard !Task.isCancelled else { return .cancelled }
+            if let cgImage {
+                let decoded = PlatformImage(corralCGImage: cgImage)
+                memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
+                return .loaded(decoded, nil)
+            }
+            return .failed(retryable: false)
+        }
+
+        if let url = URL(string: ref),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            let diskURL = remoteDiskURL(for: url.absoluteString)
+            if let existing = try? Data(contentsOf: diskURL),
+               let cgImage = await Task.detached(priority: .userInitiated, operation: { decodeCGImage(existing) }).value {
+                let decoded = PlatformImage(corralCGImage: cgImage)
+                memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
+                return .loaded(decoded, diskURL)
+            }
+            do {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 15
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard !Task.isCancelled else { return .cancelled }
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    return .failed(retryable: http.statusCode >= 500)
+                }
+                guard !data.isEmpty, data.count <= maxRemoteBytes else {
+                    return .failed(retryable: false)
+                }
+                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+                    decodeCGImage(data)
+                }.value
+                guard !Task.isCancelled else { return .cancelled }
+                if let cgImage {
+                    let decoded = PlatformImage(corralCGImage: cgImage)
+                    let ext = fileExtension(for: data, fallbackURL: url)
+                    let savedURL = diskURL.appendingPathExtension(ext)
+                    try? FileManager.default.createDirectory(
+                        at: savedURL.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
+                    try? data.write(to: savedURL, options: .atomic)
+                    try? data.write(to: diskURL, options: .atomic)
+                    memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
+                    return .loaded(decoded, savedURL)
+                }
+                return .failed(retryable: false)
+            } catch is CancellationError {
+                return .cancelled
+            } catch {
+                return .failed(retryable: true)
+            }
+        }
+
+        if let loader {
+            do {
+                let loaded = try await loader.loadEmbeddedFile(seq: seq, via: via, ref: ref)
+                guard !Task.isCancelled else { return .cancelled }
+                let localURL = loaded.localURL
+                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? Data(contentsOf: localURL) else { return nil }
+                    return decodeCGImage(data)
+                }.value
+                guard !Task.isCancelled else { return .cancelled }
+                if let cgImage {
+                    let decoded = PlatformImage(corralCGImage: cgImage)
+                    memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
+                    return .loaded(decoded, localURL)
+                }
+                return .failed(retryable: false)
+            } catch is CancellationError {
+                return .cancelled
+            } catch let remoteError as RemoteCallError where remoteError.code == WireProtocol.eNotFound {
+                return .failed(retryable: false)
+            } catch {
+                return .failed(retryable: true)
+            }
+        }
+
+        guard let localURL = resolveLocalURL(ref: ref, relativeTo: documentDirectory) else {
+            return .failed(retryable: false)
+        }
+        let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: localURL) else { return nil }
+            return decodeCGImage(data)
+        }.value
+        guard !Task.isCancelled else { return .cancelled }
+        if let cgImage {
+            let decoded = PlatformImage(corralCGImage: cgImage)
+            memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
+            return .loaded(decoded, localURL)
+        }
+        return .failed(retryable: false)
+    }
 }
 
 private struct MarkdownImageBlockView: View {
@@ -1184,6 +1459,7 @@ private struct MarkdownImageBlockView: View {
     let surfaceBackground: Color
     let linkHandler: (URL) -> (() -> Void)?
     let onSystemPreview: ((URL) -> Void)?
+    let onImagePreview: ((_ image: MarkdownDocument.EmbeddedImage, _ bitmap: PlatformImage, _ fileURL: URL?) -> Void)?
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.interfaceScale) private var interfaceScale
@@ -1205,7 +1481,8 @@ private struct MarkdownImageBlockView: View {
         loader: ChatFileLoader?,
         surfaceBackground: Color,
         linkHandler: @escaping (URL) -> (() -> Void)?,
-        onSystemPreview: ((URL) -> Void)?
+        onSystemPreview: ((URL) -> Void)?,
+        onImagePreview: ((_ image: MarkdownDocument.EmbeddedImage, _ bitmap: PlatformImage, _ fileURL: URL?) -> Void)? = nil
     ) {
         self.image = image
         self.seq = seq
@@ -1215,24 +1492,16 @@ private struct MarkdownImageBlockView: View {
         self.surfaceBackground = surfaceBackground
         self.linkHandler = linkHandler
         self.onSystemPreview = onSystemPreview
+        self.onImagePreview = onImagePreview
 
         let memKey = MarkdownImageCache.cacheKey(hostID: loader?.hostID, seq: seq, via: via, ref: image.ref)
         if let hit = MarkdownImageCache.memory.object(forKey: memKey as NSString) {
             let cachedURL = loader?.cachedEmbeddedFile(seq: seq, via: via, ref: image.ref)?.localURL
-                ?? Self.cachedLocalPreviewURL(for: image.ref, relativeTo: documentDirectory)
+                ?? MarkdownImageCache.cachedLocalPreviewURL(for: image.ref, relativeTo: documentDirectory)
             _phase = State(initialValue: .loaded(hit, cachedURL))
         } else {
             _phase = State(initialValue: .loading)
         }
-    }
-
-    private static func cachedLocalPreviewURL(for ref: String, relativeTo directory: URL) -> URL? {
-        if let url = URL(string: ref), let scheme = url.scheme?.lowercased(),
-           scheme == "http" || scheme == "https" {
-            let disk = MarkdownImageCache.remoteDiskURL(for: url.absoluteString)
-            return FileManager.default.fileExists(atPath: disk.path) ? disk : nil
-        }
-        return MarkdownImageCache.resolveLocalURL(ref: ref, relativeTo: directory)
     }
 
     var body: some View {
@@ -1270,6 +1539,16 @@ private struct MarkdownImageBlockView: View {
                     }
                     .buttonStyle(PressableButtonStyle())
                     .accessibilityLabel(Text(verbatim: image.displayName))
+                    .accessibilityAddTraits(.isImage)
+                } else if let onImagePreview {
+                    Button {
+                        onImagePreview(image, bitmap, previewURL)
+                    } label: {
+                        rendered
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel(Text(verbatim: image.displayName))
+                    .accessibilityHint(Text("chat.image.open_hint"))
                     .accessibilityAddTraits(.isImage)
                 } else if let previewURL, let onSystemPreview {
                     Button {
@@ -1345,132 +1624,19 @@ private struct MarkdownImageBlockView: View {
     }
 
     private func loadImage() async {
-        let memKey = MarkdownImageCache.cacheKey(hostID: loader?.hostID, seq: seq, via: via, ref: image.ref)
-        if let hit = MarkdownImageCache.memory.object(forKey: memKey as NSString) {
-            let previewURL = loader?.cachedEmbeddedFile(seq: seq, via: via, ref: image.ref)?.localURL
-                ?? Self.cachedLocalPreviewURL(for: image.ref, relativeTo: documentDirectory)
-            phase = .loaded(hit, previewURL)
+        switch await MarkdownImageCache.resolveEmbeddedImage(
+            ref: image.ref,
+            seq: seq,
+            via: via,
+            documentDirectory: documentDirectory,
+            loader: loader
+        ) {
+        case .loaded(let bitmap, let url):
+            phase = .loaded(bitmap, url)
+        case .failed(let retryable):
+            phase = .failed(retryable: retryable)
+        case .cancelled:
             return
-        }
-
-        let ref = image.ref.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !ref.isEmpty else {
-            phase = .failed(retryable: false)
-            return
-        }
-
-        // 1. Inline data: URI
-        if ref.lowercased().hasPrefix("data:") {
-            let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-                guard let data = MarkdownImageCache.decodeDataURI(ref) else { return nil }
-                return MarkdownImageCache.decodeCGImage(data)
-            }.value
-            if let cgImage {
-                let decoded = PlatformImage(corralCGImage: cgImage)
-                MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
-                phase = .loaded(decoded, nil)
-            } else {
-                phase = .failed(retryable: false)
-            }
-            return
-        }
-
-        // 2. Remote HTTP/HTTPS URL
-        if let url = URL(string: ref),
-           let scheme = url.scheme?.lowercased(),
-           scheme == "http" || scheme == "https" {
-            let diskURL = MarkdownImageCache.remoteDiskURL(for: url.absoluteString)
-            if let existing = try? Data(contentsOf: diskURL),
-               let cgImage = await Task.detached(priority: .userInitiated, operation: { MarkdownImageCache.decodeCGImage(existing) }).value {
-                let decoded = PlatformImage(corralCGImage: cgImage)
-                MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
-                phase = .loaded(decoded, diskURL)
-                return
-            }
-            do {
-                var request = URLRequest(url: url)
-                request.timeoutInterval = 15
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard !Task.isCancelled else { return }
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    phase = .failed(retryable: http.statusCode >= 500)
-                    return
-                }
-                guard !data.isEmpty, data.count <= MarkdownImageCache.maxRemoteBytes else {
-                    phase = .failed(retryable: false)
-                    return
-                }
-                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-                    MarkdownImageCache.decodeCGImage(data)
-                }.value
-                guard !Task.isCancelled else { return }
-                if let cgImage {
-                    let decoded = PlatformImage(corralCGImage: cgImage)
-                    let ext = MarkdownImageCache.fileExtension(for: data, fallbackURL: url)
-                    let savedURL = diskURL.appendingPathExtension(ext)
-                    try? FileManager.default.createDirectory(
-                        at: savedURL.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
-                    try? data.write(to: savedURL, options: .atomic)
-                    try? data.write(to: diskURL, options: .atomic)
-                    MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
-                    phase = .loaded(decoded, savedURL)
-                } else {
-                    phase = .failed(retryable: false)
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                phase = .failed(retryable: true)
-            }
-            return
-        }
-
-        // 3. Host-local file fetched over `media.file` with hop-chain containment
-        if let loader {
-            do {
-                let loaded = try await loader.loadEmbeddedFile(seq: seq, via: via, ref: ref)
-                guard !Task.isCancelled else { return }
-                let localURL = loaded.localURL
-                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-                    guard let data = try? Data(contentsOf: localURL) else { return nil }
-                    return MarkdownImageCache.decodeCGImage(data)
-                }.value
-                guard !Task.isCancelled else { return }
-                if let cgImage {
-                    let decoded = PlatformImage(corralCGImage: cgImage)
-                    MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
-                    phase = .loaded(decoded, localURL)
-                } else {
-                    phase = .failed(retryable: false)
-                }
-            } catch is CancellationError {
-                return
-            } catch let remoteError as RemoteCallError where remoteError.code == WireProtocol.eNotFound {
-                phase = .failed(retryable: false)
-            } catch {
-                phase = .failed(retryable: true)
-            }
-            return
-        }
-
-        // 4. Local filesystem fallback (inspection / offline local file preview)
-        guard let localURL = MarkdownImageCache.resolveLocalURL(ref: ref, relativeTo: documentDirectory) else {
-            phase = .failed(retryable: false)
-            return
-        }
-        let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: localURL) else { return nil }
-            return MarkdownImageCache.decodeCGImage(data)
-        }.value
-        guard !Task.isCancelled else { return }
-        if let cgImage {
-            let decoded = PlatformImage(corralCGImage: cgImage)
-            MarkdownImageCache.memory.setObject(decoded, forKey: memKey as NSString, cost: MarkdownImageCache.cost(of: decoded))
-            phase = .loaded(decoded, localURL)
-        } else {
-            phase = .failed(retryable: false)
         }
     }
 }

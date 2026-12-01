@@ -86,8 +86,7 @@ enum ConversationMessagePolicy {
 
     static func timelineItems(
         from messages: [RichMessage],
-        preserving previous: [ConversationTimelineItem] = [],
-        streamingDrafts: [StreamingDraft] = []
+        preserving previous: [ConversationTimelineItem] = []
     ) -> [ConversationTimelineItem] {
         // A page can extend the first tool group backwards. Retain its existing
         // source sequence identity so the scroll anchor and expanded state survive.
@@ -151,17 +150,20 @@ enum ConversationMessagePolicy {
         }
 
         flushTools()
-        for draft in streamingDrafts {
-            guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            result.append(.message(RichMessage(
+        return result
+    }
+
+    static func streamingItems(from drafts: [StreamingDraft]) -> [ConversationTimelineItem] {
+        drafts.compactMap { draft in
+            guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return .message(RichMessage(
                 seq: draft.syntheticSeq,
                 role: "assistant",
                 text: draft.text,
                 timestamp: draft.timestamp,
                 isStreaming: true
-            )))
+            ))
         }
-        return result
     }
 
     /// Runtime-injected user turns, which must not render as human bubbles.

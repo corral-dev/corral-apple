@@ -195,7 +195,7 @@ struct ToolActivityView: View, Equatable {
                         }
                     }
                 }
-                .background(Color(.systemGroupedBackground))
+                .background(Palette.pageCanvas)
                 .navigationTitle("chat.agent_activity")
                 .inlineNavigationTitle()
                 .toolbar {

@@ -190,13 +190,7 @@ struct ChatView: View {
         conversationBody
             .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
             .background { SessionIdentityBackground(title: sessionTitle) }
-            .background {
-            #if os(macOS)
-            Color(.systemGroupedBackground)
-            #else
-            Palette.pageCanvas
-            #endif
-        }
+            .background(Palette.pageCanvas)
             .task(id: historyRequested) {
                 guard historyRequested else { return }
                 await store.loadEarlier()

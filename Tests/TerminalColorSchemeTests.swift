@@ -17,11 +17,27 @@ final class TerminalColorSchemeTests: XCTestCase {
         return (hi + 0.05) / (lo + 0.05)
     }
 
+    private var expectedDarkBackgroundHex: String {
+        #if os(macOS)
+        "#15171b"
+        #else
+        "#0e1013"
+        #endif
+    }
+
+    private var expectedLightBackgroundHex: String {
+        #if os(macOS)
+        "#fafbfb"
+        #else
+        "#eff3f1"
+        #endif
+    }
+
     func testPalettesHaveSixteenAnsiColoursAndExpectedBackgroundHex() {
         XCTAssertEqual(TerminalColorScheme.dark.ansi.count, 16)
         XCTAssertEqual(TerminalColorScheme.light.ansi.count, 16)
-        XCTAssertEqual(TerminalColorScheme.dark.theme.background, "#14171f")
-        XCTAssertEqual(TerminalColorScheme.light.theme.background, "#ffffff")
+        XCTAssertEqual(TerminalColorScheme.dark.theme.background, expectedDarkBackgroundHex)
+        XCTAssertEqual(TerminalColorScheme.light.theme.background, expectedLightBackgroundHex)
     }
 
     func testLightGrayscaleRampSeparatesMonotonically() {
@@ -80,8 +96,8 @@ final class TerminalColorSchemeTests: XCTestCase {
         let theme = TerminalColorScheme.light.theme
 
         let controlHello = WireProtocol.applyingTerminalTheme(theme, to: ["name": "Mac"], method: WireProtocol.mHello)
-        XCTAssertEqual(controlHello["background"] as? String, "#ffffff")
-        XCTAssertEqual(controlHello["foreground"] as? String, "#181c22")
+        XCTAssertEqual(controlHello["background"] as? String, expectedLightBackgroundHex)
+        XCTAssertEqual(controlHello["foreground"] as? String, "#222926")
 
         let dataHello = WireProtocol.applyingTerminalTheme(
             theme, to: ["plane": WireProtocol.planeData, "bind": "b", "name": "Mac"], method: WireProtocol.mHello
@@ -97,8 +113,8 @@ final class TerminalColorSchemeTests: XCTestCase {
             WireProtocol.mShellOpen,
         ] {
             let enriched = WireProtocol.applyingTerminalTheme(theme, to: ["key": "pi:1"], method: method)
-            XCTAssertEqual(enriched["background"] as? String, "#ffffff", method)
-            XCTAssertEqual(enriched["foreground"] as? String, "#181c22", method)
+            XCTAssertEqual(enriched["background"] as? String, expectedLightBackgroundHex, method)
+            XCTAssertEqual(enriched["foreground"] as? String, "#222926", method)
         }
 
         let explicit = WireProtocol.applyingTerminalTheme(

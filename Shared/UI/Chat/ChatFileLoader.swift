@@ -111,6 +111,10 @@ final class ChatFileLoader {
     var nonMarkdownDownload: NonMarkdownDownload?
     var quickLookURL: URL?
     var viewerQuickLookURL: URL?
+    #if os(iOS)
+    var floatingImagePreview: FloatingImagePreviewItem?
+    var viewerFloatingImagePreview: FloatingImagePreviewItem?
+    #endif
 
     var pushedMarkdownIDs: [UUID] {
         get { pushedMarkdownLayers.map(\.id) }
@@ -156,6 +160,9 @@ final class ChatFileLoader {
         cancelActiveDownload()
         pushedMarkdownLayers = []
         viewerQuickLookURL = nil
+        #if os(iOS)
+        viewerFloatingImagePreview = nil
+        #endif
 
         if let cached = cachedFile(seq: seq, via: [], link: link) {
             if cached.isMarkdown {
@@ -166,7 +173,7 @@ final class ChatFileLoader {
                     phase: .loaded(cached)
                 )
             } else {
-                quickLookURL = cached.localURL
+                presentNonMarkdown(cached, inViewer: false)
             }
             return
         }
@@ -231,7 +238,7 @@ final class ChatFileLoader {
                 )
                 pushedMarkdownLayers.append(layer)
             } else {
-                viewerQuickLookURL = cached.localURL
+                presentNonMarkdown(cached, inViewer: true)
             }
             return
         }
@@ -316,6 +323,9 @@ final class ChatFileLoader {
         pushedMarkdownLayers = []
         nonMarkdownDownload = nil
         viewerQuickLookURL = nil
+        #if os(iOS)
+        viewerFloatingImagePreview = nil
+        #endif
         markdownPresentation = nil
     }
 
@@ -406,11 +416,10 @@ final class ChatFileLoader {
                 // Edge case: MIME revealed a non-Markdown file.
                 if inViewer {
                     removePushedLayer(layerID)
-                    viewerQuickLookURL = loaded.localURL
                 } else {
                     markdownPresentation = nil
-                    quickLookURL = loaded.localURL
                 }
+                presentNonMarkdown(loaded, inViewer: inViewer)
             }
         } catch is CancellationError {
             return
@@ -449,10 +458,8 @@ final class ChatFileLoader {
                 } else {
                     markdownPresentation = layer
                 }
-            } else if inViewer {
-                viewerQuickLookURL = loaded.localURL
             } else {
-                quickLookURL = loaded.localURL
+                presentNonMarkdown(loaded, inViewer: inViewer)
             }
         } catch is CancellationError {
             return
@@ -464,6 +471,31 @@ final class ChatFileLoader {
             }
         }
     }
+
+    private func presentNonMarkdown(_ file: LoadedChatFile, inViewer: Bool) {
+        #if os(iOS)
+        if FloatingImagePreviewItem.isPreviewableImage(filename: file.name, mime: file.mime) {
+            let item = FloatingImagePreviewItem(title: file.name, fileURL: file.localURL)
+            if inViewer {
+                viewerFloatingImagePreview = item
+            } else {
+                floatingImagePreview = item
+            }
+            return
+        }
+        #endif
+        if inViewer {
+            viewerQuickLookURL = file.localURL
+        } else {
+            quickLookURL = file.localURL
+        }
+    }
+
+    #if DEBUG
+    func presentNonMarkdownForTesting(_ file: LoadedChatFile, inViewer: Bool) {
+        presentNonMarkdown(file, inViewer: inViewer)
+    }
+    #endif
 
     private func fetchAndCache(
         seq: Int,

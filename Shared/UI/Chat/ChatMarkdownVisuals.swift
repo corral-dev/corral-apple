@@ -112,45 +112,45 @@ nonisolated enum ChatMarkdownPalette {
 
     static let inkHeading = dynamic(
         light: (0.078, 0.102, 0.094, 1.0),
-        dark: (0.941, 0.957, 0.949, 1.0)
+        dark: (0.949, 0.957, 0.969, 1.0)
     )
     static let inkPrimary = dynamic(
         light: (0.133, 0.161, 0.149, 1.0),
-        dark: (0.863, 0.886, 0.875, 1.0)
+        dark: (0.882, 0.894, 0.910, 1.0)
     )
     static let inkSecondary = dynamic(
         light: (0.357, 0.400, 0.380, 1.0),
-        dark: (0.580, 0.627, 0.608, 1.0)
+        dark: (0.588, 0.616, 0.651, 1.0)
     )
 
     static let codeCardBackground = dynamic(
         light: (0.949, 0.965, 0.957, 1.0),
-        dark: (0.118, 0.141, 0.133, 1.0)
+        dark: (0.118, 0.129, 0.153, 1.0)
     )
     static let codeCardBorder = dynamic(
         light: (0.094, 0.149, 0.125, 0.08),
-        dark: (0.863, 0.910, 0.886, 0.09)
+        dark: (0.882, 0.894, 0.918, 0.09)
     )
     static let userCodeCardBackground = dynamic(
         light: (0.078, 0.133, 0.106, 0.045),
-        dark: (0.0, 0.0, 0.0, 0.18)
+        dark: (0.0, 0.0, 0.0, 0.22)
     )
     static let userCodeCardBorder = dynamic(
         light: (0.078, 0.133, 0.106, 0.07),
-        dark: (0.863, 0.910, 0.886, 0.10)
+        dark: (0.882, 0.925, 0.906, 0.12)
     )
 
     static let quoteBar = dynamic(
         light: (0.710, 0.745, 0.729, 1.0),
-        dark: (0.310, 0.357, 0.337, 1.0)
+        dark: (0.322, 0.345, 0.388, 1.0)
     )
     static let hairline = dynamic(
         light: (0.086, 0.125, 0.110, 0.10),
-        dark: (0.863, 0.910, 0.886, 0.11)
+        dark: (0.882, 0.894, 0.918, 0.11)
     )
     static let codeHeaderText = dynamic(
         light: (0.440, 0.490, 0.467, 1.0),
-        dark: (0.545, 0.596, 0.573, 1.0)
+        dark: (0.561, 0.588, 0.631, 1.0)
     )
     static let copiedText = dynamic(
         light: (0.16, 0.48, 0.30, 1.0),
@@ -159,11 +159,11 @@ nonisolated enum ChatMarkdownPalette {
 
     static let tableHeaderBorder = dynamic(
         light: (0.086, 0.125, 0.110, 0.18),
-        dark: (0.863, 0.910, 0.886, 0.20)
+        dark: (0.882, 0.894, 0.918, 0.20)
     )
     static let tableBorder = dynamic(
         light: (0.086, 0.125, 0.110, 0.08),
-        dark: (0.863, 0.910, 0.886, 0.09)
+        dark: (0.882, 0.894, 0.918, 0.09)
     )
 
     // Semantic GFM Alert accents (ultra-subtle tint; regular quotes stay fill-free)

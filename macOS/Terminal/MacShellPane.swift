@@ -33,6 +33,7 @@ struct MacShellPane: View {
                 .background(Color(nsColor: TerminalAppearance.background))
             Divider()
             header
+                .background(Palette.pageCanvas)
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
             workspace.paneFrames[shellKey] = frame

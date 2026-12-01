@@ -179,6 +179,93 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertEqual(cached?.messages.map(\.seq), [1, 2])
     }
 
+    func testLongHistoryStreamBurst() async throws {
+        let store = ConversationStore(sessionKey: "codex:stream-perf", client: nil, live: true)
+        let messageCount = 300
+        let markdown = String(repeating: "Here is a **detailed** explanation of the change. ", count: 24)
+        let messages = (1...messageCount).map { seq in
+            ["seq": seq, "role": seq.isMultiple(of: 3) ? "user" : "assistant", "text": "\(seq) \(markdown)"] as [String: Any]
+        }
+        let snapshot = try JSONDecoder().decode(SessionMessagesResponse.self, from: JSONSerialization.data(withJSONObject: [
+            "messages": messages, "oldest_seq": 1, "newest_seq": messageCount, "generation": 1,
+        ]))
+        store.applySnapshot(snapshot)
+        let committed = store.timelineItems
+        XCTAssertEqual(committed.count, messageCount)
+        let events = (1...240).map { revision in
+            RemoteEvent(channel: "session:codex:stream-perf", data: [
+                "kind": "stream", "stream_id": "answer", "op": "delta", "rev": revision,
+                "delta": "chunk \(revision) ", "after_seq": messageCount,
+            ])
+        }
+        let clock = ContinuousClock()
+        let start = clock.now
+        for event in events {
+            await store.handle(event)
+        }
+        let elapsed = start.duration(to: clock.now).components
+        let ms = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+        print("Conversation stream projection: \(ms) ms for \(events.count) events over \(messageCount) committed messages")
+        XCTAssertEqual(Array(store.timelineItems.dropLast()), committed)
+        XCTAssertEqual(store.messages.count, messageCount)
+        XCTAssertEqual(store.newestSequence, messageCount)
+        guard case .message(let draft)? = store.timelineItems.last else {
+            return XCTFail("Missing streaming message")
+        }
+        XCTAssertTrue(draft.isStreaming)
+        XCTAssertEqual(draft.text, (1...events.count).map { "chunk \($0) " }.joined())
+    }
+
+    func testDraftSuffixSurvivesHistoryChangesAndDoesNotPublishInvisibleUpdates() async throws {
+        useIsolatedCacheDir()
+        let key = "codex:stream-test"
+        let store = makeStore(sessionKey: key)
+        let snapshot = try JSONDecoder().decode(SessionMessagesResponse.self, from: Data(
+            #"{"messages":[{"seq":5,"role":"user","text":"Original prompt"}],"oldest_seq":5,"newest_seq":5,"has_more":true,"generation":1}"#.utf8
+        ))
+        store.applySnapshot(snapshot)
+        let original = store.timelineItems
+        XCTAssertEqual(store.userPrompts.map(\.text), ["Original prompt"])
+        #if DEBUG
+        let promptRecomputes = ConversationStore.promptsRecomputes
+        #endif
+
+        func send(_ fields: [String: Any]) async throws {
+            let channel = "session:\(key)"
+            let payload = fields.merging(["session": key]) { value, _ in value }
+            let wire = try WireMessage.dumps(WireMessage.event(channel: channel, data: payload))
+            await store.handle(RemoteEvent(channel: channel, rawEnvelopeData: wire))
+        }
+        try await send(["kind": "stream", "stream_id": "a", "op": "replace", "rev": 1, "text": "First", "after_seq": 5])
+        try await send(["kind": "stream", "stream_id": "b", "op": "replace", "rev": 1, "text": "Second", "after_seq": 5])
+        let draftIDs = store.timelineItems.dropFirst().map(\.id)
+        XCTAssertEqual(Array(store.timelineItems.prefix(1)), original)
+        XCTAssertEqual(draftIDs.count, 2)
+        XCTAssertEqual(store.userPrompts.map(\.text), ["Original prompt"])
+        #if DEBUG
+        XCTAssertEqual(ConversationStore.promptsRecomputes, promptRecomputes)
+        let rebuilds = ConversationStore.timelineRebuilds
+        #endif
+        try await send(["kind": "stream", "stream_id": "a", "op": "delta", "rev": 2, "complete": false])
+        XCTAssertEqual(store.streamingDrafts.first?.rev, 2)
+        #if DEBUG
+        XCTAssertEqual(ConversationStore.timelineRebuilds, rebuilds)
+        #endif
+        try await send(["kind": "stream", "stream_id": "a", "op": "replace", "rev": 3, "text": "   "])
+        XCTAssertEqual(store.timelineItems.dropFirst().map(\.id), Array(draftIDs.suffix(1)))
+
+        try await send(["kind": "messages", "messages": [["seq": 6, "role": "user", "text": "A newer prompt"]], "from_seq": 6])
+        XCTAssertEqual(store.userPrompts.map(\.text), ["Original prompt", "A newer prompt"])
+        XCTAssertEqual(store.timelineItems.map(\.id), ["message-5", "message-6"] + draftIDs.suffix(1))
+
+        try await send(["kind": "stream", "stream_id": "b", "op": "clear"])
+        XCTAssertEqual(store.timelineItems.map(\.id), ["message-5", "message-6"])
+        try await send(["kind": "stream", "stream_id": "a", "op": "delta", "rev": 4, "delta": "Visible"])
+        XCTAssertEqual(store.timelineItems.map(\.id), ["message-5", "message-6"] + draftIDs.prefix(1))
+        try await send(["kind": "history_reset", "messages": [], "oldest_seq": 0, "newest_seq": 0, "generation": 2])
+        XCTAssertTrue(store.timelineItems.isEmpty)
+    }
+
     func testMidTurnSnapshotRestoresActiveStreamsAndResetClearsThem() async {
         useIsolatedCacheDir()
         let store = makeStore()
