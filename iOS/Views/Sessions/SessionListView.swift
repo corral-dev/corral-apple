@@ -70,8 +70,7 @@ struct SessionListView: View {
     @State private var navigationInspectionStarted = false
     #endif
     /// Date disclosures survive navigation and updates for this host page.
-    @State private var sectionExpansion: [String: Bool] = [:]
-    @State private var filteredSectionExpansion: [String: Bool] = [:]
+    @State private var sectionExpansion = SessionSectionExpansion()
     /// Quick-filter selections. They live in this view (one instance per host
     /// in the navigation stack, so state is host-scoped) and survive pushing
     /// a conversation and returning. Live updates, refreshes, and reconnects
@@ -259,6 +258,9 @@ struct SessionListView: View {
             showNewSession = true
         } : nil)
         .onChange(of: split.newSessionRequest) { _, _ in showNewSession = true }
+        .onChange(of: hasActiveScope) { _, active in
+            if !active { sectionExpansion.clearFiltered() }
+        }
         .onChange(of: listStore.searchQuery) { _, query in
             scheduleRemoteSearch(query)
         }
@@ -438,7 +440,7 @@ struct SessionListView: View {
         split.selection.wrappedValue = nil
         listStore.searchQuery = ""
         for section in listStore.sections where section.sessions.contains(where: { $0.key == session.key }) {
-            sectionExpansion[section.id] = true
+            sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: false)
         }
     }
     #endif
@@ -663,12 +665,15 @@ struct SessionListView: View {
     }
 
     private func isSectionExpanded(_ section: SessionListStore.Section) -> Bool {
-        if let filtered = filteredSectionExpansion[section.id] { return filtered }
-        if let expanded = sectionExpansion[section.id] { return expanded }
-        switch section {
-        case .waiting, .pinned, .today: return true
-        case .yesterday, .earlier: return false
+        let defaultExpanded: Bool = switch section {
+        case .waiting, .pinned, .today: true
+        case .yesterday, .earlier: false
         }
+        return sectionExpansion.isExpanded(
+            section.id,
+            hasActiveScope: hasActiveScope,
+            defaultExpanded: defaultExpanded
+        )
     }
 
     @ViewBuilder
@@ -688,8 +693,11 @@ struct SessionListView: View {
             let expansion = Binding(
                 get: { isSectionExpanded(section) },
                 set: { expanded in
-                    if hasActiveScope { filteredSectionExpansion[section.id] = expanded }
-                    else { sectionExpansion[section.id] = expanded }
+                    sectionExpansion.setExpanded(
+                        expanded,
+                        for: section.id,
+                        hasActiveScope: hasActiveScope
+                    )
                 }
             )
             DisclosureGroup(isExpanded: expansion) {

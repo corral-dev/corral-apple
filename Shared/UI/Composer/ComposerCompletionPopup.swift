@@ -12,57 +12,164 @@ enum ComposerCompletionItem: Identifiable, Equatable {
     }
 }
 
-/// Minimal native completion list floating directly above `ComposerBar`.
-/// Skills show `/<name>` with zero prefix glyph; files show a quiet doc symbol + filename + relative directory.
+/// Native press feedback for touch completion rows without a static keyboard selection bar on iOS.
+private struct CompletionRowButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat
+    var isKeyboardSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(backgroundColor(isPressed: configuration.isPressed))
+            )
+            .contentShape(Rectangle())
+    }
+
+    private func backgroundColor(isPressed: Bool) -> Color {
+        if isPressed {
+            return Color.primary.opacity(0.07)
+        }
+        if isKeyboardSelected {
+            return Palette.accent.opacity(0.11)
+        }
+        return Color.clear
+    }
+}
+
+/// Minimal native completion sheet floating directly above `ComposerBar`.
+/// Matches `ComposerFollowUpQueueView`'s curvature (`Radius.lg`), material, and hairline stroke.
+/// Skills display `/<name>` with zero prefix icon; files show a quiet baseline-aligned doc glyph.
 struct ComposerCompletionPopup: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.composerRecedes) private var recedes
     let items: [ComposerCompletionItem]
     let query: String
     let selectedIndex: Int
     let onSelect: (ComposerCompletionItem) -> Void
 
-    private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: Radius.lg * interfaceScale, style: .continuous)
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
+                #if os(iOS)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
+                            Divider()
+                                .opacity(0.38)
+                                .padding(.leading, item.separatorLeadingInset)
+                        }
+                        iosRow(item: item)
+                            .id(item.id)
+                    }
+                }
+                .padding(.vertical, 4)
+                #else
                 VStack(alignment: .leading, spacing: 2 * interfaceScale) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        row(item: item, isSelected: index == selectedIndex)
+                        macRow(item: item, isSelected: index == selectedIndex)
                             .id(item.id)
                     }
                 }
                 .padding(5 * interfaceScale)
+                #endif
             }
-            .frame(maxHeight: 220 * interfaceScale)
+            #if os(iOS)
+            .frame(maxHeight: 248)
+            #else
+            .frame(maxHeight: 224 * interfaceScale)
+            #endif
             .fixedSize(horizontal: false, vertical: true)
             .onChange(of: selectedIndex) { _, newIndex in
                 guard items.indices.contains(newIndex) else { return }
                 proxy.scrollTo(items[newIndex].id, anchor: .center)
             }
         }
-        .background(Palette.elevatedCanvas, in: shape)
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
-        .shadow(color: Color.black.opacity(0.08), radius: 12, x: 0, y: 4)
+        .background {
+            if reduceTransparency {
+                cardShape.fill(Palette.elevatedCanvas)
+            } else {
+                cardShape.fill(.regularMaterial)
+            }
+        }
+        .overlay(cardShape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 3)
+        .opacity(recedes ? 0.5 : 1)
         .chatReadableColumn()
         .interfacePadding(.horizontal, Space.base)
-        .interfacePadding(.bottom, Space.xs)
+        .interfacePadding(.bottom, Space.sm)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer.completion.popup")
     }
 
+    #if os(iOS)
     @ViewBuilder
-    private func row(item: ComposerCompletionItem, isSelected: Bool) -> some View {
+    private func iosRow(item: ComposerCompletionItem) -> some View {
         Button {
             onSelect(item)
         } label: {
-            HStack(spacing: Space.sm * interfaceScale) {
+            Group {
+                switch item {
+                case .skill(let skill):
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(highlightedText("/" + skill.name, query: query, leadingSlash: true))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if !skill.description.isEmpty {
+                            Text(skill.description)
+                                .font(.caption)
+                                .foregroundStyle(Palette.inkSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                case .file(let file):
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "doc")
+                            .font(.footnote)
+                            .foregroundStyle(Palette.inkTertiary)
+                            .frame(width: 16, alignment: .center)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(highlightedText(file.name, query: query, leadingSlash: false))
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if !file.dir.isEmpty {
+                                Text(file.dir + "/")
+                                    .font(.caption)
+                                    .foregroundStyle(Palette.inkTertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .frame(minHeight: 44, alignment: .leading)
+        }
+        .buttonStyle(CompletionRowButtonStyle(cornerRadius: 0, isKeyboardSelected: false))
+    }
+    #else
+    @ViewBuilder
+    private func macRow(item: ComposerCompletionItem, isSelected: Bool) -> some View {
+        Button {
+            onSelect(item)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: Space.sm * interfaceScale) {
                 switch item {
                 case .skill(let skill):
                     Text(highlightedText("/" + skill.name, query: query, leadingSlash: true))
-                        .interfaceFont(.subheadline.weight(.medium).monospaced())
+                        .interfaceFont(.subheadline.weight(.medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     if !skill.description.isEmpty {
@@ -78,49 +185,31 @@ struct ComposerCompletionPopup: View {
                         .interfaceFont(.footnote)
                         .foregroundStyle(isSelected ? Palette.accent : Palette.inkTertiary)
                         .frame(width: 15 * interfaceScale)
-                    #if os(iOS)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(highlightedText(file.name, query: query, leadingSlash: false))
-                            .interfaceFont(.subheadline.weight(.medium).monospaced())
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if !file.dir.isEmpty {
-                            Text(file.dir + "/")
-                                .interfaceFont(.caption.monospaced())
-                                .foregroundStyle(Palette.inkTertiary)
-                                .lineLimit(1)
-                                .truncationMode(.head)
-                        }
-                    }
-                    #else
                     Text(highlightedText(file.name, query: query, leadingSlash: false))
-                        .interfaceFont(.subheadline.weight(.medium).monospaced())
+                        .interfaceFont(.subheadline.weight(.medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                     if !file.dir.isEmpty {
                         Text(file.dir + "/")
-                            .interfaceFont(.footnote.monospaced())
+                            .interfaceFont(.footnote)
                             .foregroundStyle(Palette.inkTertiary)
                             .lineLimit(1)
                             .truncationMode(.head)
                     }
-                    #endif
                     Spacer(minLength: 0)
                 }
             }
-            .padding(.horizontal, Space.sm * interfaceScale)
+            .padding(.horizontal, 10 * interfaceScale)
             .padding(.vertical, 7 * interfaceScale)
-            #if os(iOS)
-            .frame(minHeight: 40)
-            #endif
-            .background(
-                RoundedRectangle(cornerRadius: Radius.sm * interfaceScale, style: .continuous)
-                    .fill(isSelected ? Palette.accent.opacity(0.11) : Color.clear)
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            CompletionRowButtonStyle(
+                cornerRadius: Radius.sm * interfaceScale,
+                isKeyboardSelected: isSelected
+            )
+        )
     }
+    #endif
 
     private func highlightedText(_ full: String, query: String, leadingSlash: Bool) -> AttributedString {
         var attributed = AttributedString(full)
@@ -134,5 +223,14 @@ struct ComposerCompletionPopup: View {
             attributed[lower..<upper].foregroundColor = Palette.accent
         }
         return attributed
+    }
+}
+
+private extension ComposerCompletionItem {
+    var separatorLeadingInset: CGFloat {
+        switch self {
+        case .skill: return 14
+        case .file: return 40
+        }
     }
 }

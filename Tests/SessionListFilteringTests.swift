@@ -661,4 +661,41 @@ final class SessionListFilteringTests: XCTestCase {
         if let runtime { dict["runtime"] = runtime }
         return dict
     }
+
+    // MARK: - Section Disclosure State
+
+    func testFilteredSectionExpansionNeverShadowsOrLocksUnfilteredCollapse() {
+        var state = SessionSectionExpansion()
+
+        // Default: Earlier starts collapsed in both unfiltered and filtered scopes.
+        XCTAssertFalse(state.isExpanded("earlier", hasActiveScope: false, defaultExpanded: false))
+        XCTAssertFalse(state.isExpanded("earlier", hasActiveScope: true, defaultExpanded: false))
+
+        // Expanding Earlier under a filter only writes the filtered override.
+        state.setExpanded(true, for: "earlier", hasActiveScope: true)
+        XCTAssertTrue(state.isExpanded("earlier", hasActiveScope: true, defaultExpanded: false))
+        XCTAssertTrue(state.unfiltered.isEmpty)
+
+        // Exiting the filter must immediately ignore the filtered override (even
+        // before clearFiltered() runs) and never lock Earlier open.
+        XCTAssertFalse(state.isExpanded("earlier", hasActiveScope: false, defaultExpanded: false))
+
+        // Expanding and collapsing Earlier in the unfiltered list always toggles cleanly.
+        state.setExpanded(true, for: "earlier", hasActiveScope: false)
+        XCTAssertTrue(state.isExpanded("earlier", hasActiveScope: false, defaultExpanded: false))
+        state.setExpanded(false, for: "earlier", hasActiveScope: false)
+        XCTAssertFalse(state.isExpanded("earlier", hasActiveScope: false, defaultExpanded: false))
+    }
+
+    func testClearingFilteredScopePreventsStaleOverrideOnNextFilter() {
+        var state = SessionSectionExpansion()
+
+        state.setExpanded(true, for: "earlier", hasActiveScope: true)
+        XCTAssertTrue(state.isExpanded("earlier", hasActiveScope: true, defaultExpanded: false))
+
+        // Leaving filtered mode clears temporary overrides so the next filter
+        // inherits the current unfiltered state again.
+        state.clearFiltered()
+        XCTAssertFalse(state.isExpanded("earlier", hasActiveScope: true, defaultExpanded: false))
+    }
 }

@@ -116,11 +116,13 @@ nonisolated struct SessionMessagesResponse: Codable, Sendable {
     let live: Bool?
     let model: String?
     let reasoningLevel: String?
+    let modelCatalog: SessionModelsResponse?
     let activeStreams: [WireStreamDraft]?
 
     enum CodingKeys: String, CodingKey {
         case messages, version, kind, resume, generation, attention, live, model
         case reasoningLevel = "reasoning_level"
+        case modelCatalog = "model_catalog"
         case oldestSeq = "oldest_seq"
         case newestSeq = "newest_seq"
         case hasMore = "has_more"
@@ -146,6 +148,7 @@ nonisolated struct SessionMessagesResponse: Codable, Sendable {
         live = try? container.decodeIfPresent(Bool.self, forKey: .live)
         model = container.decodeFlexibleOptionalString(forKey: .model)
         reasoningLevel = container.decodeFlexibleOptionalString(forKey: .reasoningLevel)
+        modelCatalog = try? container.decodeIfPresent(SessionModelsResponse.self, forKey: .modelCatalog)
         if let wrapped = try? container.decodeIfPresent([FailableDecodable<WireStreamDraft>].self, forKey: .activeStreams) {
             let drafts = wrapped.compactMap(\.value).filter { !$0.streamID.isEmpty }
             activeStreams = drafts.isEmpty ? nil : drafts

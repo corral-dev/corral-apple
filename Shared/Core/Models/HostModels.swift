@@ -233,6 +233,8 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
     var pluginManagement: Bool = false
     /// Host exposes composer completions (`session.skills`, `session.files`) and model/effort metadata.
     var composerCompletions: Bool = false
+    /// Host exposes runtime-native model and reasoning effort switching (`session.models`, `session.setModel`).
+    var sessionModelSwitch: Bool = false
     /// Enabled remote-aware plugins advertised in `hello.capabilities.plugins`.
     var plugins: [String: RemotePluginCapability] = [:]
 
@@ -271,6 +273,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         case quotas
         case pluginManagement = "plugin_management"
         case composerCompletions = "composer_completions"
+        case sessionModelSwitch = "session_model_switch"
         case plugins
     }
 
@@ -299,6 +302,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         quotas = (try? container.decode(Bool.self, forKey: .quotas)) ?? features.contains("quotas")
         pluginManagement = (try? container.decode(Bool.self, forKey: .pluginManagement)) ?? features.contains("plugin_management")
         composerCompletions = (try? container.decode(Bool.self, forKey: .composerCompletions)) ?? features.contains("composer_completions")
+        sessionModelSwitch = (try? container.decode(Bool.self, forKey: .sessionModelSwitch)) ?? features.contains("session_model_switch")
         plugins = (try? container.decode([String: RemotePluginCapability].self, forKey: .plugins)) ?? [:]
         if container.contains(.commandReceipts) {
             if let flag = try? container.decode(Bool.self, forKey: .commandReceipts) {
@@ -343,6 +347,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         try container.encode(quotas, forKey: .quotas)
         try container.encode(pluginManagement, forKey: .pluginManagement)
         try container.encode(composerCompletions, forKey: .composerCompletions)
+        try container.encode(sessionModelSwitch, forKey: .sessionModelSwitch)
         if !plugins.isEmpty {
             try container.encode(plugins, forKey: .plugins)
         }

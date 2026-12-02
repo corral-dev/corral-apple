@@ -46,6 +46,10 @@ nonisolated enum WireProtocol {
     static let mSessionSkills = "session.skills"
     /// Read-only: workspace files under session cwd for `@` composer picker (`composer_completions` capability).
     static let mSessionFiles = "session.files"
+    /// Read-only: available models, reasoning efforts, and switch capability for this session.
+    static let mSessionModels = "session.models"
+    /// Write-only: switch active session model and/or reasoning effort (`session_model_switch` capability).
+    static let mSessionSetModel = "session.setModel"
     /// Read-only: bounded preview of an image a message cites (`media_image` capability).
     static let mMediaImage = "media.image"
     /// Read-only: bounded slice of a file linked in a message (`media_file` capability).
@@ -80,6 +84,8 @@ nonisolated enum WireProtocol {
     static let capabilityPluginManagement = "plugin_management"
     /// Host supports composer completions (`session.skills`, `session.files`) and model/effort metadata.
     static let capabilityComposerCompletions = "composer_completions"
+    /// Host supports runtime-native model and reasoning effort switching (`session.models`, `session.setModel`).
+    static let capabilitySessionModelSwitch = "session_model_switch"
 
     static let mSessionNew = "session.new"
     static let mSessionResume = "session.resume"

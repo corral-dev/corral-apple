@@ -72,6 +72,7 @@ struct MacShellPane: View {
                     Text(verbatim: shell?.name ?? title ?? String(localized: "terminal.panel.title"))
                         .interfaceFont(.callout.weight(.semibold))
                         .foregroundStyle(workspace.showsFocus(shellKey) ? .primary : .secondary)
+                        .macActivePaneTitleWave(isActive: workspace.showsFocus(shellKey))
                         .lineLimit(1)
                         .layoutPriority(1)
                     if let shell, shell.busy, !shell.command.isEmpty {

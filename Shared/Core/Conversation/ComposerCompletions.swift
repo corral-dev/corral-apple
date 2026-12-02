@@ -171,19 +171,52 @@ nonisolated enum ComposerSkillFilter {
 
 // MARK: - Quiet model + reasoning effort formatting
 
+nonisolated struct ComposerModelParts: Sendable, Equatable {
+    let model: String
+    let effort: String?
+}
+
 nonisolated enum ComposerModelFormatter {
-    /// Format model + reasoning effort identically on macOS and iPhone (never drops effort).
-    static func displayText(model: String?, reasoningLevel: String?) -> String? {
-        let cleanedModel = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedEffort = formatEffort(reasoningLevel)
+    /// Structured parts so UI can style model and reasoning effort cleanly without dropping effort on iPhone.
+    static func parts(model: String?, reasoningLevel: String?) -> ComposerModelParts? {
+        var cleanedModel = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleanedEffort = formatEffort(reasoningLevel)
+        if cleanedEffort == nil, let split = splitTrailingEffort(cleanedModel) {
+            cleanedModel = split.model
+            cleanedEffort = split.effort
+        }
         guard !cleanedModel.isEmpty else {
-            return cleanedEffort
+            if let cleanedEffort {
+                return ComposerModelParts(model: cleanedEffort, effort: nil)
+            }
+            return nil
         }
         let shortModel = shortenModel(cleanedModel)
         if let cleanedEffort, !shortModel.localizedCaseInsensitiveContains(cleanedEffort) {
-            return "\(shortModel) · \(cleanedEffort)"
+            return ComposerModelParts(model: shortModel, effort: cleanedEffort)
         }
-        return shortModel
+        return ComposerModelParts(model: shortModel, effort: nil)
+    }
+
+    private static func splitTrailingEffort(_ raw: String) -> (model: String, effort: String)? {
+        guard raw.hasSuffix(")"), let open = raw.lastIndex(of: "(") else { return nil }
+        let inside = String(raw[raw.index(after: open)..<raw.index(before: raw.endIndex)])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = inside.lowercased()
+        guard ["low", "medium", "high", "xhigh", "max", "minimal", "ultra"].contains(lower),
+              let formatted = formatEffort(lower) else { return nil }
+        let prefix = String(raw[..<open]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prefix.isEmpty else { return nil }
+        return (prefix, formatted)
+    }
+
+    /// Format model + reasoning effort identically on macOS and iPhone (never drops effort).
+    static func displayText(model: String?, reasoningLevel: String?) -> String? {
+        guard let p = parts(model: model, reasoningLevel: reasoningLevel) else { return nil }
+        if let effort = p.effort {
+            return "\(p.model) · \(effort)"
+        }
+        return p.model
     }
 
     static func shortenModel(_ raw: String) -> String {
@@ -198,21 +231,59 @@ nonisolated enum ComposerModelFormatter {
             let prefix = base[..<colon]
             if !prefix.isEmpty { base = String(prefix) }
         }
-        // Friendly compact labels for common Claude / GPT model IDs; leave human names untouched.
+        // Already human-formatted names (e.g. `Gemini 4 Neon (Medium)`) stay intact.
         if base.contains(" ") { return base }
-        let lower = base.lowercased()
+        let stripped = stripDateSuffix(base)
+        let lower = stripped.lowercased()
         if lower.hasPrefix("claude-") {
-            let rest = String(base.dropFirst("claude-".count))
-            // Drop trailing 8-digit date stamp like -20251001.
-            let stripped = stripDateSuffix(rest)
-            let parts = stripped.split(separator: "-")
+            let rest = String(stripped.dropFirst("claude-".count))
+            let parts = rest.split(separator: "-")
             if parts.count >= 2 {
                 let family = parts[0].prefix(1).uppercased() + parts[0].dropFirst()
                 let version = parts.dropFirst().joined(separator: ".")
                 return "\(family) \(version)"
             }
         }
-        return base
+        if lower.hasPrefix("gpt-") {
+            let rest = String(stripped.dropFirst("gpt-".count))
+            let parts = rest.split(separator: "-")
+            if let first = parts.first {
+                let tail = parts.dropFirst().map(humanizeToken).joined(separator: " ")
+                return tail.isEmpty ? "GPT-\(first)" : "GPT-\(first) \(tail)"
+            }
+        }
+        if lower.hasPrefix("deepseek-") {
+            let rest = String(stripped.dropFirst("deepseek-".count))
+            let tokens = rest.split(separator: "-").map(humanizeToken)
+            return ("DeepSeek " + tokens.joined(separator: " ")).trimmingCharacters(in: .whitespaces)
+        }
+        if lower.hasPrefix("grok-") {
+            let rest = String(stripped.dropFirst("grok-".count))
+            let tokens = rest.split(separator: "-").map(humanizeToken)
+            return ("Grok " + tokens.joined(separator: " ")).trimmingCharacters(in: .whitespaces)
+        }
+        if lower.hasPrefix("gemini-") {
+            let rest = String(stripped.dropFirst("gemini-".count))
+            let tokens = rest.split(separator: "-").map(humanizeToken)
+            return ("Gemini " + tokens.joined(separator: " ")).trimmingCharacters(in: .whitespaces)
+        }
+        return stripped
+    }
+
+    private static func humanizeToken(_ token: Substring) -> String {
+        let s = String(token)
+        guard !s.isEmpty else { return s }
+        if s.first?.isNumber == true { return s }
+        if s.lowercased() == "mini" { return "Mini" }
+        if s.lowercased() == "pro" { return "Pro" }
+        if s.lowercased() == "max" { return "Max" }
+        if s.lowercased() == "fast" { return "Fast" }
+        if s.lowercased() == "flash" { return "Flash" }
+        if s.lowercased() == "codex" { return "Codex" }
+        if s.lowercased().hasPrefix("v"), s.dropFirst().first?.isNumber == true {
+            return "V" + s.dropFirst()
+        }
+        return s.prefix(1).uppercased() + s.dropFirst()
     }
 
     private static func stripDateSuffix(_ s: String) -> String {
@@ -264,5 +335,110 @@ nonisolated enum ComposerLargePastePolicy {
             index += 1
         }
         return "pasted-\(index).txt"
+    }
+}
+
+// MARK: - Model & reasoning effort switching wire payloads
+
+nonisolated struct SessionModelOption: Codable, Sendable, Equatable, Identifiable {
+    let id: String
+    let label: String
+    let efforts: [String]
+    let provider: String?
+
+    init(id: String, label: String, efforts: [String] = [], provider: String? = nil) {
+        self.id = id
+        self.label = label
+        self.efforts = efforts
+        self.provider = provider
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = container.decodeFlexibleString(forKey: .id)
+        let rawLabel = container.decodeFlexibleString(forKey: .label)
+        label = rawLabel.isEmpty ? id : rawLabel
+        efforts = (try? container.decodeIfPresent([String].self, forKey: .efforts)) ?? []
+        provider = container.decodeFlexibleOptionalString(forKey: .provider)
+    }
+}
+
+nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
+    let currentModel: String?
+    let currentEffort: String?
+    let canSwitchModel: Bool
+    let canSwitchEffort: Bool
+    let requiresIdle: Bool
+    let models: [SessionModelOption]
+    let efforts: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case currentModel = "current_model"
+        case currentEffort = "current_effort"
+        case canSwitchModel = "can_switch_model"
+        case canSwitchEffort = "can_switch_effort"
+        case requiresIdle = "requires_idle"
+        case models
+        case efforts
+    }
+
+    init(
+        currentModel: String? = nil,
+        currentEffort: String? = nil,
+        canSwitchModel: Bool = false,
+        canSwitchEffort: Bool = false,
+        requiresIdle: Bool = false,
+        models: [SessionModelOption] = [],
+        efforts: [String] = []
+    ) {
+        self.currentModel = currentModel
+        self.currentEffort = currentEffort
+        self.canSwitchModel = canSwitchModel
+        self.canSwitchEffort = canSwitchEffort
+        self.requiresIdle = requiresIdle
+        self.models = models
+        self.efforts = efforts
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        currentModel = container.decodeFlexibleOptionalString(forKey: .currentModel)
+        currentEffort = container.decodeFlexibleOptionalString(forKey: .currentEffort)
+        canSwitchModel = container.decodeFlexibleBool(forKey: .canSwitchModel)
+        canSwitchEffort = container.decodeFlexibleBool(forKey: .canSwitchEffort)
+        requiresIdle = container.decodeFlexibleBool(forKey: .requiresIdle)
+        if let wrapped = try? container.decodeIfPresent([FailableDecodable<SessionModelOption>].self, forKey: .models) {
+            models = wrapped.compactMap(\.value).filter { !$0.id.isEmpty }
+        } else {
+            models = []
+        }
+        efforts = (try? container.decodeIfPresent([String].self, forKey: .efforts)) ?? []
+    }
+
+    func effortsForModel(_ modelID: String?) -> [String] {
+        if let modelID,
+           let matched = models.first(where: { $0.id == modelID || $0.id.hasSuffix("/" + modelID) || $0.label == modelID }),
+           !matched.efforts.isEmpty {
+            return matched.efforts
+        }
+        return efforts
+    }
+}
+
+nonisolated struct SessionSetModelResponse: Codable, Sendable, Equatable {
+    let ok: Bool
+    let model: String?
+    let reasoningLevel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, model
+        case reasoningLevel = "reasoning_level"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ok = container.decodeFlexibleBool(forKey: .ok)
+        model = container.decodeFlexibleOptionalString(forKey: .model)
+        reasoningLevel = container.decodeFlexibleOptionalString(forKey: .reasoningLevel)
     }
 }

@@ -549,6 +549,7 @@ struct MacPaneHeader: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(titleColor)
+                .macActivePaneTitleWave(isActive: effectiveFocused)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

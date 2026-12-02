@@ -38,11 +38,15 @@ final class ComposerCompletionsTests: XCTestCase {
         )
         XCTAssertEqual(
             ComposerModelFormatter.displayText(model: "gpt-6.2-sol", reasoningLevel: "xhigh"),
-            "gpt-6.2-sol · XHigh"
+            "GPT-6.2 Sol · XHigh"
+        )
+        XCTAssertEqual(
+            ComposerModelFormatter.displayText(model: "deepseek-v4.1-flash", reasoningLevel: "max"),
+            "DeepSeek V4.1 Flash · Max"
         )
         XCTAssertEqual(
             ComposerModelFormatter.displayText(model: "Gemini 4 Neon (Medium)", reasoningLevel: nil),
-            "Gemini 4 Neon (Medium)"
+            "Gemini 4 Neon · Medium"
         )
         XCTAssertNil(ComposerModelFormatter.displayText(model: nil, reasoningLevel: nil))
     }
@@ -67,5 +71,35 @@ final class ComposerCompletionsTests: XCTestCase {
         let resp = try JSONDecoder().decode(SessionMessagesResponse.self, from: json)
         XCTAssertEqual(resp.model, "gpt-6.2-sol")
         XCTAssertEqual(resp.reasoningLevel, "xhigh")
+    }
+
+    func testSessionModelsAndSetModelDecodeAndCapabilityFlag() throws {
+        let capsJSON = #"{"session_model_switch": true}"#.data(using: .utf8)!
+        let caps = try JSONDecoder().decode(HostCapabilities.self, from: capsJSON)
+        XCTAssertTrue(caps.sessionModelSwitch)
+
+        let modelsJSON = """
+        {
+          "current_model": "gpt-6.2-sol",
+          "current_effort": "xhigh",
+          "can_switch_model": true,
+          "can_switch_effort": true,
+          "requires_idle": true,
+          "models": [
+            {"id": "gpt-6.2-sol", "label": "GPT-6.2-Sol", "efforts": ["low", "high", "xhigh"]}
+          ],
+          "efforts": ["low", "high", "xhigh"]
+        }
+        """.data(using: .utf8)!
+        let catalog = try JSONDecoder().decode(SessionModelsResponse.self, from: modelsJSON)
+        XCTAssertTrue(catalog.canSwitchModel)
+        XCTAssertTrue(catalog.canSwitchEffort)
+        XCTAssertEqual(catalog.effortsForModel("gpt-6.2-sol"), ["low", "high", "xhigh"])
+
+        let setJSON = #"{"ok": true, "model": "gpt-6.2-astra", "reasoning_level": "max"}"#.data(using: .utf8)!
+        let setResp = try JSONDecoder().decode(SessionSetModelResponse.self, from: setJSON)
+        XCTAssertTrue(setResp.ok)
+        XCTAssertEqual(setResp.model, "gpt-6.2-astra")
+        XCTAssertEqual(setResp.reasoningLevel, "max")
     }
 }

@@ -15,8 +15,7 @@ struct MacSidebar: View {
     var onPair: () -> Void
 
     @State private var filter = ""
-    @State private var sectionExpansion: [String: Bool] = [:]
-    @State private var filteredSectionExpansion: [String: Bool] = [:]
+    @State private var sectionExpansion = SessionSectionExpansion()
     @State private var quickFilter: SessionQuickFilter = .all
     @State private var runtimeFilter: Set<SessionRuntimeFilter> = []
     @State private var projectFilter: Set<SessionProjectFilter> = []
@@ -156,13 +155,15 @@ struct MacSidebar: View {
             }
             .searchable(text: Binding(get: { filter }, set: updateFilter), placement: .sidebar,
                         prompt: Text("mac.sidebar.filter"))
+            .onChange(of: hasActiveScope) { _, active in
+                if !active { sectionExpansion.clearFiltered() }
+            }
             .onChange(of: feed.host.id) { _, _ in
                 updateFilter("")
                 quickFilter = .all
                 runtimeFilter.removeAll()
                 projectFilter.removeAll()
-                sectionExpansion.removeAll()
-                filteredSectionExpansion.removeAll()
+                sectionExpansion.resetAll()
                 selectedKeys.removeAll()
             }
             .background {
@@ -404,11 +405,7 @@ struct MacSidebar: View {
                                       projects: projectFilter, attentionOnly: false).isEmpty { projectFilter = [] }
         if quickFilter.apply(sessions: [session]).isEmpty { quickFilter = .all }
         guard let section = sidebarSections.first(where: { $0.items.contains { $0.session.key == key } }) else { return nil }
-        if hasActiveScope { filteredSectionExpansion[section.id] = true }
-        else {
-            sectionExpansion[section.id] = true
-            filteredSectionExpansion[section.id] = nil
-        }
+        sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
         return key
     }
 
@@ -425,7 +422,7 @@ struct MacSidebar: View {
             try? await Task.sleep(for: .milliseconds(100))
         }
         let original = filter
-        let originalFilteredExpansion = filteredSectionExpansion
+        let originalExpansion = sectionExpansion
         let outsideInitialWindow = !sessions.contains { $0.key == expected }
         updateFilter(query)
         var found = false
@@ -440,7 +437,7 @@ struct MacSidebar: View {
         // Expand only this inspection's target section so the capture proves
         // the mounted row as well as the model hit.
         let targetSection = sidebarSections.first { $0.items.contains { $0.session.key == expected } }
-        if let targetSection { filteredSectionExpansion[targetSection.id] = true }
+        if let targetSection { sectionExpansion.setExpanded(true, for: targetSection.id, hasActiveScope: true) }
         let rowVisible = visibleKeys.contains(expected)
         let report: [String: Any] = [
             "query": query,
@@ -462,7 +459,7 @@ struct MacSidebar: View {
             try? await Task.sleep(for: .milliseconds(100))
         }
         updateFilter(original)
-        filteredSectionExpansion = originalFilteredExpansion
+        sectionExpansion = originalExpansion
     }
 
     private func recordNavigationReveal(_ key: String) {
@@ -700,18 +697,24 @@ struct MacSidebar: View {
     }
 
     private func expansion(for section: DesktopSidebarProjection.Section) -> Binding<Bool> {
-        Binding(
+        let defaultExpanded: Bool = switch section.kind {
+        case .pinned, .bucket(.today): true
+        case .bucket: false
+        }
+        return Binding(
             get: {
-                if let filtered = filteredSectionExpansion[section.id] { return filtered }
-                if let expanded = sectionExpansion[section.id] { return expanded }
-                switch section.kind {
-                case .pinned, .bucket(.today): return true
-                case .bucket: return false
-                }
+                sectionExpansion.isExpanded(
+                    section.id,
+                    hasActiveScope: hasActiveScope,
+                    defaultExpanded: defaultExpanded
+                )
             },
             set: { expanded in
-                if hasActiveScope { filteredSectionExpansion[section.id] = expanded }
-                else { sectionExpansion[section.id] = expanded }
+                sectionExpansion.setExpanded(
+                    expanded,
+                    for: section.id,
+                    hasActiveScope: hasActiveScope
+                )
             }
         )
     }
@@ -886,7 +889,7 @@ struct MacSidebar: View {
         var candidates = collectCandidates()
         if candidates.count < 4 {
             for section in sidebarSections where !expansion(for: section).wrappedValue {
-                sectionExpansion[section.id] = true
+                sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
             }
             try? await Task.sleep(for: .milliseconds(250))
             candidates = collectCandidates()
@@ -1152,7 +1155,7 @@ struct MacSidebar: View {
                              "rowsBefore": beforeRows, "rowsCollapsed": afterRows, "rowsExpanded": rowCount()])
         }
         let evidence: [String: Any] = ["projectScoped": hasActiveScope, "matchedSessions": filteredSessions.count,
-                                      "ordinaryOverridesUnchanged": sectionExpansion.isEmpty, "outcomes": outcomes,
+                                      "ordinaryOverridesUnchanged": sectionExpansion.unfiltered.isEmpty, "outcomes": outcomes,
                                       "actionRoute": "same production title-button callback; physical/AX click not exercised"]
         if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: URL(fileURLWithPath: "/tmp/corral-date-disclosures.json"), options: .atomic)

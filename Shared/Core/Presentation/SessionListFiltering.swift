@@ -365,3 +365,47 @@ enum SessionListFiltering {
         normalizeDirectory(raw)
     }
 }
+
+/// Tracks session-list section disclosure state separately for unfiltered and
+/// filtered scopes.
+///
+/// - Filtering inherits the unfiltered disclosure state rather than auto-expanding
+///   collapsed date sections.
+/// - Manual expand/collapse under an active filter is stored only in `filtered`
+///   and never mutates or shadows the unfiltered list once filters are cleared.
+struct SessionSectionExpansion: Equatable, Sendable {
+    private(set) var unfiltered: [String: Bool] = [:]
+    private(set) var filtered: [String: Bool] = [:]
+
+    func isExpanded(
+        _ sectionID: String,
+        hasActiveScope: Bool,
+        defaultExpanded: Bool
+    ) -> Bool {
+        if hasActiveScope, let override = filtered[sectionID] {
+            return override
+        }
+        return unfiltered[sectionID] ?? defaultExpanded
+    }
+
+    mutating func setExpanded(
+        _ expanded: Bool,
+        for sectionID: String,
+        hasActiveScope: Bool
+    ) {
+        if hasActiveScope {
+            filtered[sectionID] = expanded
+        } else {
+            unfiltered[sectionID] = expanded
+        }
+    }
+
+    mutating func clearFiltered() {
+        filtered.removeAll()
+    }
+
+    mutating func resetAll() {
+        unfiltered.removeAll()
+        filtered.removeAll()
+    }
+}

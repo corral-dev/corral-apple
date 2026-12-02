@@ -6,6 +6,20 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.10 (204)
+
+### English
+
+- Mac: add a restrained per-glyph rolling fade wave to the active pane's bottom title bar so the focused pane stands out immediately in multi-pane splits (pauses automatically when unfocused, inactive, or when Reduce Motion is enabled).
+- Mac and iPhone: add an interactive model and reasoning effort picker to the composer backed by live `session.watch` catalogs, and polish composer typography, alignment, and native materials.
+- Mac and iPhone: prevent expanding filtered sidebar/list sections from locking unfiltered section collapse; fix iPhone compact split view from stranding on an empty detail screen when switching sessions.
+
+### 简体中文
+
+- Mac：为激活面板的底栏标题新增克制的逐字滚动变浅波浪动效，多分屏下可一眼识别当前焦点面板（失焦、窗口非活跃或开启「减弱动态效果」时自动暂停）。
+- Mac 与 iPhone：输入框新增可交互的模型与思维链强度选择器（由实时 `session.watch` 目录驱动），并优化输入框排版、对齐与原生材质。
+- Mac 与 iPhone：修复筛选状态下展开分组后锁定非筛选折叠状态的问题；修复 iPhone 紧凑分栏在反复切换会话时偶发停留在空白详情页的问题。
+
 ## Mac 1.0.9 (203) / iPhone 1.0.231 (257)
 
 ### English

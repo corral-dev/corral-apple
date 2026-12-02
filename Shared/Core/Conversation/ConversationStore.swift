@@ -104,6 +104,8 @@ final class ConversationStore {
     private(set) var prompts: [SessionPrompt] = []
     private(set) var sessionModel: String?
     private(set) var sessionReasoningLevel: String?
+    private(set) var modelCatalog: SessionModelsResponse?
+    @ObservationIgnored private var modelCatalogTask: Task<Void, Never>?
     private(set) var questionSubmissionState: NativeQuestionSubmissionState?
     private(set) var questionFailureIsUncertain = false
     /// Host `session.prompts` answered once: its native request identity wins over the
@@ -266,6 +268,55 @@ final class ConversationStore {
 
     var supportsComposerCompletions: Bool {
         client?.supportsComposerCompletions == true
+    }
+
+    var supportsSessionModelSwitch: Bool {
+        client?.supportsSessionModelSwitch == true
+    }
+
+    func fetchModelCatalog() async -> SessionModelsResponse? {
+        guard let client, supportsSessionModelSwitch else { return nil }
+        do {
+            let response = try await client.call(
+                WireProtocol.mSessionModels,
+                params: ["key": sessionKey],
+                as: SessionModelsResponse.self
+            )
+            modelCatalog = response
+            if let m = response.currentModel, !m.isEmpty, m != sessionModel {
+                sessionModel = m
+            }
+            if let e = response.currentEffort, !e.isEmpty, e != sessionReasoningLevel {
+                sessionReasoningLevel = e
+            }
+            return response
+        } catch {
+            return nil
+        }
+    }
+
+    func setSessionModel(model: String?, effort: String?) async throws {
+        guard let client, supportsSessionModelSwitch else {
+            throw NSError(
+                domain: "Corral",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Host does not support model switching."]
+            )
+        }
+        var params: [String: Any] = ["key": sessionKey]
+        if let model { params["model"] = model }
+        if let effort { params["effort"] = effort }
+        let response = try await client.call(
+            WireProtocol.mSessionSetModel,
+            params: params,
+            as: SessionSetModelResponse.self
+        )
+        if let updatedModel = response.model, !updatedModel.isEmpty {
+            sessionModel = updatedModel
+        }
+        if let updatedEffort = response.reasoningLevel, !updatedEffort.isEmpty {
+            sessionReasoningLevel = updatedEffort
+        }
     }
 
     func fetchSkills(query: String = "", limit: Int = 50) async -> [ComposerSkillItem] {
@@ -557,6 +608,8 @@ final class ConversationStore {
         clearStreamingDrafts()
         promptRefreshTask?.cancel()
         promptRefreshTask = nil
+        modelCatalogTask?.cancel()
+        modelCatalogTask = nil
         sessionPromptsTask?.cancel()
         sessionPromptsTask = nil
         provisionalExpiryTask?.cancel()
@@ -1149,6 +1202,14 @@ final class ConversationStore {
             }
             if let incomingEffort = watch.reasoningLevel, !incomingEffort.isEmpty, incomingEffort != sessionReasoningLevel {
                 sessionReasoningLevel = incomingEffort
+            }
+            if let incomingCatalog = watch.modelCatalog, incomingCatalog != modelCatalog {
+                modelCatalog = incomingCatalog
+            } else if modelCatalog == nil, supportsSessionModelSwitch, modelCatalogTask == nil {
+                modelCatalogTask = Task { @MainActor [weak self] in
+                    defer { self?.modelCatalogTask = nil }
+                    _ = await self?.fetchModelCatalog()
+                }
             }
         }
     }

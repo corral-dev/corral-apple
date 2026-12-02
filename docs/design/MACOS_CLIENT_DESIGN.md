@@ -1535,4 +1535,13 @@ Corral Mac replaces the cramped `480 pt` `Settings`-scene popup with a **spaciou
 - **Plugins category (`MacPluginsSettings`):** Manages plugins on the selected paired host (host picker appears only when `appModel.hosts.count > 1`): installed plugins with health indicator / inline `Repair`, native `.switch` `Toggle`, upgrade/commands/`Remove…` menu (preserving SQLite data unless opt-in purge is toggled), installable official catalog plugins, and standalone `PATH` extensions.
 - **Scope boundary:** Product-level design exception for Corral Mac only; lightweight companion Mac apps continue to follow the fleet `480 pt` `Settings`-scene standard.
 
+## Active pane title wave effect (owner request, 2026-12-02)
+
+To make the active pane immediately identifiable at a glance in multi-pane splits without adding chrome, borders, or dimming neighboring conversations, the focused pane's bottom-row title carries a restrained per-glyph rolling fade ("逐字滚动变浅", owner direction 2026-12-02):
+
+- **Visual language (rolling per-glyph lighten):** A smooth Gaussian wave rolls left-to-right across the focused title on a 3.2 s cycle (1.6 s eased sweep + 1.6 s calm rest). As the crest passes each glyph, its opacity smoothly dips (from `1.0` to `0.42`) and recovers, with no vertical bounce, no scale jitter, and no glow halo. Gaining focus resets the sweep origin to the leading edge so switching panes (`⌘1`–`⌘4` or click) produces immediate confirmation.
+- **Why `TextRenderer` instead of scale/tracking jitter or gradient masks:** Pure per-glyph scaling or tracking shifts glyph widths and baselines continuously, causing reading fatigue and CJK/emoji collisions. Masking a `LinearGradient` with `Text` strips color from emoji (e.g. `🔍`). SwiftUI's native [`TextRenderer`](https://developer.apple.com/documentation/swiftui/textrenderer) (macOS 14+, supported on the macOS 26 baseline) modulates per-glyph opacity post-layout inside `GraphicsContext`, keeping text metrics, truncation, and full-color emoji intact with minimal CPU/GPU cost.
+- **Lifecycle, energy, and accessibility:** Driven by `TimelineView(.animation(minimumInterval: 1 / 60))` scoped strictly to the title `Text`. Pauses automatically when the pane is unfocused, when `controlActiveState != .key` (background/inactive window), or when `accessibilityReduceMotion` is enabled. Under Reduce Motion or inactive windows, the title retains its static `Palette.accent` + `.semibold` focus landmark so motion is never the sole indicator of active state.
+- **Scope:** Applies to `MacPaneHeader` (agent panes) and `MacShellPane` (project-terminal split panes) on macOS. iPhone has no split panes and TUI renders in terminal cells; neither changes.
+
 <!-- 该文档整理/压缩于 2026-10-20 -->

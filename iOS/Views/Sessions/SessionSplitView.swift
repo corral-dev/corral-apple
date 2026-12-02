@@ -71,6 +71,8 @@ private struct SessionSplitView: View {
     /// to `.sidebar` during initial layout or foreground-resume sync right after a
     /// programmatic navigation.
     @State private var programmaticDetailUntil: ContinuousClock.Instant?
+    /// Single cancellable task for delayed programmatic compact-column re-asserts.
+    @State private var compactColumnTask: Task<Void, Never>?
     /// Uncached notification tap currently resolving in the detail column so the
     /// user lands on the target route immediately without waiting for `sessions.list`.
     @State private var pendingNotificationRequest: NotificationOpenRequest?
@@ -107,11 +109,11 @@ private struct SessionSplitView: View {
                 split: SessionSplitContext(
                     selection: Binding(
                         get: { selection },
-                        set: { select($0, focusComposer: false) }
+                        set: { select($0, focusComposer: false, driveCompactColumn: false) }
                     ),
-                    open: { select($0, focusComposer: $1) },
-                    openCreated: { select($0, focusComposer: true, isCreated: true) },
-                    openMode: { select($0, focusComposer: false, initialMode: $1) },
+                    open: { select($0, focusComposer: $1, driveCompactColumn: true) },
+                    openCreated: { select($0, focusComposer: true, isCreated: true, driveCompactColumn: true) },
+                    openMode: { select($0, focusComposer: false, initialMode: $1, driveCompactColumn: true) },
                     showSettings: { showSettings = true },
                     showPairing: onPair,
                     showQuotas: { showQuotas = true },
@@ -164,6 +166,9 @@ private struct SessionSplitView: View {
                 preferredCompactColumn = .detail
                 return
             }
+            compactColumnTask?.cancel()
+            compactColumnTask = nil
+            programmaticDetailUntil = nil
             if pendingNotificationRequest != nil || missingNotificationKey != nil {
                 clearPendingNotificationState(cancelPendingOpen: true)
             }
@@ -185,6 +190,8 @@ private struct SessionSplitView: View {
             Task { await resolvePendingNotification() }
         }
         .onDisappear {
+            compactColumnTask?.cancel()
+            compactColumnTask = nil
             presentation.dismiss()
             terminals.reset()
             modeStore.discardEmptyEntries()
@@ -222,7 +229,8 @@ private struct SessionSplitView: View {
         _ route: SessionRoute?,
         focusComposer: Bool,
         isCreated: Bool = false,
-        initialMode: SessionDetailMode? = nil
+        initialMode: SessionDetailMode? = nil,
+        driveCompactColumn: Bool = true
     ) {
         if let pending = pendingNotificationRequest, route?.key != pending.sessionKey {
             clearPendingNotificationState(cancelPendingOpen: true)
@@ -267,29 +275,58 @@ private struct SessionSplitView: View {
             : nil
         selection = route
         if let targetKey = route?.key {
-            driveCompactColumnToDetail(for: targetKey)
+            if driveCompactColumn {
+                driveCompactColumnToDetail(for: targetKey)
+            } else {
+                // Normal list tap via NavigationLink(value:): let NavigationSplitView
+                // drive the compact push natively instead of arming the programmatic
+                // bounce guard, which otherwise fights a quick Back tap/swipe.
+                compactColumnTask?.cancel()
+                compactColumnTask = nil
+                programmaticDetailUntil = nil
+            }
         } else {
+            compactColumnTask?.cancel()
+            compactColumnTask = nil
             programmaticDetailUntil = nil
-            preferredCompactColumn = .sidebar
+            if preferredCompactColumn != .sidebar {
+                preferredCompactColumn = .sidebar
+            }
         }
         prepareSelectedConversation()
     }
 
     private func driveCompactColumnToDetail(for targetKey: String?) {
         guard let targetKey else { return }
+        compactColumnTask?.cancel()
         programmaticDetailUntil = ContinuousClock.now.advanced(by: .milliseconds(800))
         preferredCompactColumn = .detail
-        Task { @MainActor in
-            if selection?.key == targetKey {
+        compactColumnTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, selection?.key == targetKey else { return }
+            if preferredCompactColumn != .detail {
                 preferredCompactColumn = .detail
             }
-        }
-        Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
-            if selection?.key == targetKey, preferredCompactColumn != .detail {
+            guard !Task.isCancelled, selection?.key == targetKey else { return }
+            if preferredCompactColumn != .detail {
                 NotificationTapTrace.log("split.delayedReassert sel=\(targetKey.prefix(16))")
                 preferredCompactColumn = .detail
             }
+        }
+    }
+
+    private func recoverCompactEmptyDetail() {
+        guard horizontalSizeClass != .regular else { return }
+        compactColumnTask?.cancel()
+        compactColumnTask = nil
+        programmaticDetailUntil = nil
+        if selection != nil {
+            selection = nil
+            presentation.dismiss()
+        }
+        if preferredCompactColumn != .sidebar {
+            preferredCompactColumn = .sidebar
         }
     }
 
@@ -502,6 +539,9 @@ private struct SessionSplitView: View {
                                 terminals.close(canonicalKey)
                             }
                             if selection?.key == target.key {
+                                compactColumnTask?.cancel()
+                                compactColumnTask = nil
+                                programmaticDetailUntil = nil
                                 selection = nil
                                 preferredCompactColumn = .sidebar
                                 presentation.dismiss()
@@ -520,11 +560,20 @@ private struct SessionSplitView: View {
                 feed.listStore.markReadLocally(key: session.key)
                 Task { await store.markRead() }
             }
+        } else if let route = selection, feed.listStore.session(for: route.key) != nil {
+            // Defensive recovery if presentation.store was dismissed mid-transition
+            // while a valid session is still selected.
+            Palette.pageCanvas
+                .ignoresSafeArea()
+                .onAppear { prepareSelectedConversation() }
         } else if let route = selection, missingNotificationKey == route.key {
             ContentUnavailableView {
                 Label("sessions.notification_missing.title", systemImage: "bell.slash")
             } actions: {
                 Button("action.dismiss") {
+                    compactColumnTask?.cancel()
+                    compactColumnTask = nil
+                    programmaticDetailUntil = nil
                     missingNotificationKey = nil
                     selection = nil
                     preferredCompactColumn = .sidebar
@@ -559,7 +608,7 @@ private struct SessionSplitView: View {
             .background(Palette.pageCanvas)
             .navigationTitle(pending.title ?? "")
             .navigationBarTitleDisplayMode(.inline)
-        } else {
+        } else if horizontalSizeClass == .regular {
             ContentUnavailableView {
                 Label("mac.detail.empty.title", systemImage: "bubble.left.and.bubble.right")
             } actions: {
@@ -570,6 +619,14 @@ private struct SessionSplitView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.pageCanvas)
+        } else {
+            // Compact width (iPhone) has no side-by-side empty detail column:
+            // never strand the user on a meaningless "No Session Selected" screen.
+            Palette.pageCanvas
+                .ignoresSafeArea()
+                .toolbar(.hidden, for: .navigationBar)
+                .onAppear { recoverCompactEmptyDetail() }
+                .task(id: selection?.key) { recoverCompactEmptyDetail() }
         }
     }
 }

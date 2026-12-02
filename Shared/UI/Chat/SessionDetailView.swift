@@ -173,6 +173,7 @@ struct SessionDetailView: View {
     @State private var selectedCompletionIndex = 0
     @State private var dismissedCompletionToken: String? = nil
     @State private var completionFetchTask: Task<Void, Never>? = nil
+    @State private var isSwitchingModel = false
     #if DEBUG
     @State private var didSeedFollowUpInspection = false
     #endif
@@ -951,10 +952,16 @@ struct SessionDetailView: View {
                 onStop: stopAction,
                 isStopping: isInterrupting,
                 showsFollowUpContextAction: currentFollowUpSnapshot.shouldQueueNewFollowUp || !activeFollowUpQueue.isEmpty,
-                modelDisplayText: ComposerModelFormatter.displayText(
+                modelParts: ComposerModelFormatter.parts(
                     model: conversationStore?.sessionModel,
                     reasoningLevel: conversationStore?.sessionReasoningLevel
                 ),
+                modelCatalog: isReadOnly ? nil : conversationStore?.modelCatalog,
+                currentModelRaw: conversationStore?.sessionModel,
+                currentEffortRaw: conversationStore?.sessionReasoningLevel,
+                isSwitchingModel: isSwitchingModel,
+                onSelectModel: isReadOnly ? nil : { modelID in switchModel(model: modelID, effort: nil) },
+                onSelectEffort: isReadOnly ? nil : { effort in switchModel(model: nil, effort: effort) },
                 canCollapseLargePaste: conversationStore?.supportsInputFile == true,
                 hasActiveCompletions: !visibleCompletionItems.isEmpty,
                 onAcceptCompletion: acceptSelectedCompletion,
@@ -1071,6 +1078,20 @@ struct SessionDetailView: View {
         completionFetchTask = nil
     }
 
+    private func switchModel(model: String?, effort: String?) {
+        guard !isSwitchingModel, !isReadOnly, let store = conversationStore else { return }
+        isSwitchingModel = true
+        clearComposerError()
+        Task {
+            defer { isSwitchingModel = false }
+            do {
+                try await store.setSessionModel(model: model, effort: effort)
+            } catch {
+                showComposerError(error.localizedDescription)
+            }
+        }
+    }
+
     private func composerFocusChanged(_ focused: Bool) {
         #if os(iOS)
         // The keyboard coming up always returns the reader to the latest
@@ -1083,6 +1104,10 @@ struct SessionDetailView: View {
     private var isHostReady: Bool {
         guard let host = appModel.selectedHost else { return false }
         return appModel.isConnected(to: host) && appModel.client?.state == .ready
+    }
+
+    private var isReadOnly: Bool {
+        SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
     }
 
     /// A replacement client must trigger a new load even if readiness stays true.

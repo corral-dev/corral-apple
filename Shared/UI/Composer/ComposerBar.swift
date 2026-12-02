@@ -53,7 +53,14 @@ struct ComposerBar: View {
     #endif
     var showsFollowUpContextAction = false
     /// Quiet read-only model + reasoning effort label (e.g. `Opus 4.6 · High`).
-    var modelDisplayText: String? = nil
+    var modelParts: ComposerModelParts? = nil
+    /// Optional interactive model/effort catalog when the host supports switching on a writable pairing.
+    var modelCatalog: SessionModelsResponse? = nil
+    var currentModelRaw: String? = nil
+    var currentEffortRaw: String? = nil
+    var isSwitchingModel = false
+    var onSelectModel: ((String) -> Void)? = nil
+    var onSelectEffort: ((String) -> Void)? = nil
     /// Whether the connected host accepts `input.file` so oversized plain-text pastes can auto-collapse.
     var canCollapseLargePaste = false
     /// Completion popup keyboard routing (when `/` or `@` menu is visible).
@@ -378,20 +385,15 @@ struct ComposerBar: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: Space.sm * interfaceScale) {
+        HStack(alignment: .center, spacing: Space.xs * interfaceScale) {
             attachButton
             .foregroundStyle(canAttachMore ? Color.primary : Color.secondary.opacity(0.45))
             .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
             .modifier(ComposerHitTarget(visual: Self.sendVisual))
             .disabled(!canAttachMore)
 
-            if let modelDisplayText, !modelDisplayText.isEmpty {
-                Text(verbatim: modelDisplayText)
-                    .interfaceFont(.footnote)
-                    .foregroundStyle(Palette.inkTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityIdentifier("composer.model_label")
+            if let modelParts {
+                modelControl(parts: modelParts)
             }
 
             Spacer(minLength: 0)
@@ -399,6 +401,132 @@ struct ComposerBar: View {
             sendButton
         }
         .interfaceFrame(height: Self.sendVisual)
+    }
+
+    private var effectiveModelKey: String? {
+        modelCatalog?.currentModel ?? currentModelRaw
+    }
+
+    private var effectiveEffortKey: String? {
+        modelCatalog?.currentEffort ?? currentEffortRaw
+    }
+
+    private var canOpenModelMenu: Bool {
+        guard let catalog = modelCatalog, onSelectModel != nil || onSelectEffort != nil else { return false }
+        let hasModels = catalog.canSwitchModel && catalog.models.count > 1 && onSelectModel != nil
+        let hasEfforts = catalog.canSwitchEffort && catalog.effortsForModel(effectiveModelKey).count > 1 && onSelectEffort != nil
+        return hasModels || hasEfforts
+    }
+
+    private func menuTitle(for option: SessionModelOption, duplicateNames: Set<String>) -> String {
+        let short = ComposerModelFormatter.shortenModel(option.label)
+        if duplicateNames.contains(short.lowercased()), let provider = option.provider, !provider.isEmpty {
+            return "\(short) (\(provider))"
+        }
+        return short
+    }
+
+    @ViewBuilder
+    private func modelControl(parts: ComposerModelParts) -> some View {
+        let label = HStack(alignment: .firstTextBaseline, spacing: 4 * interfaceScale) {
+            Text(verbatim: parts.model)
+                .interfaceFont(.caption.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(Palette.inkSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let effort = parts.effort, !effort.isEmpty {
+                Text(verbatim: "·")
+                    .interfaceFont(.caption)
+                    .foregroundStyle(Palette.inkTertiary)
+                    .fixedSize()
+                Text(verbatim: effort)
+                    .interfaceFont(.caption.weight(.semibold))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if canOpenModelMenu {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8.5 * interfaceScale, weight: .semibold))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .padding(.leading, 1)
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.trailing, Space.xs * interfaceScale)
+        .contentShape(Rectangle())
+
+        if canOpenModelMenu, let catalog = modelCatalog {
+            let efforts = catalog.effortsForModel(effectiveModelKey)
+            let duplicateNames: Set<String> = {
+                var seen: Set<String> = []
+                var dups: Set<String> = []
+                for opt in catalog.models {
+                    let key = ComposerModelFormatter.shortenModel(opt.label).lowercased()
+                    if !seen.insert(key).inserted { dups.insert(key) }
+                }
+                return dups
+            }()
+            Menu {
+                if catalog.canSwitchModel && catalog.models.count > 1, let onSelectModel {
+                    Section("composer.model_section") {
+                        ForEach(catalog.models) { option in
+                            let selected = isCurrentModel(option)
+                            let title = menuTitle(for: option, duplicateNames: duplicateNames)
+                            Button {
+                                guard !selected else { return }
+                                onSelectModel(option.id)
+                            } label: {
+                                if selected {
+                                    Label(title, systemImage: "checkmark")
+                                } else {
+                                    Text(verbatim: title)
+                                }
+                            }
+                        }
+                    }
+                }
+                if catalog.canSwitchEffort && efforts.count > 1, let onSelectEffort {
+                    Section("composer.effort_section") {
+                        ForEach(efforts, id: \.self) { level in
+                            let selected = effectiveEffortKey?.lowercased() == level.lowercased()
+                            let title = ComposerModelFormatter.formatEffort(level) ?? level
+                            Button {
+                                guard !selected else { return }
+                                onSelectEffort(level)
+                            } label: {
+                                if selected {
+                                    Label(title, systemImage: "checkmark")
+                                } else {
+                                    Text(verbatim: title)
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                label
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .disabled(isBusy || isSwitchingModel)
+            .opacity(isSwitchingModel ? 0.55 : 1)
+            .accessibilityIdentifier("composer.model_label")
+        } else {
+            label
+                .accessibilityIdentifier("composer.model_label")
+        }
+    }
+
+    private func isCurrentModel(_ option: SessionModelOption) -> Bool {
+        guard let current = effectiveModelKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !current.isEmpty else { return false }
+        let low = current.lowercased()
+        return option.id.lowercased() == low
+            || option.id.lowercased().hasSuffix("/" + low)
+            || option.label.lowercased() == low
+            || ComposerModelFormatter.shortenModel(option.label).lowercased() == ComposerModelFormatter.shortenModel(current).lowercased()
     }
 
     /// Send, or stop while the assistant runs and nothing is drafted.
