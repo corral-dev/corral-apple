@@ -212,8 +212,10 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
     @State private var followsLatest = true
     @State private var isUserScrolling = false
     @State private var isReadingScroll = false
-    @State private var containerHeight: CGFloat = 0
+    /// Readable height between top and bottom scroll insets (`bounds - top - bottom`).
+    @State private var readableHeight: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
+    @State private var bottomInset: CGFloat = 0
     @State private var distanceFromTop: CGFloat = 0
     @State private var userHasScrolled = false
     @State private var topVisibleID: String?
@@ -231,6 +233,9 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
     /// throttled here (the phase change already acks the gesture start).
     /// Without this each frame sent its own mark-read RPC.
     @State private var lastReadAck = Date.distantPast
+    #if os(iOS)
+    @State private var reconcileToken = 0
+    #endif
 
     private var measuredTimeline: some View {
         ScrollView {
@@ -242,7 +247,14 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
             .chatReadableColumn()
             .nativeOverlayScrollers()
             #if os(iOS)
-            .installChatScrollInteractions(onScrollToTop: scrollToHistoryTop)
+            .installChatScrollInteractions(
+                onScrollToTop: scrollToHistoryTop,
+                reconcilesRestingOffset: true,
+                followsLatest: followsLatest,
+                isJumping: isJumping,
+                isUserScrolling: isUserScrolling,
+                reconcileToken: reconcileToken
+            )
             #endif
         }
         #if os(macOS)
@@ -309,21 +321,38 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
             if latestPending, !scrolling {
                 latestPending = false
                 showLatest()
+            } else if phase == .idle, !isJumping, followsLatest {
+                let geometry = context.geometry
+                let readable = Self.readableViewportHeight(geometry)
+                let residual = Self.bottomResidual(geometry)
+                let overflows = ChatLatestFollowPolicy.shouldScrollToEdge(
+                    contentHeight: geometry.contentSize.height,
+                    containerHeight: readable
+                )
+                if (overflows && abs(residual) > 1)
+                    || (!overflows && geometry.contentOffset.y + geometry.contentInsets.top > 1) {
+                    showLatest()
+                }
             }
         }
         .onScrollGeometryChange(for: ChatScrollState.self) { geometry in
-            ChatScrollState(
-                containerHeight: geometry.containerSize.height,
+            let readable = Self.readableViewportHeight(geometry)
+            let residual = Self.bottomResidual(geometry)
+            let topOffset = max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+            return ChatScrollState(
+                readableHeight: readable,
                 contentHeight: geometry.contentSize.height,
-                nearBottom: isNearBottom(geometry),
-                distanceFromTop: max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+                bottomInset: geometry.contentInsets.bottom,
+                nearBottom: residual <= 44,
+                distanceFromTop: topOffset
             )
         } action: { _, state in
             // Geometry fires every display frame during a fling: only promote
             // values that actually moved, or every frame rebuilds this view and
             // re-drives the pull-progress owner above it.
-            if abs(containerHeight - state.containerHeight) > 0.5 { containerHeight = state.containerHeight }
+            if abs(readableHeight - state.readableHeight) > 0.5 { readableHeight = state.readableHeight }
             if abs(contentHeight - state.contentHeight) > 0.5 { contentHeight = state.contentHeight }
+            if abs(bottomInset - state.bottomInset) > 0.5 { bottomInset = state.bottomInset }
             if abs(distanceFromTop - state.distanceFromTop) > 0.5 { distanceFromTop = state.distanceFromTop }
             // A result arriving during this drag/momentum is read on its next move,
             // throttled: the gesture start already acked above.
@@ -371,25 +400,20 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         }
         #endif
         #if os(iOS)
-        .onChange(of: contentHeight) { oldHeight, newHeight in
-            // First layout after async mount: onAppear can run before the lazy
-            // stack realizes, so re-pin once content measures. Also re-pin when a
-            // top-aligned short transcript grows past the viewport (a question
-            // card opening, a streaming reply): the size-change anchor keeps the
-            // top offset then, leaving the newest content under the composer.
-            // Only while following and not dragging, so history reading never moves.
-            guard followsLatest, !isUserScrolling, latestID != nil, newHeight > 0 else { return }
-            let grewPastViewport = newHeight > oldHeight
-                && ChatLatestFollowPolicy.shouldScrollToEdge(
-                    contentHeight: newHeight,
-                    containerHeight: containerHeight
-                )
-            guard oldHeight == 0 || grewPastViewport else { return }
+        .onChange(of: contentHeight) { _, newHeight in
+            // Re-pin on both growth and shrinkage (lazy row realization, compact
+            // tool-capsule collapse, cached-tail to watch-snapshot replacement, or
+            // question card dismissal) while following latest and not dragging.
+            guard followsLatest, !isUserScrolling, !isJumping, newHeight > 0 else { return }
             showLatest()
         }
-        .onChange(of: containerHeight) { oldHeight, newHeight in
-            // A keyboard/composer resize follows latest only when content overflows.
-            guard followsLatest, latestID != nil, newHeight > 0, oldHeight != newHeight else { return }
+        .onChange(of: readableHeight) { oldHeight, newHeight in
+            // Safe-area, composer, and keyboard resizes follow latest accurately.
+            guard followsLatest, !isUserScrolling, !isJumping, newHeight > 0, oldHeight != newHeight else { return }
+            showLatest()
+        }
+        .onChange(of: bottomInset) { oldInset, newInset in
+            guard followsLatest, !isUserScrolling, !isJumping, oldInset != newInset else { return }
             showLatest()
         }
         #endif
@@ -449,7 +473,7 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         guard let load = onPullToLoadEarlier, !isAutoLoading, !autoLoadHeld, !isJumping,
               ChatAutoLoadEarlierPolicy.shouldLoad(
                   contentHeight: contentHeight,
-                  containerHeight: containerHeight,
+                  containerHeight: readableHeight,
                   distanceFromTop: distanceFromTop,
                   userHasScrolled: userHasScrolled
               ) else { return }
@@ -472,8 +496,19 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         }
     }
 
+    private static func readableViewportHeight(_ geometry: ScrollGeometry) -> CGFloat {
+        // SwiftUI's `ScrollGeometry.containerSize` already subtracts `contentInsets`.
+        max(0, geometry.containerSize.height)
+    }
+
+    private static func bottomResidual(_ geometry: ScrollGeometry) -> CGFloat {
+        let minY = -geometry.contentInsets.top
+        let maxY = max(minY, geometry.contentSize.height - geometry.containerSize.height - geometry.contentInsets.top)
+        return maxY - geometry.contentOffset.y
+    }
+
     private func isNearBottom(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY <= 44
+        Self.bottomResidual(geometry) <= 44
     }
 
     private var sizeChangeAnchor: UnitPoint? {
@@ -486,7 +521,7 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         #else
         return ChatLatestFollowPolicy.shouldScrollToEdge(
             contentHeight: contentHeight,
-            containerHeight: containerHeight
+            containerHeight: readableHeight
         ) ? .bottom : .top
         #endif
     }
@@ -507,16 +542,27 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
 
     private func showLatest() {
         followsLatest = true
+        #if os(iOS)
+        reconcileToken &+= 1
+        #endif
         guard ChatLatestFollowPolicy.shouldScrollToEdge(
             contentHeight: contentHeight,
-            containerHeight: containerHeight
-        ) else { return }
-        // Once overflow is established, prefer the layout-anchored item.
-        if let latestID {
-            position.scrollTo(id: latestID, anchor: .bottom)
+            containerHeight: readableHeight
+        ) else {
+            if distanceFromTop > 1 {
+                withoutAnimation { position.scrollTo(edge: .top) }
+            }
             return
         }
-        position.scrollTo(edge: .bottom)
+        // Once overflow is established, prefer the layout-anchored item without
+        // implicit animation so opening/reflow never glides across row estimates.
+        withoutAnimation {
+            if let latestID {
+                position.scrollTo(id: latestID, anchor: .bottom)
+            } else {
+                position.scrollTo(edge: .bottom)
+            }
+        }
     }
 }
 
@@ -533,10 +579,15 @@ private struct CompatibleChatScrollView<Header: View, Content: View>: View {
     let content: Content
     @Environment(\.conversationScrollReadAction) private var acknowledgeRead
     @State private var positionID: String?
+    @State private var followsLatest = true
     @State private var containerHeight: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
+    #if os(iOS)
+    @State private var reconcileToken = 0
+    #endif
 
     var body: some View {
+        let verticalMargin = Space.base * 2
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
@@ -546,11 +597,15 @@ private struct CompatibleChatScrollView<Header: View, Content: View>: View {
                 }
                 .scrollTargetLayout()
                 #if os(iOS)
-                .installChatScrollInteractions()
+                .installChatScrollInteractions(
+                    reconcilesRestingOffset: true,
+                    followsLatest: followsLatest,
+                    reconcileToken: reconcileToken
+                )
                 #endif
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                     contentHeight = $0
-                    if positionID == nil { showLatest(proxy) }
+                    if followsLatest { showLatest(proxy) }
                 }
             }
             .modifier(ChatPullToLoadEarlier(load: onPullToLoadEarlier, progress: pullProgress))
@@ -567,16 +622,28 @@ private struct CompatibleChatScrollView<Header: View, Content: View>: View {
             })
             .defaultScrollAnchor(.top)
             .scrollPosition(id: $positionID, anchor: .bottom)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+            .onGeometryChange(for: CGFloat.self) {
+                max(0, $0.size.height - $0.safeAreaInsets.top - $0.safeAreaInsets.bottom - verticalMargin)
+            } action: {
                 containerHeight = $0
-                if positionID == nil { showLatest(proxy) }
+                if followsLatest { showLatest(proxy) }
+            }
+            .onChange(of: positionID) { _, next in
+                if let next {
+                    followsLatest = (next == latestID || next == Self.bottomID)
+                }
+            }
+            .onChange(of: latestID) { _, _ in
+                if followsLatest { showLatest(proxy) }
             }
             .onChange(of: scrollToLatestRequest) { _, _ in
+                followsLatest = true
                 showLatest(proxy)
             }
             .onChange(of: scrollToMessageID) { _, messageID in
                 guard let messageID else { return }
                 scrollToMessageID = nil
+                followsLatest = false
                 // The Your prompts landing is the viewport's top edge, reached
                 // without motion. `positionID` would use the bottom anchor.
                 var transaction = Transaction()
@@ -584,19 +651,29 @@ private struct CompatibleChatScrollView<Header: View, Content: View>: View {
                 withTransaction(transaction) { proxy.scrollTo(messageID, anchor: .top) }
             }
             .overlay(alignment: .bottomTrailing) {
-                if positionID != nil, positionID != Self.bottomID {
-                    ChatJumpToLatestButton { showLatest(proxy) }
+                if !followsLatest {
+                    ChatJumpToLatestButton {
+                        followsLatest = true
+                        showLatest(proxy)
+                    }
                 }
             }
         }
     }
 
     private func showLatest(_ proxy: ScrollViewProxy) {
+        #if os(iOS)
+        reconcileToken &+= 1
+        #endif
         guard ChatLatestFollowPolicy.shouldScrollToEdge(
             contentHeight: contentHeight,
             containerHeight: containerHeight
         ) else { return }
-        proxy.scrollTo(latestID ?? Self.bottomID, anchor: .bottom)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(latestID ?? Self.bottomID, anchor: .bottom)
+        }
     }
 }
 
@@ -604,8 +681,9 @@ private struct CompatibleChatScrollView<Header: View, Content: View>: View {
 /// ScrollView doesn't fan out into separate LazyPreference combiners per metric
 /// (2026-10-01真机 AttributeGraph realloc crash during DisplayList commit).
 private struct ChatScrollState: Equatable {
-    var containerHeight: CGFloat
+    var readableHeight: CGFloat
     var contentHeight: CGFloat
+    var bottomInset: CGFloat
     var nearBottom: Bool
     var distanceFromTop: CGFloat
 }

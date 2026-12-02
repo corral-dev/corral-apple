@@ -31,7 +31,7 @@ The Mac bubble text (`Shared/UI/Chat/SelectableAttributedText.swift`, macOS bran
 ## Not the cause
 
 - iPhone: `UITextView` frames come from the live view's own `sizeThatFits` (also capped at half the screen with inner scrolling). `testBubbleFrameMatchesTextLayoutForMarkdownReplies` confirms frame and drawn text match within 2 pt at widths of 240–420 pt.
-- Scroll anchoring: simulator regressions `testLongMixedTranscriptOpensOnTrueBottom`, `testAsyncLongTranscriptOpensOnTrueBottom` and `testLongTranscriptStaysOnTrueBottomAcrossWidthChange` land on the true bottom; `ChatScrollView` was left unchanged.
+- Scroll anchoring: simulator regressions `testLongMixedTranscriptOpensOnTrueBottom`, `testAsyncLongTranscriptOpensOnTrueBottom` and `testLongTranscriptStaysOnTrueBottomAcrossWidthChange` land on the true bottom; `ChatScrollView` was left unchanged for this Mac TextKit 2 bubble-sizing defect (for iPhone's separate 2026-12-02 bottom-overscroll blank void after `LazyVStack` content shrinkage, see `51ea5e8` and [Conversation alignment](../UI_DESIGN_KNOWLEDGE_BASE.md#conversation-alignment-wechat-style-2026-09-14)).
 - TUI: no nested text view; not affected.
 
 ## Do not

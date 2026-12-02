@@ -94,6 +94,10 @@ final class ChatScrollMomentumTests: XCTestCase {
         original.didScroll = false
         delegate.scrollViewDidScroll?(timeline)
         XCTAssertTrue(original.didScroll)
+        XCTAssertFalse(
+            delegate.responds(to: #selector(UIScrollViewDelegate.viewForZooming(in:))),
+            "Delegate wrapper must not advertise scroll-view zooming when the underlying delegate does not"
+        )
         XCTAssertEqual(delegate.scrollViewShouldScrollToTop?(timeline), false)
         XCTAssertEqual(requests, 0, "The original delegate can veto the status-bar scroll")
         original.allowsScrollToTop = true

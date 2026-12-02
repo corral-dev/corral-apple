@@ -6,6 +6,18 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.11 (206) / iPhone 1.0.232 (259)
+
+### English
+
+- Mac and iPhone: pin chat conversations reliably to the true bottom when opening a session or when content shrinks.
+- iPhone: drive compact session opens atomically to eliminate empty detail bounce when switching sessions, alongside the interactive model and reasoning effort picker from Mac 1.0.10.
+
+### 简体中文
+
+- Mac 与 iPhone：修复打开会话或消息内容收缩时聊天列表未贴紧底部的问题。
+- iPhone：以原子方式驱动紧凑模式下的会话切换以消除空白详情页回弹，并同步包含 Mac 1.0.10 的输入框模型与思维链强度选择器。
+
 ## Mac 1.0.10 (204)
 
 ### English

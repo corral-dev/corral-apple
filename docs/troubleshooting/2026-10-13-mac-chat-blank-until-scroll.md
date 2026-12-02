@@ -40,7 +40,7 @@ Each scroll-request variant moved the failure between these cases. Decision: [na
 
 `ChatScrollView` hosts a `LazyVStack`. When the loaded window is replaced wholesale while following the latest message — typically the cached tail first, then the host's newer window — the scroll offset is left where the previous window's estimated row heights put it. The lazy stack realizes no rows at that offset and does not re-evaluate until the scroll position changes, so the pane stays blank indefinitely. It is not slow rendering: no rows exist in the viewport, and drawing work is unaffected.
 
-iPhone already re-anchors to the latest item when the measured content height changes (`onChange(of: contentHeight)` in the iOS branch); the Mac branch had no equivalent.
+iPhone already had an `onChange(of: contentHeight)` hook in the iOS branch, whereas the Mac branch had no equivalent (**2026-12-02 correction, `51ea5e8`**: that iOS hook previously gated on `oldHeight == 0 || newHeight > oldHeight`, ignoring `contentSize.height` shrinkage and `bottomInset` changes and leaving a dead bottom-overscroll void until manually scrolled; see [Conversation alignment](../UI_DESIGN_KNOWLEDGE_BASE.md#conversation-alignment-wechat-style-2026-09-14)).
 
 ## Fix
 
@@ -59,7 +59,7 @@ Mac 0.3.88 (92), built from `21a3f86`, is installed at `/Applications/Corral.app
 
 ## Cross-client
 
-- iPhone: shares the file but has its own `#if os(iOS)` re-anchor; not changed.
+- iPhone: shares the file and kept its separate `#if os(iOS)` branch in this 2026-10-13 commit; its content-shrinkage and idle `maxOffsetY` clamping defects were later resolved in `51ea5e8` (2026-12-02, [Conversation alignment](../UI_DESIGN_KNOWLEDGE_BASE.md#conversation-alignment-wechat-style-2026-09-14)).
 - TUI: no lazy conversation stack; not applicable.
 
 <!-- 该文档整理/压缩于 2026-10-20 -->

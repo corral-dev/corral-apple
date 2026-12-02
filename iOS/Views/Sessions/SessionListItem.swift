@@ -30,6 +30,7 @@ struct SessionListItem<Row: View>: View {
     let onPin: () -> Void
     let onStop: () -> Void
     let onDelete: (SessionSummary) -> Void
+    var onOpen: (() -> Void)? = nil
     var contextActions: SessionListContextActions? = nil
     @ViewBuilder let row: () -> Row
 
@@ -37,9 +38,7 @@ struct SessionListItem<Row: View>: View {
 
     var body: some View {
         SessionDeletionRow(session: session, onDelete: onDelete) { confirmation in
-            NavigationLink(value: SessionRoute(key: session.key)) {
-                row()
-            }
+            rowContent
             .listRowSeparator(.visible, edges: .bottom)
             .alignmentGuide(.listRowSeparatorLeading) { dimensions in
                 dimensions[.leading] + SessionListLayout.separatorLeading
@@ -137,6 +136,30 @@ struct SessionListItem<Row: View>: View {
         }
     }
 
+    @ViewBuilder
+    private var rowContent: some View {
+        if let onOpen {
+            // Compact width (iPhone): drive selection + compact column atomically
+            // through SessionSplitView instead of NavigationLink(value:)'s racy
+            // UICollectionView selection sync inside NavigationSplitView.
+            Button(action: onOpen) {
+                HStack(spacing: Space.xs) {
+                    row()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color(.tertiaryLabel))
+                }
+                .contentShape(Rectangle())
+            }
+            .tint(.primary)
+        } else {
+            NavigationLink(value: SessionRoute(key: session.key)) {
+                row()
+            }
+            .tag(SessionRoute(key: session.key))
+        }
+    }
+
     private var pinButton: some View {
         let isPinned = session.pinned == true || session.group?.pinned == true
         return Button(action: onPin) {
@@ -152,6 +175,7 @@ extension SessionListItem where Row == SessionRowView {
         onPin: @escaping () -> Void,
         onStop: @escaping () -> Void,
         onDelete: @escaping (SessionSummary) -> Void,
+        onOpen: (() -> Void)? = nil,
         contextActions: SessionListContextActions? = nil
     ) {
         self.init(
@@ -159,6 +183,7 @@ extension SessionListItem where Row == SessionRowView {
             onPin: onPin,
             onStop: onStop,
             onDelete: onDelete,
+            onOpen: onOpen,
             contextActions: contextActions
         ) {
             SessionRowView(session: session)

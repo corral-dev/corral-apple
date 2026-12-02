@@ -37,14 +37,28 @@ extension View {
         ))
     }
 
-    /// Attach to the native timeline for pinch over `UITextView` bubbles and,
-    /// when supplied, route its status-bar scroll request to the timeline owner.
-    func installChatScrollInteractions(onScrollToTop: (() -> Void)? = nil) -> some View {
+    /// Attach to the native timeline for pinch over `UITextView` bubbles,
+    /// status-bar scroll-to-top routing, and idle resting-offset reconciliation.
+    func installChatScrollInteractions(
+        onScrollToTop: (() -> Void)? = nil,
+        reconcilesRestingOffset: Bool = false,
+        followsLatest: Bool = false,
+        isJumping: Bool = false,
+        isUserScrolling: Bool = false,
+        reconcileToken: Int = 0
+    ) -> some View {
         background {
-            ChatScrollPinchInstaller(onScrollToTop: onScrollToTop)
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            ChatScrollPinchInstaller(
+                onScrollToTop: onScrollToTop,
+                reconcilesRestingOffset: reconcilesRestingOffset,
+                followsLatest: followsLatest,
+                isJumping: isJumping,
+                isUserScrolling: isUserScrolling,
+                reconcileToken: reconcileToken
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 }
@@ -52,6 +66,11 @@ extension View {
 private struct ChatScrollPinchInstaller: UIViewRepresentable {
     @Environment(\.chatPinchZoomConfig) private var config
     var onScrollToTop: (() -> Void)?
+    var reconcilesRestingOffset: Bool
+    var followsLatest: Bool
+    var isJumping: Bool
+    var isUserScrolling: Bool
+    var reconcileToken: Int
 
     func makeCoordinator() -> ChatPinchZoomCoordinator {
         ChatPinchZoomCoordinator(config: config)
@@ -61,6 +80,13 @@ private struct ChatScrollPinchInstaller: UIViewRepresentable {
         let view = ChatPinchAnchorView()
         view.coordinator = context.coordinator
         view.onScrollToTop = onScrollToTop
+        view.updateReconcileState(
+            enabled: reconcilesRestingOffset,
+            followsLatest: followsLatest,
+            isJumping: isJumping,
+            isUserScrolling: isUserScrolling,
+            token: reconcileToken
+        )
         view.attachIfNeeded()
         return view
     }
@@ -70,6 +96,13 @@ private struct ChatScrollPinchInstaller: UIViewRepresentable {
         uiView.coordinator = context.coordinator
         uiView.onScrollToTop = onScrollToTop
         uiView.attachIfNeeded()
+        uiView.updateReconcileState(
+            enabled: reconcilesRestingOffset,
+            followsLatest: followsLatest,
+            isJumping: isJumping,
+            isUserScrolling: isUserScrolling,
+            token: reconcileToken
+        )
     }
 
     static func dismantleUIView(_ uiView: ChatPinchAnchorView, coordinator: ChatPinchZoomCoordinator) {
@@ -78,8 +111,18 @@ private struct ChatScrollPinchInstaller: UIViewRepresentable {
 }
 
 final class ChatPinchAnchorView: UIView {
+    private static let maxConsecutiveCorrections = 8
+
     weak var coordinator: ChatPinchZoomCoordinator?
     var onScrollToTop: (() -> Void)?
+    private var reconcilesRestingOffset = false
+    private var followsLatest = false
+    private var isJumping = false
+    private var isUserScrolling = false
+    private var appliedReconcileToken: Int?
+    private var reconcileScheduled = false
+    private var isPerformingReconcile = false
+    private var consecutiveCorrections = 0
     private weak var attachedScrollView: UIScrollView?
     private var scrollToTopDelegate: ChatHistoryTopDelegate?
     private var retryScheduled = false
@@ -99,6 +142,38 @@ final class ChatPinchAnchorView: UIView {
         super.didMoveToWindow()
         if window != nil {
             attachIfNeeded()
+            if reconcilesRestingOffset {
+                consecutiveCorrections = 0
+                scheduleReconcile()
+            }
+        }
+    }
+
+    func updateReconcileState(
+        enabled: Bool,
+        followsLatest: Bool,
+        isJumping: Bool,
+        isUserScrolling: Bool,
+        token: Int
+    ) {
+        let followBecameActive = !self.followsLatest && followsLatest
+        let stoppedUserScroll = self.isUserScrolling && !isUserScrolling
+        let tokenChanged = appliedReconcileToken != token
+        self.reconcilesRestingOffset = enabled
+        self.followsLatest = followsLatest
+        self.isJumping = isJumping
+        self.isUserScrolling = isUserScrolling
+        self.appliedReconcileToken = token
+        if let scroll = attachedScrollView {
+            installScrollDelegate(on: scroll)
+        }
+        guard enabled else {
+            consecutiveCorrections = 0
+            return
+        }
+        if tokenChanged || followBecameActive || stoppedUserScroll {
+            consecutiveCorrections = 0
+            scheduleReconcile()
         }
     }
 
@@ -109,7 +184,11 @@ final class ChatPinchAnchorView: UIView {
                 attachedScrollView = scroll
                 coordinator?.attach(to: scroll)
             }
-            installScrollToTop(on: scroll)
+            installScrollDelegate(on: scroll)
+            if reconcilesRestingOffset {
+                consecutiveCorrections = 0
+                scheduleReconcile()
+            }
         } else if superview != nil {
             scheduleRetry()
         }
@@ -117,32 +196,153 @@ final class ChatPinchAnchorView: UIView {
 
     func detach() {
         retryScheduled = false
+        reconcileScheduled = false
+        consecutiveCorrections = 0
         if let scroll = attachedScrollView {
             coordinator?.detach(from: scroll)
-            removeScrollToTop(from: scroll)
+            removeScrollDelegate(from: scroll)
             attachedScrollView = nil
         }
     }
 
-    private func installScrollToTop(on scroll: UIScrollView) {
-        guard let onScrollToTop else {
-            removeScrollToTop(from: scroll)
+    private func installScrollDelegate(on scroll: UIScrollView) {
+        guard onScrollToTop != nil || reconcilesRestingOffset else {
+            removeScrollDelegate(from: scroll)
             return
         }
-        if let delegate = scrollToTopDelegate, scroll.delegate === delegate {
+        let insetHandler: (() -> Void)? = reconcilesRestingOffset ? { [weak self] in
+            self?.handleAdjustedInsetChange()
+        } : nil
+        let idleScrollHandler: ((UIScrollView) -> Void)? = reconcilesRestingOffset ? { [weak self] scroll in
+            self?.handleIdleProgrammaticScroll(scroll)
+        } : nil
+        if let delegate = scrollToTopDelegate {
             delegate.onScrollToTop = onScrollToTop
+            delegate.onAdjustedContentInsetChange = insetHandler
+            delegate.onDidScroll = idleScrollHandler
+            if scroll.delegate !== delegate {
+                if let wrapped = scroll.delegate as? ChatHistoryTopDelegate {
+                    delegate.forwardingDelegate = wrapped.forwardingDelegate
+                } else {
+                    delegate.forwardingDelegate = scroll.delegate
+                }
+                scroll.delegate = delegate
+            }
         } else {
-            let delegate = ChatHistoryTopDelegate(forwarding: scroll.delegate, onScrollToTop: onScrollToTop)
+            let target = (scroll.delegate as? ChatHistoryTopDelegate)?.forwardingDelegate ?? scroll.delegate
+            let delegate = ChatHistoryTopDelegate(
+                forwarding: target,
+                onScrollToTop: onScrollToTop,
+                onAdjustedContentInsetChange: insetHandler,
+                onDidScroll: idleScrollHandler
+            )
             scrollToTopDelegate = delegate
             scroll.delegate = delegate
         }
     }
 
-    private func removeScrollToTop(from scroll: UIScrollView) {
+    private func removeScrollDelegate(from scroll: UIScrollView) {
         if let delegate = scrollToTopDelegate, scroll.delegate === delegate {
             scroll.delegate = delegate.forwardingDelegate
         }
         scrollToTopDelegate = nil
+    }
+
+    private func handleAdjustedInsetChange() {
+        guard reconcilesRestingOffset else { return }
+        consecutiveCorrections = 0
+        scheduleReconcile()
+    }
+
+    private func handleIdleProgrammaticScroll(_ scroll: UIScrollView) {
+        guard reconcilesRestingOffset,
+              !isPerformingReconcile,
+              !isJumping,
+              !isUserScrolling,
+              !scroll.isTracking,
+              !scroll.isDragging,
+              !scroll.isDecelerating,
+              scroll.panGestureRecognizer.state == .possible,
+              scroll.bounds.height > 1,
+              scroll.contentSize.height > 0 else { return }
+        let insets = scroll.adjustedContentInset
+        let minY = -insets.top
+        let maxY = max(minY, scroll.contentSize.height + insets.bottom - scroll.bounds.height)
+        let y = scroll.contentOffset.y
+        if (followsLatest && abs(y - maxY) > 1) || (!followsLatest && (y > maxY + 1 || y < minY - 1)) {
+            scheduleReconcile()
+        }
+    }
+
+    private func scheduleReconcile() {
+        guard reconcilesRestingOffset, !reconcileScheduled else { return }
+        reconcileScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.reconcileScheduled = false
+            self.performReconcile()
+        }
+    }
+
+    /// Clamps dead overscroll when `LazyVStack` shrinks content at rest and pins
+    /// overflowing transcripts flush to `maxOffsetY` while `followsLatest` is active.
+    private func performReconcile() {
+        guard reconcilesRestingOffset,
+              let scroll = attachedScrollView,
+              scroll.window != nil,
+              scroll.bounds.width > 1,
+              scroll.bounds.height > 1,
+              scroll.contentSize.height > 0,
+              !isJumping,
+              !isUserScrolling,
+              !scroll.isTracking,
+              !scroll.isDragging,
+              !scroll.isDecelerating,
+              scroll.panGestureRecognizer.state == .possible else {
+            consecutiveCorrections = 0
+            return
+        }
+        let insets = scroll.adjustedContentInset
+        let targetX = -insets.left
+        let minY = -insets.top
+        let maxY = max(minY, scroll.contentSize.height + insets.bottom - scroll.bounds.height)
+        let current = scroll.contentOffset
+        let targetY: CGFloat
+        if followsLatest {
+            targetY = maxY
+        } else if current.y > maxY + 0.5 {
+            targetY = maxY
+        } else if current.y < minY - 0.5 {
+            targetY = minY
+        } else {
+            consecutiveCorrections = 0
+            return
+        }
+        guard abs(current.x - targetX) > 0.5 || abs(current.y - targetY) > 0.5 else {
+            consecutiveCorrections = 0
+            return
+        }
+        guard consecutiveCorrections < Self.maxConsecutiveCorrections else { return }
+        consecutiveCorrections += 1
+        let previousContentHeight = scroll.contentSize.height
+        isPerformingReconcile = true
+        scroll.setContentOffset(CGPoint(x: targetX, y: targetY), animated: false)
+        scroll.layoutIfNeeded()
+        isPerformingReconcile = false
+        let settledInsets = scroll.adjustedContentInset
+        let settledMinY = -settledInsets.top
+        let settledMaxY = max(
+            settledMinY,
+            scroll.contentSize.height + settledInsets.bottom - scroll.bounds.height
+        )
+        let needsFollowUp = abs(scroll.contentSize.height - previousContentHeight) > 0.5
+            || (followsLatest && abs(scroll.contentOffset.y - settledMaxY) > 0.5)
+            || (!followsLatest && scroll.contentOffset.y > settledMaxY + 0.5)
+        if needsFollowUp {
+            scheduleReconcile()
+        } else {
+            consecutiveCorrections = 0
+        }
     }
 
     private var enclosingScrollView: UIScrollView? {
@@ -168,46 +368,61 @@ final class ChatPinchAnchorView: UIView {
     }
 }
 
-/// Intercepts the status-bar callback while forwarding UIKit scroll events to SwiftUI.
+/// Intercepts the status-bar callback and observes inset updates while forwarding
+/// all public and private UIKit/SwiftUI scroll-view delegate selectors via ObjC fast forwarding.
 @MainActor
 private final class ChatHistoryTopDelegate: NSObject, UIScrollViewDelegate {
-    weak var forwardingDelegate: (any UIScrollViewDelegate)?
-    var onScrollToTop: () -> Void
+    nonisolated(unsafe) weak var forwardingDelegate: (any UIScrollViewDelegate)?
+    var onScrollToTop: (() -> Void)?
+    var onAdjustedContentInsetChange: (() -> Void)?
+    var onDidScroll: ((UIScrollView) -> Void)?
 
-    init(forwarding delegate: (any UIScrollViewDelegate)?, onScrollToTop: @escaping () -> Void) {
+    init(
+        forwarding delegate: (any UIScrollViewDelegate)?,
+        onScrollToTop: (() -> Void)?,
+        onAdjustedContentInsetChange: (() -> Void)? = nil,
+        onDidScroll: ((UIScrollView) -> Void)? = nil
+    ) {
         forwardingDelegate = delegate
         self.onScrollToTop = onScrollToTop
+        self.onAdjustedContentInsetChange = onAdjustedContentInsetChange
+        self.onDidScroll = onDidScroll
+    }
+
+    nonisolated override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) { return true }
+        guard let aSelector else { return false }
+        return forwardingDelegate?.responds(to: aSelector) ?? false
+    }
+
+    nonisolated override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let aSelector,
+           !super.responds(to: aSelector),
+           let target = forwardingDelegate,
+           target.responds(to: aSelector) {
+            return target
+        }
+        return super.forwardingTarget(for: aSelector)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        forwardingDelegate?.scrollViewDidScroll?(scrollView)
+        onDidScroll?(scrollView)
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        guard let onScrollToTop else {
+            return forwardingDelegate?.scrollViewShouldScrollToTop?(scrollView) ?? true
+        }
         if forwardingDelegate?.scrollViewShouldScrollToTop?(scrollView) != false {
             onScrollToTop()
         }
         return false
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { forwardingDelegate?.scrollViewDidScroll?(scrollView) }
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { forwardingDelegate?.scrollViewDidZoom?(scrollView) }
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { forwardingDelegate?.scrollViewWillBeginDragging?(scrollView) }
-    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-        forwardingDelegate?.scrollViewWillEndDragging?(scrollView, withVelocity: velocity, targetContentOffset: targetContentOffset)
-    }
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        forwardingDelegate?.scrollViewDidEndDragging?(scrollView, willDecelerate: decelerate)
-    }
-    func scrollViewWillBeginDecelerating(_ scrollView: UIScrollView) { forwardingDelegate?.scrollViewWillBeginDecelerating?(scrollView) }
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { forwardingDelegate?.scrollViewDidEndDecelerating?(scrollView) }
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { forwardingDelegate?.scrollViewDidEndScrollingAnimation?(scrollView) }
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? { forwardingDelegate?.viewForZooming?(in: scrollView) }
-    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
-        forwardingDelegate?.scrollViewWillBeginZooming?(scrollView, with: view)
-    }
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        forwardingDelegate?.scrollViewDidEndZooming?(scrollView, with: view, atScale: scale)
-    }
-    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { forwardingDelegate?.scrollViewDidScrollToTop?(scrollView) }
     func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
         forwardingDelegate?.scrollViewDidChangeAdjustedContentInset?(scrollView)
+        onAdjustedContentInsetChange?()
     }
 }
 

@@ -111,9 +111,9 @@ private struct SessionSplitView: View {
                         get: { selection },
                         set: { select($0, focusComposer: false, driveCompactColumn: false) }
                     ),
-                    open: { select($0, focusComposer: $1, driveCompactColumn: true) },
-                    openCreated: { select($0, focusComposer: true, isCreated: true, driveCompactColumn: true) },
-                    openMode: { select($0, focusComposer: false, initialMode: $1, driveCompactColumn: true) },
+                    open: { select($0, focusComposer: $1, driveCompactColumn: true, armBounceGuard: false) },
+                    openCreated: { select($0, focusComposer: true, isCreated: true, driveCompactColumn: true, armBounceGuard: false) },
+                    openMode: { select($0, focusComposer: false, initialMode: $1, driveCompactColumn: true, armBounceGuard: false) },
                     showSettings: { showSettings = true },
                     showPairing: onPair,
                     showQuotas: { showQuotas = true },
@@ -230,7 +230,8 @@ private struct SessionSplitView: View {
         focusComposer: Bool,
         isCreated: Bool = false,
         initialMode: SessionDetailMode? = nil,
-        driveCompactColumn: Bool = true
+        driveCompactColumn: Bool = true,
+        armBounceGuard: Bool = true
     ) {
         if let pending = pendingNotificationRequest, route?.key != pending.sessionKey {
             clearPendingNotificationState(cancelPendingOpen: true)
@@ -274,13 +275,18 @@ private struct SessionSplitView: View {
             ? route?.key
             : nil
         selection = route
+        prepareSelectedConversation()
         if let targetKey = route?.key {
             if driveCompactColumn {
-                driveCompactColumnToDetail(for: targetKey)
+                if armBounceGuard {
+                    driveCompactColumnToDetail(for: targetKey)
+                } else {
+                    compactColumnTask?.cancel()
+                    compactColumnTask = nil
+                    programmaticDetailUntil = nil
+                    preferredCompactColumn = .detail
+                }
             } else {
-                // Normal list tap via NavigationLink(value:): let NavigationSplitView
-                // drive the compact push natively instead of arming the programmatic
-                // bounce guard, which otherwise fights a quick Back tap/swipe.
                 compactColumnTask?.cancel()
                 compactColumnTask = nil
                 programmaticDetailUntil = nil
@@ -293,7 +299,6 @@ private struct SessionSplitView: View {
                 preferredCompactColumn = .sidebar
             }
         }
-        prepareSelectedConversation()
     }
 
     private func driveCompactColumnToDetail(for targetKey: String?) {
@@ -620,13 +625,17 @@ private struct SessionSplitView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.pageCanvas)
         } else {
-            // Compact width (iPhone) has no side-by-side empty detail column:
-            // never strand the user on a meaningless "No Session Selected" screen.
+            // Compact width (iPhone) has no side-by-side empty detail column.
+            // Wait briefly before popping to `.sidebar` so a transient 1-frame
+            // layout pass never aborts an in-flight navigation.
             Palette.pageCanvas
                 .ignoresSafeArea()
                 .toolbar(.hidden, for: .navigationBar)
-                .onAppear { recoverCompactEmptyDetail() }
-                .task(id: selection?.key) { recoverCompactEmptyDetail() }
+                .task(id: selection?.key) {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled, selection == nil else { return }
+                    recoverCompactEmptyDetail()
+                }
         }
     }
 }

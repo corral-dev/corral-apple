@@ -151,7 +151,7 @@ struct SessionListView: View {
                 loadFailed: loadError != nil
             ) {
             case .content:
-                List(selection: split.selection) {
+                List(selection: listSelectionBinding) {
                     if let loadError, shouldShowLoadErrorBanner(loadError) {
                         Section {
                             Label(loadError, systemImage: "exclamationmark.triangle")
@@ -170,6 +170,10 @@ struct SessionListView: View {
                                         onPin: { Task { await togglePin(session) } },
                                         onStop: { Task { await stopSession(session) } },
                                         onDelete: { target in Task { await deleteSession(target) } },
+                                        onOpen: isCompact ? {
+                                            listStore.rememberOpened(session)
+                                            split.open(SessionRoute(key: session.key), false)
+                                        } : nil,
                                         contextActions: contextActions(for: session)
                                     )
                                     .listRowBackground(listBackground)
@@ -507,13 +511,17 @@ struct SessionListView: View {
                 }
             }
         } else {
-            List(selection: split.selection) {
+            List(selection: listSelectionBinding) {
                 ForEach(rows) { row in
                     SessionListItem(
                         session: row.session,
                         onPin: { Task { await togglePin(row.session) } },
                         onStop: { Task { await stopSession(row.session) } },
                         onDelete: { target in Task { await deleteSession(target) } },
+                        onOpen: isCompact ? {
+                            retainSearchResult(row.session)
+                            split.open(SessionRoute(key: row.session.key), false)
+                        } : nil,
                         contextActions: contextActions(for: row.session)
                     ) {
                         FulltextResultRow(session: row.session, match: row.match)
@@ -575,6 +583,19 @@ struct SessionListView: View {
     /// A collapsed split (iPhone, folded Duo, narrow windows) keeps the bottom
     /// minimized search; a side-by-side sidebar searches from its top.
     private var isCompact: Bool { split.isCollapsed }
+
+    /// Regular width binds List selection for side-by-side highlight; compact
+    /// width drives navigation explicitly via row Button to avoid UIKit/SwiftUI
+    /// NavigationSplitView selection desync when rapidly entering and returning.
+    private var listSelectionBinding: Binding<SessionRoute?> {
+        Binding(
+            get: { isCompact ? nil : split.selection.wrappedValue },
+            set: { next in
+                guard !isCompact else { return }
+                split.selection.wrappedValue = next
+            }
+        )
+    }
 
     /// Store sections intersected with the runtime/project quick filters.
     /// Search is already applied inside the store; counts and headers below
