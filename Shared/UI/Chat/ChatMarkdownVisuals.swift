@@ -369,7 +369,68 @@ nonisolated final class ChatCodeFooterAttachment: NSTextAttachment {
 /// pills, blockquote vertical accent bars & GFM alert washes, thematic breaks,
 /// and H1 bottom hairlines) directly behind native selectable text.
 nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
+    private struct CodeHeaderOverlay {
+        let cardRect: CGRect
+        let headerLineMaxY: CGFloat
+        let language: String
+        let isCopied: Bool
+    }
+
+    private struct HeaderLineKey: Hashable {
+        let text: String
+        let isMonospace: Bool
+        let isDark: Bool
+        let isCopiedColor: Bool
+    }
+
+    private struct CachedHeaderLine: @unchecked Sendable {
+        let line: CTLine
+        let width: CGFloat
+        let ascent: CGFloat
+        let descent: CGFloat
+    }
+
+    private static let headerLineCache = OSAllocatedUnfairLock<[HeaderLineKey: CachedHeaderLine]>(initialState: [:])
+
+    private static var currentIsDark: Bool {
+        #if canImport(AppKit)
+        NSAppearance.currentDrawing().bestMatch(from: [
+            .darkAqua, .vibrantDark,
+            .accessibilityHighContrastDarkAqua, .accessibilityHighContrastVibrantDark,
+        ]) != nil
+        #else
+        UITraitCollection.current.userInterfaceStyle == .dark
+        #endif
+    }
+
+    private static func cachedHeaderLine(text: String, isMonospace: Bool, isDark: Bool, isCopiedColor: Bool) -> CachedHeaderLine {
+        let key = HeaderLineKey(text: text, isMonospace: isMonospace, isDark: isDark, isCopiedColor: isCopiedColor)
+        if let hit = headerLineCache.withLock({ $0[key] }) {
+            return hit
+        }
+        let font = isMonospace
+            ? MarkdownFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
+            : MarkdownFont.systemFont(ofSize: 10.5, weight: .medium)
+        let cgColor = (isCopiedColor ? ChatMarkdownPalette.copiedText : ChatMarkdownPalette.codeHeaderText).cgColor
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font as CTFont,
+            kCTForegroundColorAttributeName: cgColor,
+        ]
+        let cfAtt = CFAttributedStringCreate(nil, text as CFString, attrs as CFDictionary)
+        let line = CTLineCreateWithAttributedString(cfAtt!)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+        let entry = CachedHeaderLine(line: line, width: width, ascent: ascent, descent: descent)
+        headerLineCache.withLock { cache in
+            if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
+            cache[key] = entry
+        }
+        return entry
+    }
+
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        var headerOverlays: [CodeHeaderOverlay] = []
         if glyphsToShow.length > 0, let storage = textStorage, storage.length > 0 {
             let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
             if charRange.length > 0, NSMaxRange(charRange) <= storage.length {
@@ -380,7 +441,7 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
                 #endif
                 if let ctx {
                     ctx.saveGState()
-                    drawBlockDecorations(in: ctx, storage: storage, charRange: charRange, origin: origin)
+                    headerOverlays = drawBlockDecorations(in: ctx, storage: storage, charRange: charRange, origin: origin)
                     ctx.restoreGState()
                 }
             }
@@ -388,19 +449,16 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
         // Paint block card backgrounds before AppKit/UIKit background runs so
         // native text selection highlights and diff line washes layer on top.
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
-        if glyphsToShow.length > 0, let storage = textStorage, storage.length > 0 {
-            let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-            if charRange.length > 0, NSMaxRange(charRange) <= storage.length {
-                #if canImport(AppKit)
-                let ctx = NSGraphicsContext.current?.cgContext
-                #else
-                let ctx = UIGraphicsGetCurrentContext()
-                #endif
-                if let ctx {
-                    ctx.saveGState()
-                    drawCodeHeaderOverlays(in: ctx, storage: storage, charRange: charRange, origin: origin)
-                    ctx.restoreGState()
-                }
+        if !headerOverlays.isEmpty {
+            #if canImport(AppKit)
+            let ctx = NSGraphicsContext.current?.cgContext
+            #else
+            let ctx = UIGraphicsGetCurrentContext()
+            #endif
+            if let ctx {
+                ctx.saveGState()
+                drawCodeHeaderOverlays(headerOverlays, in: ctx, origin: origin)
+                ctx.restoreGState()
             }
         }
     }
@@ -454,31 +512,21 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
     }
 
     private func drawCodeHeaderOverlays(
+        _ overlays: [CodeHeaderOverlay],
         in ctx: CGContext,
-        storage: NSTextStorage,
-        charRange: NSRange,
         origin: CGPoint
     ) {
-        var drawnHeaders = Set<Int>()
-        storage.enumerateAttributes(in: charRange, options: []) { attrs, range, _ in
-            guard let codeDec = attrs[.chatCodeBlock] as? ChatCodeBlockDecoration,
-                  drawnHeaders.insert(codeDec.blockID).inserted,
-                  let geometry = codeCardGeometry(codeDec, seedRange: range, storage: storage, origin: origin),
-                  let headerLineMaxY = geometry.headerLineMaxY else {
-                return
-            }
-            let cardRect = geometry.cardRect
-            let radius: CGFloat = 8
+        let radius: CGFloat = 8
+        for overlay in overlays {
+            let cardRect = overlay.cardRect
             let cardPath = CGPath(roundedRect: cardRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
             ctx.saveGState()
             ctx.addPath(cardPath)
             ctx.clip()
-            let headerBottom = origin.y + headerLineMaxY
+            let headerBottom = origin.y + overlay.headerLineMaxY
             let headerH = max(22, headerBottom - cardRect.minY)
             let headerRect = CGRect(x: cardRect.minX, y: cardRect.minY + 1, width: cardRect.width, height: headerH)
-            let label = geometry.headerAttachment?.languageLabel ?? codeDec.displayLanguage
-            let isCopied = geometry.headerAttachment?.isCopied ?? false
-            drawCodeHeaderLabels(language: label, isCopied: isCopied, in: headerRect, ctx: ctx)
+            drawCodeHeaderLabels(language: overlay.language, isCopied: overlay.isCopied, in: headerRect, ctx: ctx)
             ctx.restoreGState()
         }
     }
@@ -488,14 +536,16 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
         storage: NSTextStorage,
         charRange: NSRange,
         origin: CGPoint
-    ) {
+    ) -> [CodeHeaderOverlay] {
         var drawnCodeBlocks = Set<Int>()
         var drawnQuoteBlocks = Set<Int>()
+        var headerOverlays: [CodeHeaderOverlay] = []
 
         storage.enumerateAttributes(in: charRange, options: []) { attrs, range, _ in
             if let codeDec = attrs[.chatCodeBlock] as? ChatCodeBlockDecoration {
-                if drawnCodeBlocks.insert(codeDec.blockID).inserted {
-                    drawCodeCard(codeDec, seedRange: range, storage: storage, origin: origin, ctx: ctx)
+                if drawnCodeBlocks.insert(codeDec.blockID).inserted,
+                   let overlay = drawCodeCard(codeDec, seedRange: range, storage: storage, origin: origin, ctx: ctx) {
+                    headerOverlays.append(overlay)
                 }
             }
             if let quoteDec = attrs[.chatBlockQuote] as? ChatBlockQuoteDecoration {
@@ -510,6 +560,7 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
                 drawHeadingRule(range: range, origin: origin, ctx: ctx)
             }
         }
+        return headerOverlays
     }
 
     private func fullBlockRange(
@@ -547,9 +598,9 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
         storage: NSTextStorage,
         origin: CGPoint,
         ctx: CGContext
-    ) {
+    ) -> CodeHeaderOverlay? {
         guard let geometry = codeCardGeometry(decoration, seedRange: seedRange, storage: storage, origin: origin) else {
-            return
+            return nil
         }
         let cardRect = geometry.cardRect
         let radius: CGFloat = 8
@@ -573,44 +624,32 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
         ctx.setLineWidth(0.5)
         ctx.addPath(strokePath)
         ctx.strokePath()
+
+        guard let headerLineMaxY = geometry.headerLineMaxY else { return nil }
+        return CodeHeaderOverlay(
+            cardRect: cardRect,
+            headerLineMaxY: headerLineMaxY,
+            language: geometry.headerAttachment?.languageLabel ?? decoration.displayLanguage,
+            isCopied: geometry.headerAttachment?.isCopied ?? false
+        )
     }
 
     private func drawCodeHeaderLabels(language: String, isCopied: Bool, in headerRect: CGRect, ctx: CGContext) {
-        let langFont = MarkdownFont.monospacedSystemFont(ofSize: 10.5, weight: .medium)
-        let textCGColor = ChatMarkdownPalette.codeHeaderText.cgColor
-        let langAttrs: [CFString: Any] = [
-            kCTFontAttributeName: langFont as CTFont,
-            kCTForegroundColorAttributeName: textCGColor,
-        ]
-        let langCFAtt = CFAttributedStringCreate(nil, language as CFString, langAttrs as CFDictionary)
-        let langLine = CTLineCreateWithAttributedString(langCFAtt!)
-        var langAscent: CGFloat = 0
-        var langDescent: CGFloat = 0
-        let langWidth = CGFloat(CTLineGetTypographicBounds(langLine, &langAscent, &langDescent, nil))
-
+        let isDark = Self.currentIsDark
+        let lang = Self.cachedHeaderLine(text: language, isMonospace: true, isDark: isDark, isCopiedColor: false)
         let copyText = isCopied ? "✓ Copied" : "Copy"
-        let copyFont = MarkdownFont.systemFont(ofSize: 10.5, weight: .medium)
-        let copyCGColor = (isCopied ? ChatMarkdownPalette.copiedText : ChatMarkdownPalette.codeHeaderText).cgColor
-        let copyAttrs: [CFString: Any] = [
-            kCTFontAttributeName: copyFont as CTFont,
-            kCTForegroundColorAttributeName: copyCGColor,
-        ]
-        let copyCFAtt = CFAttributedStringCreate(nil, copyText as CFString, copyAttrs as CFDictionary)
-        let copyLine = CTLineCreateWithAttributedString(copyCFAtt!)
-        var copyAscent: CGFloat = 0
-        var copyDescent: CGFloat = 0
-        let copyWidth = CGFloat(CTLineGetTypographicBounds(copyLine, &copyAscent, &copyDescent, nil))
+        let copy = Self.cachedHeaderLine(text: copyText, isMonospace: false, isDark: isDark, isCopiedColor: isCopied)
 
         ctx.saveGState()
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        let langBaselineY = headerRect.minY + floor((headerRect.height + langAscent - langDescent) * 0.5)
+        let langBaselineY = headerRect.minY + floor((headerRect.height + lang.ascent - lang.descent) * 0.5)
         ctx.textPosition = CGPoint(x: headerRect.minX + 12, y: langBaselineY)
-        CTLineDraw(langLine, ctx)
+        CTLineDraw(lang.line, ctx)
 
-        if headerRect.width > langWidth + copyWidth + 36 {
-            let copyBaselineY = headerRect.minY + floor((headerRect.height + copyAscent - copyDescent) * 0.5)
-            ctx.textPosition = CGPoint(x: headerRect.maxX - copyWidth - 12, y: copyBaselineY)
-            CTLineDraw(copyLine, ctx)
+        if headerRect.width > lang.width + copy.width + 36 {
+            let copyBaselineY = headerRect.minY + floor((headerRect.height + copy.ascent - copy.descent) * 0.5)
+            ctx.textPosition = CGPoint(x: headerRect.maxX - copy.width - 12, y: copyBaselineY)
+            CTLineDraw(copy.line, ctx)
         }
         ctx.restoreGState()
     }

@@ -102,6 +102,8 @@ final class ConversationStore {
         }
     }
     private(set) var prompts: [SessionPrompt] = []
+    private(set) var sessionModel: String?
+    private(set) var sessionReasoningLevel: String?
     private(set) var questionSubmissionState: NativeQuestionSubmissionState?
     private(set) var questionFailureIsUncertain = false
     /// Host `session.prompts` answered once: its native request identity wins over the
@@ -260,6 +262,38 @@ final class ConversationStore {
 
     var supportsCommandReceipts: Bool {
         client?.supportsCommandReceipts == true
+    }
+
+    var supportsComposerCompletions: Bool {
+        client?.supportsComposerCompletions == true
+    }
+
+    func fetchSkills(query: String = "", limit: Int = 50) async -> [ComposerSkillItem] {
+        guard let client, supportsComposerCompletions else { return [] }
+        do {
+            let response = try await client.call(
+                WireProtocol.mSessionSkills,
+                params: ["key": sessionKey, "q": query, "limit": limit],
+                as: SessionSkillsResponse.self
+            )
+            return response.skills
+        } catch {
+            return []
+        }
+    }
+
+    func fetchFiles(query: String = "", limit: Int = 20) async -> [ComposerFileItem] {
+        guard let client, supportsComposerCompletions else { return [] }
+        do {
+            let response = try await client.call(
+                WireProtocol.mSessionFiles,
+                params: ["key": sessionKey, "q": query, "limit": limit],
+                as: SessionFilesResponse.self
+            )
+            return response.files
+        } catch {
+            return []
+        }
     }
 
     var supportsInputFile: Bool {
@@ -1109,6 +1143,12 @@ final class ConversationStore {
             let nextDrafts = makeStreamingDrafts(from: watch.activeStreams, maxOfficialSeq: max(newestSequence, newestOfficialSeq))
             if nextDrafts != streamingDrafts {
                 streamingDrafts = nextDrafts
+            }
+            if let incomingModel = watch.model, !incomingModel.isEmpty, incomingModel != sessionModel {
+                sessionModel = incomingModel
+            }
+            if let incomingEffort = watch.reasoningLevel, !incomingEffort.isEmpty, incomingEffort != sessionReasoningLevel {
+                sessionReasoningLevel = incomingEffort
             }
         }
     }

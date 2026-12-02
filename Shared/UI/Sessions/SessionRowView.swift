@@ -1,9 +1,49 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    /// List minute clock, ticked once by the owning session list so rows do not
-    /// register independent timers.
-    @Entry var sidebarNow: Date = Date()
+    /// Session-list minute clock, ticked once by the owning list so rows do not
+    /// register independent timers. Relative times read it in a leaf label.
+    @Entry var sessionClock: SessionClock?
+}
+
+/// One minute clock per mounted session list. Only timestamp labels read its
+/// values, so a boundary refreshes relative times without rebuilding the list,
+/// its rows, section headers or the selection bindings.
+@MainActor @Observable
+final class SessionClock: Equatable {
+    private(set) var minute: Int
+    private(set) var date: Date
+
+    init(now: Date = .now) {
+        minute = Int(now.timeIntervalSince1970 / 60)
+        date = now
+    }
+
+    nonisolated static func == (lhs: SessionClock, rhs: SessionClock) -> Bool {
+        lhs === rhs
+    }
+
+    func refresh(at date: Date) {
+        let next = Int(date.timeIntervalSince1970 / 60)
+        guard minute != next else { return }
+        minute = next
+        self.date = date
+    }
+
+    func run() async {
+        while !Task.isCancelled {
+            let now = Date.now
+            refresh(at: now)
+            let nextMinute = Date(timeIntervalSince1970: (Double(minute) + 1) * 60)
+            // A wall-clock change can move the boundary arbitrarily far away.
+            let interval = min(60, max(1, nextMinute.timeIntervalSince(now)))
+            do {
+                try await Task.sleep(for: .seconds(interval))
+            } catch {
+                return
+            }
+        }
+    }
 }
 
 /// Session row: at ordinary text sizes exactly three lines — one-line title,
@@ -14,7 +54,6 @@ extension EnvironmentValues {
 struct SessionRowView: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.sidebarNow) private var now
     let session: SessionSummary
 
     private var isAccessibility: Bool { dynamicTypeSize.isAccessibilitySize }
@@ -93,26 +132,14 @@ struct SessionRowView: View {
 
             Spacer(minLength: Space.sm * interfaceScale)
 
-            let time = SessionPresentation.timeLabel(for: session, now: now)
+            let loopCount = SessionPresentation.positiveLoopCount(for: session)
+            let loopText = loopCount.flatMap(SessionPresentation.compactLoopCount)
             HStack(spacing: 4 * interfaceScale) {
-                if let loopCount = SessionPresentation.positiveLoopCount(for: session),
-                   let loopText = SessionPresentation.compactLoopCount(loopCount) {
+                if let loopCount, let loopText {
                     SessionLoopCountLabel(count: loopCount, text: loopText, font: Typography.sessionMeta)
                         .fixedSize()
-                    if !time.isEmpty {
-                        Text(verbatim: "·")
-                            .interfaceFont(Typography.sessionMeta)
-                            .foregroundStyle(Palette.inkTertiary)
-                    }
                 }
-                if !time.isEmpty {
-                    Text(time)
-                        .interfaceFont(Typography.sessionMeta)
-                        .foregroundStyle(Palette.inkSecondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .fixedSize()
-                }
+                SessionTimeLabel(session: session, precededByLoopCount: loopText != nil)
             }
             SessionStatusDots(session: session)
                 .fixedSize()
@@ -122,6 +149,36 @@ struct SessionRowView: View {
     /// 官方助手标识；未知助手才回退系统符号。
     private var runtimeBadge: some View {
         RuntimeBadge(runtimeID: session.runtime, size: SessionRowLayout.badgeSize)
+    }
+}
+
+/// Relative time of a session row. Reading the list clock here instead of in
+/// the row keeps a minute boundary to this leaf: the row, the list, section
+/// headers and the selection bindings are not rebuilt.
+struct SessionTimeLabel: View {
+    @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.sessionClock) private var clock
+    let session: SessionSummary
+    /// A loop count precedes the time, so it needs the separator between them.
+    var precededByLoopCount = false
+
+    var body: some View {
+        let time = SessionPresentation.timeLabel(for: session, now: clock?.date ?? .now)
+        if !time.isEmpty {
+            HStack(spacing: 4 * interfaceScale) {
+                if precededByLoopCount {
+                    Text(verbatim: "·")
+                        .interfaceFont(Typography.sessionMeta)
+                        .foregroundStyle(Palette.inkTertiary)
+                }
+                Text(time)
+                    .interfaceFont(Typography.sessionMeta)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
     }
 }
 

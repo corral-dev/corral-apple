@@ -33,6 +33,11 @@ struct ToolActivityView: View, Equatable {
     @State private var detailTools: [ToolCall]
     @State private var isLoadingDetail = false
     @State private var detailError: String?
+    #if os(macOS)
+    @State private var selectedToolID: String?
+    #else
+    @State private var navigationPath: [String] = []
+    #endif
 
     init(
         tools: [ToolCall],
@@ -66,6 +71,10 @@ struct ToolActivityView: View, Equatable {
         #endif
     }
 
+    private func tool(for id: String) -> ToolCall? {
+        detailTools.first(where: { $0.id == id }) ?? tools.first(where: { $0.id == id })
+    }
+
     #if os(macOS)
     /// The capsule never changes size and the conversation never changes height:
     /// details float above it, and an outside click or Esc closes them.
@@ -80,7 +89,7 @@ struct ToolActivityView: View, Equatable {
             // Hierarchical label styles must resolve from neutral ink, not the app accent.
             .tint(Palette.inkPrimary)
             .accessibilityHint(Text("chat.agent_activity.open_hint"))
-            // Bodies start loading on hover so the popover opens at its final size.
+            // Bodies start loading on hover so tapping an action usually opens immediately.
             .onHover { hovering in
                 if hovering { Task { await loadDetailsIfNeeded() } }
             }
@@ -91,6 +100,11 @@ struct ToolActivityView: View, Equatable {
                     .environment(\.sessionTextScale, sessionTextScale)
             }
             Spacer(minLength: 0)
+        }
+        .onChange(of: showDetail) { _, isOpen in
+            if !isOpen {
+                selectedToolID = nil
+            }
         }
         .onChange(of: tools) { _, newTools in
             if !showDetail {
@@ -103,8 +117,82 @@ struct ToolActivityView: View, Equatable {
     }
 
     private var detailPopover: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: Metrics.itemSpacing * interfaceScale) {
+        let selectedTool = selectedToolID.flatMap { tool(for: $0) }
+        return VStack(alignment: .leading, spacing: 0) {
+            popoverHeader(selectedTool: selectedTool)
+            Divider()
+            if let selectedTool {
+                ScrollView {
+                    ToolDetailView(
+                        tool: selectedTool,
+                        isLoadingDetail: isLoadingDetail,
+                        detailError: detailError,
+                        isGrouped: true,
+                        onRetry: { Task { await loadDetailsIfNeeded() } }
+                    )
+                    .interfacePadding(.horizontal, Space.base)
+                    .interfacePadding(.vertical, Space.md)
+                }
+                .nativeOverlayScrollers()
+                .scrollBounceBehavior(.basedOnSize)
+                .interfaceFrame(maxHeight: Metrics.popoverMaxHeight)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(detailTools.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { Divider() }
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    selectedToolID = item.id
+                                }
+                                Task { await loadDetailsIfNeeded() }
+                            } label: {
+                                ToolCardView(tool: item, isGrouped: true)
+                                    .interfacePadding(.vertical, Space.md)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .nativeOverlayScrollers()
+                    .interfacePadding(.horizontal, Space.base)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                // The scroll view's ideal height is its content: short groups hug their
+                // rows from the first frame and long ones scroll inside the cap.
+                .interfaceFrame(maxHeight: Metrics.popoverMaxHeight)
+            }
+        }
+        .interfaceFrame(width: Metrics.popoverWidth)
+        .task { await loadDetailsIfNeeded() }
+    }
+
+    @ViewBuilder
+    private func popoverHeader(selectedTool: ToolCall?) -> some View {
+        HStack(spacing: Metrics.itemSpacing * interfaceScale) {
+            if let selectedTool {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        selectedToolID = nil
+                    }
+                } label: {
+                    HStack(spacing: 4 * interfaceScale) {
+                        Image(systemName: "chevron.left")
+                            .interfaceFont(.caption.weight(.semibold))
+                        Text("chat.agent_activity")
+                            .interfaceFont(.subheadline)
+                    }
+                    .foregroundStyle(Palette.inkSecondary)
+                }
+                .buttonStyle(.borderless)
+                .tint(Palette.inkSecondary)
+
+                Spacer(minLength: 0)
+
+                Text(selectedTool.name.isEmpty ? selectedTool.kind : selectedTool.name)
+                    .interfaceFont(.headline)
+                    .foregroundStyle(Palette.inkHeading)
+                    .lineLimit(1)
+            } else {
                 Image(systemName: "wrench.and.screwdriver")
                     .foregroundStyle(.secondary)
                 Text("chat.agent_activity")
@@ -114,41 +202,9 @@ struct ToolActivityView: View, Equatable {
                     .monospacedDigit()
                 Spacer(minLength: 0)
             }
-            .interfacePadding(.horizontal, Space.base)
-            .interfacePadding(.vertical, Space.md)
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if isLoadingDetail && detailTools.allSatisfy(\.needsDetailFetch) {
-                        ProgressView()
-                            .interfaceControlSize(.small)
-                            .interfaceFrame(maxWidth: .infinity)
-                            .interfacePadding(.vertical, Space.base)
-                    }
-                    if let detailError, !detailError.isEmpty {
-                        Text(detailError)
-                            .sessionFont(.toolMeta)
-                            .foregroundStyle(.secondary)
-                            .interfacePadding(.top, Space.md)
-                    }
-                    ForEach(Array(detailTools.enumerated()), id: \.element.id) { index, tool in
-                        if index > 0 { Divider() }
-                        ToolCardView(tool: tool, isGrouped: true)
-                            .interfacePadding(.vertical, Space.md)
-                    }
-                }
-                .nativeOverlayScrollers()
-                .interfacePadding(.horizontal, Space.base)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            // The scroll view's ideal height is its content: short groups hug their
-            // rows from the first frame and long ones scroll inside the cap.
-            .interfaceFrame(maxHeight: Metrics.popoverMaxHeight)
         }
-        .interfaceFrame(width: Metrics.popoverWidth)
-        .task { await loadDetailsIfNeeded() }
+        .interfacePadding(.horizontal, Space.base)
+        .interfacePadding(.vertical, Space.md)
     }
 
     #if DEBUG
@@ -159,10 +215,15 @@ struct ToolActivityView: View, Equatable {
               sourceSeqs.contains(sequence) else { return }
         try? await Task.sleep(for: .seconds(2))
         showDetail = true
+        if let rawIndex = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_TOOL_INDEX"],
+           let index = Int(rawIndex),
+           detailTools.indices.contains(index) {
+            try? await Task.sleep(for: .milliseconds(400))
+            selectedToolID = detailTools[index].id
+        }
     }
     #endif
-    #endif
-
+    #else
     private var sheetBody: some View {
         Button {
             showDetail = true
@@ -172,43 +233,41 @@ struct ToolActivityView: View, Equatable {
         .buttonStyle(PressableButtonStyle())
         .accessibilityHint(Text("chat.agent_activity.open_hint"))
         .sheet(isPresented: $showDetail) {
-            NavigationStack {
-                Group {
-                    if isLoadingDetail && detailTools.allSatisfy(\.needsDetailFetch) {
-                        ProgressView()
-                            .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
-                                if let detailError, !detailError.isEmpty {
-                                    Text(detailError)
-                                        .sessionFont(.toolMeta)
-                                        .foregroundStyle(.secondary)
-                                        .interfaceFrame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                ForEach(detailTools) { tool in
-                                    ToolCardView(tool: tool)
-                                }
+            NavigationStack(path: $navigationPath) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+                        ForEach(detailTools) { item in
+                            NavigationLink(value: item.id) {
+                                ToolCardView(tool: item)
                             }
-                            .interfacePadding(.horizontal, Space.base)
-                            .interfacePadding(.vertical, Space.md)
+                            .buttonStyle(.plain)
                         }
                     }
+                    .interfacePadding(.horizontal, Space.base)
+                    .interfacePadding(.vertical, Space.md)
                 }
                 .background(Palette.pageCanvas)
                 .navigationTitle("chat.agent_activity")
                 .inlineNavigationTitle()
-                .toolbar {
-                    ToolbarItem(placement: .corralTrailing) {
-                        if #available(iOS 26.0, macOS 26.0, *) {
-                            Button(role: .close) {
-                                showDetail = false
-                            }
-                        } else {
-                            Button("action.dismiss", systemImage: "xmark") {
-                                showDetail = false
-                            }
-                            .labelStyle(.iconOnly)
+                .toolbar { closeToolbarItem }
+                .navigationDestination(for: String.self) { toolID in
+                    if let selectedTool = tool(for: toolID) {
+                        ScrollView {
+                            ToolDetailView(
+                                tool: selectedTool,
+                                isLoadingDetail: isLoadingDetail,
+                                detailError: detailError,
+                                onRetry: { Task { await loadDetailsIfNeeded() } }
+                            )
+                            .interfacePadding(.horizontal, Space.base)
+                            .interfacePadding(.vertical, Space.md)
+                        }
+                        .background(Palette.pageCanvas)
+                        .navigationTitle(selectedTool.name.isEmpty ? selectedTool.kind : selectedTool.name)
+                        .inlineNavigationTitle()
+                        .toolbar { closeToolbarItem }
+                        .task(id: toolID) {
+                            await loadDetailsIfNeeded()
                         }
                     }
                 }
@@ -223,6 +282,11 @@ struct ToolActivityView: View, Equatable {
             .presentationContentInteraction(.scrolls)
             .interactiveDismissDisabled(false)
         }
+        .onChange(of: showDetail) { _, isOpen in
+            if !isOpen {
+                navigationPath = []
+            }
+        }
         .onChange(of: tools) { _, newTools in
             if !showDetail {
                 detailTools = newTools
@@ -230,8 +294,25 @@ struct ToolActivityView: View, Equatable {
         }
     }
 
+    @ToolbarContentBuilder
+    private var closeToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .corralTrailing) {
+            if #available(iOS 26.0, macOS 26.0, *) {
+                Button(role: .close) {
+                    showDetail = false
+                }
+            } else {
+                Button("action.dismiss", systemImage: "xmark") {
+                    showDetail = false
+                }
+                .labelStyle(.iconOnly)
+            }
+        }
+    }
+    #endif
+
     private func loadDetailsIfNeeded() async {
-        // Hover prefetch and popover presentation share one request.
+        // Hover prefetch and presentation share one request.
         guard !isLoadingDetail else { return }
         detailError = nil
         guard let onNeedDetails else { return }

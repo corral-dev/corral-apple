@@ -238,12 +238,17 @@ struct MacPaneView: View {
             }
         }
         #endif
-        .onGeometryChange(for: CGRect?.self) { proxy in
-            // A retained host has its own global coordinates; its AppKit
-            // mount already publishes the pane frame in window coordinates.
-            usesNativeMount ? nil : proxy.frame(in: .global)
-        } action: { frame in
-            if let frame { workspace.paneFrames[session.key] = frame }
+        .overlay {
+            if !usesNativeMount {
+                // A retained host has its own global coordinates; its AppKit
+                // mount already publishes the pane frame in window coordinates.
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                        workspace.paneFrames[session.key] = frame
+                    }
+            }
         }
         .onAppear { prepareStore() }
         .expiringPromptStatus($promptStatus)

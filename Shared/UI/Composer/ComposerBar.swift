@@ -19,6 +19,7 @@ struct DraftFileAttachment: Identifiable, Equatable {
     let name: String
     let data: Data
     var commandID: String? = nil
+    var isPastedText: Bool = false
 
     var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
@@ -51,6 +52,15 @@ struct ComposerBar: View {
     var inspectionSubmitRequest = 0
     #endif
     var showsFollowUpContextAction = false
+    /// Quiet read-only model + reasoning effort label (e.g. `Opus 4.6 · High`).
+    var modelDisplayText: String? = nil
+    /// Whether the connected host accepts `input.file` so oversized plain-text pastes can auto-collapse.
+    var canCollapseLargePaste = false
+    /// Completion popup keyboard routing (when `/` or `@` menu is visible).
+    var hasActiveCompletions = false
+    var onAcceptCompletion: (() -> Bool)? = nil
+    var onMoveCompletion: ((_ delta: Int) -> Bool)? = nil
+    var onDismissCompletion: (() -> Void)? = nil
     var onSend: (_ text: String, _ images: [DraftImageAttachment], _ files: [DraftFileAttachment]) -> Void
     var onFollowUp: ((_ text: String, _ images: [DraftImageAttachment], _ files: [DraftFileAttachment]) -> Void)? = nil
     var onRecallQueued: (() -> Bool)? = nil
@@ -269,13 +279,27 @@ struct ComposerBar: View {
             textColor: NSColor(Palette.inkPrimary),
             accessibilityLabel: String(localized: "composer.placeholder"),
             focusTrigger: macFocusTrigger,
-            onSubmit: sendDraft,
+            onSubmit: {
+                if hasActiveCompletions, onAcceptCompletion?() == true { return }
+                sendDraft()
+            },
             onFollowUp: followUpDraft,
-            onArrowHistory: { isUp in recallHistory(older: isUp) == .handled },
+            onArrowHistory: { isUp in
+                if hasActiveCompletions, onMoveCompletion?(isUp ? -1 : 1) == true { return true }
+                return recallHistory(older: isUp) == .handled
+            },
             onRecallQueued: recallQueuedIfEmpty,
             onPasteFileURLs: { urls in addFileURLs(urls) },
             onPasteImageData: { data in addImageData([data]) },
-            onFocusChange: { isFocused in onFocusChange?(isFocused) }
+            onPasteLargeText: { pasted in stageLargePaste(pasted) },
+            onFocusChange: { isFocused in onFocusChange?(isFocused) },
+            onTab: {
+                guard hasActiveCompletions else { return false }
+                return onAcceptCompletion?() == true
+            },
+            onEscape: {
+                if hasActiveCompletions { onDismissCompletion?() }
+            }
         )
         .accessibilityIdentifier("composer.input")
         .background { MacComposerInputAnchor() }
@@ -286,18 +310,39 @@ struct ComposerBar: View {
             .lineLimit(1 ... 6)
             .focused($focused)
             .submitLabel(.send)
-            .onSubmit(sendDraft)
+            .onSubmit {
+                if hasActiveCompletions, onAcceptCompletion?() == true { return }
+                sendDraft()
+            }
             .onKeyPress(.return, phases: .down) { press in
                 guard press.modifiers == .option else { return .ignored }
                 followUpDraft()
                 return .handled
             }
+            .onKeyPress(.tab, phases: .down) { _ in
+                guard hasActiveCompletions, onAcceptCompletion?() == true else { return .ignored }
+                return .handled
+            }
+            .onKeyPress(.escape, phases: .down) { _ in
+                guard hasActiveCompletions else { return .ignored }
+                onDismissCompletion?()
+                return .handled
+            }
             .onKeyPress(.upArrow, phases: .down) { press in
+                if hasActiveCompletions, onMoveCompletion?(-1) == true { return .handled }
                 if press.modifiers == .option, recallQueuedIfEmpty() { return .handled }
                 return recallHistory(older: true)
             }
-            .onKeyPress(.downArrow, phases: .down) { _ in recallHistory(older: false) }
-            .background { NativeComposerPasteAnchor { provider in addAttachments(from: [provider]) } }
+            .onKeyPress(.downArrow, phases: .down) { _ in
+                if hasActiveCompletions, onMoveCompletion?(1) == true { return .handled }
+                return recallHistory(older: false)
+            }
+            .background {
+                NativeComposerPasteAnchor(
+                    onAttachment: { provider in addAttachments(from: [provider]) },
+                    onPasteLargeText: { pasted in stageLargePaste(pasted) }
+                )
+            }
         #endif
     }
 
@@ -333,12 +378,21 @@ struct ComposerBar: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: Space.sm * interfaceScale) {
             attachButton
             .foregroundStyle(canAttachMore ? Color.primary : Color.secondary.opacity(0.45))
             .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
             .modifier(ComposerHitTarget(visual: Self.sendVisual))
             .disabled(!canAttachMore)
+
+            if let modelDisplayText, !modelDisplayText.isEmpty {
+                Text(verbatim: modelDisplayText)
+                    .interfaceFont(.footnote)
+                    .foregroundStyle(Palette.inkTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .accessibilityIdentifier("composer.model_label")
+            }
 
             Spacer(minLength: 0)
 
@@ -440,10 +494,40 @@ struct ComposerBar: View {
             .buttonStyle(PressableButtonStyle())
             .accessibilityLabel(Text(verbatim: item.name))
             .disabled(openingImageID != nil)
+            .contextMenu {
+                if item.isPastedText, let rawText = String(data: item.data, encoding: .utf8) {
+                    Button {
+                        expandPastedAttachment(item, text: rawText)
+                    } label: {
+                        Label("composer.expand_pasted_text", systemImage: "text.alignleft")
+                    }
+                }
+            }
 
             attachmentRemoveButton(label: "composer.remove_file") {
                 fileAttachments.removeAll { $0.id == item.id }
             }
+        }
+    }
+
+    private func stageLargePaste(_ pasted: String) -> Bool {
+        guard canCollapseLargePaste, canAttachMore else { return false }
+        guard let data = pasted.data(using: .utf8), data.count <= 20 * 1024 * 1024 else { return false }
+        let name = ComposerLargePastePolicy.nextFilename(existingNames: fileAttachments.map(\.name))
+        attachmentError = nil
+        fileAttachments.append(
+            DraftFileAttachment(id: UUID(), name: name, data: data, isPastedText: true)
+        )
+        return true
+    }
+
+    private func expandPastedAttachment(_ item: DraftFileAttachment, text pastedText: String) {
+        fileAttachments.removeAll { $0.id == item.id }
+        if text.isEmpty {
+            text = pastedText
+        } else {
+            text.append("\n")
+            text.append(pastedText)
         }
     }
 

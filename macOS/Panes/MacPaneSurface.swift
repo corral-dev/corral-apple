@@ -412,23 +412,11 @@ struct MacPaneSurface: NSViewRepresentable {
                                   lease: coordinator.lease, keepingMounted: true)
     }
 
-    private static func prepareTextViewsForReveal(_ view: NSView) {
-        if let tv = view as? MacDirectMessageTextView {
-            tv.configureAsyncBackingLayer()
-        }
-        for sub in view.subviews {
-            prepareTextViewsForReveal(sub)
-        }
-    }
-
     private func update(_ coordinator: Coordinator) {
         let entry = coordinator.entry
         if isPresented, !entry.lifetime.isPresented {
             coordinator.cache.present(entry)
             coordinator.lease = entry.lease
-            if entry.view.window != nil, entry.view.bounds.width > 1 {
-                Self.prepareTextViewsForReveal(entry.view)
-            }
             #if DEBUG
             let revealStart = ContinuousClock.now
             entry.view.isHidden = false

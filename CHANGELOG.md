@@ -6,6 +6,20 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.9 (203) / iPhone 1.0.231 (257)
+
+### English
+
+- Upgrade the chat composer across Mac and iPhone: `/` opens a clean Skill picker (`/name`) with portable cross-runtime invocation, `@` fuzzy-searches workspace files, the bottom bar displays the active model and reasoning effort identically on both Mac and iPhone, and oversized text pastes automatically collapse into removable `.txt` attachments (with an option to expand inline).
+- Show agent activity as a compact list by default with tap-to-detail inspection.
+- Improve session list and Mac sidebar scrolling responsiveness by scoping minute-tick timestamp updates and reducing layout overhead, and fix dark-mode text rendering and narrow wrapping in Mac chat.
+
+### 简体中文
+
+- 升级 Mac 与 iPhone 聊天输入框：输入 `/` 调出极简 Skill 选择列表（直接以 `/name` 展示并自动按运行时转译），输入 `@` 模糊引用工作区文件，底栏在 Mac 与 iPhone 端完整展示当前模型及思维链强度，超长文本粘贴自动折叠为可预览/可展开的 `.txt` 文件附件。
+- 「助手操作」默认以紧凑列表展示，点击单项切换查看详情。
+- 优化 Mac 侧栏与 iPhone 会话列表滚动与刷新性能（将分钟级时间刷新收窄到时间戳标签），并修复 Mac 聊天暗色文本渲染与窄宽换行问题。
+
 ## Mac 1.0.8 (202) / iPhone 1.0.230 (256)
 
 ### English

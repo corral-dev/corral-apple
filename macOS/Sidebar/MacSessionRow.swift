@@ -16,9 +16,7 @@ struct MacSessionRow: View, Equatable {
     /// sidebar rows when selection moves between two sessions.
     var interfaceScale: CGFloat = 1
     var rowSize: SidebarRowSize = .medium
-    var nowMinute: Int = Int(Date().timeIntervalSince1970 / 60)
-
-    private var now: Date { Date(timeIntervalSince1970: Double(nowMinute) * 60) }
+    let clock: SessionClock
 
     var body: some View {
         let preview = SessionPresentation.preview(for: session)
@@ -36,11 +34,7 @@ struct MacSessionRow: View, Equatable {
                         .truncationMode(.tail)
                     Spacer(minLength: Space.xs * interfaceScale)
                     statusDot
-                    Text(verbatim: MacSidebarMetrics.compactTime(for: session, now: now))
-                        .interfaceFont(.subheadline.monospacedDigit())
-                        .foregroundStyle(Palette.inkSecondary)
-                        .lineLimit(1)
-                        .fixedSize()
+                    MacSidebarTimestamp(session: session, clock: clock)
                 }
                 .interfaceFrame(height: MacSidebarMetrics.titleLineHeight)
 
@@ -171,6 +165,20 @@ struct MacSessionRow: View, Equatable {
         ]
         .filter { !$0.isEmpty }
         .joined(separator: "\n")
+    }
+}
+
+private struct MacSidebarTimestamp: View {
+    let session: SessionSummary
+    let clock: SessionClock
+
+    var body: some View {
+        let now = Date(timeIntervalSince1970: Double(clock.minute) * 60)
+        Text(verbatim: MacSidebarMetrics.compactTime(for: session, now: now))
+            .interfaceFont(.subheadline.monospacedDigit())
+            .foregroundStyle(Palette.inkSecondary)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 

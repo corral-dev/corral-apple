@@ -231,6 +231,8 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
     var quotas: Bool = false
     /// Host exposes plugin management RPCs (`plugin.*`).
     var pluginManagement: Bool = false
+    /// Host exposes composer completions (`session.skills`, `session.files`) and model/effort metadata.
+    var composerCompletions: Bool = false
     /// Enabled remote-aware plugins advertised in `hello.capabilities.plugins`.
     var plugins: [String: RemotePluginCapability] = [:]
 
@@ -268,6 +270,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         case chatStreaming = "chat_streaming"
         case quotas
         case pluginManagement = "plugin_management"
+        case composerCompletions = "composer_completions"
         case plugins
     }
 
@@ -295,6 +298,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         chatStreaming = (try? container.decode(Bool.self, forKey: .chatStreaming)) ?? features.contains("chat_streaming")
         quotas = (try? container.decode(Bool.self, forKey: .quotas)) ?? features.contains("quotas")
         pluginManagement = (try? container.decode(Bool.self, forKey: .pluginManagement)) ?? features.contains("plugin_management")
+        composerCompletions = (try? container.decode(Bool.self, forKey: .composerCompletions)) ?? features.contains("composer_completions")
         plugins = (try? container.decode([String: RemotePluginCapability].self, forKey: .plugins)) ?? [:]
         if container.contains(.commandReceipts) {
             if let flag = try? container.decode(Bool.self, forKey: .commandReceipts) {
@@ -338,6 +342,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         try container.encode(chatStreaming, forKey: .chatStreaming)
         try container.encode(quotas, forKey: .quotas)
         try container.encode(pluginManagement, forKey: .pluginManagement)
+        try container.encode(composerCompletions, forKey: .composerCompletions)
         if !plugins.isEmpty {
             try container.encode(plugins, forKey: .plugins)
         }

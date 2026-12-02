@@ -42,17 +42,17 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
     /// Denied: do not re-prompt — caller should offer Open Settings.
     @discardableResult
     func requestAuthorizationIfNeeded() async -> UNAuthorizationStatus {
+        #if DEBUG
+        // Inspection launches photograph screens; avoid UNUserNotificationCenter IPC/prompts.
+        if ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("-CorralInspect") }) {
+            return authorizationStatus
+        }
+        #endif
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         authorizationStatus = settings.authorizationStatus
         switch settings.authorizationStatus {
         case .notDetermined:
-            #if DEBUG
-            // Inspection launches photograph screens; a system permission alert would cover them.
-            if ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("-CorralInspect") }) {
-                return settings.authorizationStatus
-            }
-            #endif
             let granted = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) ?? false
             authorizationStatus = granted ? .authorized : .denied
             if granted {

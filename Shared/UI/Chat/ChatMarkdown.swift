@@ -32,11 +32,11 @@ nonisolated enum ChatMarkdown: Sendable {
     // NSCache is thread-safe; mark unsafe for Swift 6 static isolation checks.
     nonisolated(unsafe) private static let cache: NSCache<NSString, CacheBox> = {
         let cache = NSCache<NSString, CacheBox>()
-        cache.countLimit = 256
+        cache.countLimit = 512
         // Attributed strings retain runs, fonts and colors well beyond the
         // source bytes; a byte budget bounds many short bodies as well as the
         // count limit bounds body count.
-        cache.totalCostLimit = 8 * 1024 * 1024
+        cache.totalCostLimit = 12 * 1024 * 1024
         return cache
     }()
 

@@ -21,6 +21,7 @@ struct MacSidebar: View {
     @State private var runtimeFilter: Set<SessionRuntimeFilter> = []
     @State private var projectFilter: Set<SessionProjectFilter> = []
     @State private var orderBox = OrderBox()
+    @State private var clock = SessionClock()
     @State private var selectedKeys: Set<String> = []
     @State private var pendingRevealSerial: Int?
     @State private var acknowledgedRevealSerial = 0
@@ -80,13 +81,9 @@ struct MacSidebar: View {
     }
 
     var body: some View {
-        // One shared minute tick for every row's relative time:
-        // a hundred rows must not run a hundred per-minute timers.
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            let nowMinute = Int(context.date.timeIntervalSince1970 / 60)
-            content(nowMinute: nowMinute)
-                .modifier(MacZoomContent())
-        }
+        content
+            .modifier(MacZoomContent())
+            .task { await clock.run() }
             .task {
                   feed.listStore.refreshCalendar()
                 #if DEBUG
@@ -241,7 +238,7 @@ struct MacSidebar: View {
     }
 
     @ViewBuilder
-    private func content(nowMinute: Int) -> some View {
+    private var content: some View {
         if feed.isLoading && sessions.isEmpty {
             ProgressView().interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = feed.loadError, sessions.isEmpty {
@@ -253,7 +250,7 @@ struct MacSidebar: View {
                 Button("action.retry") { Task { await feed.reconnect() } }
             }
         } else {
-            list(nowMinute: nowMinute)
+            list
         }
     }
 
@@ -282,7 +279,7 @@ struct MacSidebar: View {
         return workspace.layout
     }
 
-    private func list(nowMinute: Int) -> some View {
+    private var list: some View {
         let sections = sidebarSections
         let expanded = Set(sections.filter { expansion(for: $0).wrappedValue }.map(\.id))
         let visible = orderBox.projection.visibleKeys(expanding: expanded)
@@ -296,7 +293,7 @@ struct MacSidebar: View {
             ForEach(sections) { section in
                 Section(isExpanded: expansion(for: section)) {
                     ForEach(section.items, id: \.session.key) { item in
-                        itemView(item, nowMinute: nowMinute)
+                        itemView(item)
                     }
                 } header: {
                     Button { toggleSection(section) } label: {
@@ -521,11 +518,11 @@ struct MacSidebar: View {
 
     // MARK: - Rows
 
-    private func itemView(_ item: DesktopSidebarProjection.Item, nowMinute: Int) -> some View {
-        sessionRow(item.session, split: item.split, nowMinute: nowMinute)
+    private func itemView(_ item: DesktopSidebarProjection.Item) -> some View {
+        sessionRow(item.session, split: item.split)
     }
 
-    private func sessionRow(_ session: SessionSummary, split: DesktopGroup?, nowMinute: Int) -> some View {
+    private func sessionRow(_ session: SessionSummary, split: DesktopGroup?) -> some View {
         let isRowSelected = selectedKeys.contains(session.key)
         let box = orderBox
         return MacSessionRow(
@@ -535,7 +532,7 @@ struct MacSidebar: View {
             isSelected: isRowSelected,
             interfaceScale: interfaceScale,
             rowSize: rowSize,
-            nowMinute: nowMinute
+            clock: clock
         )
             .equatable()
             .contentShape(.interaction, Rectangle())

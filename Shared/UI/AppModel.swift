@@ -362,9 +362,12 @@ final class AppModel {
                     }
                 }
             }
-            await requestPushAuthorizationIfNeeded()
-            guard client === remote, !Task.isCancelled else { return }
-            await registerPushIfNeeded(client: remote)
+            Task { @MainActor [weak self, weak remote] in
+                guard let self, let remote, self.client === remote else { return }
+                await self.requestPushAuthorizationIfNeeded()
+                guard self.client === remote, !Task.isCancelled else { return }
+                await self.registerPushIfNeeded(client: remote)
+            }
         } catch is CancellationError {
             guard client === remote else { return }
             if remote.isUsable {
@@ -489,7 +492,6 @@ final class AppModel {
             throw error
         }
         hostStore.addFromPairing(payload)
-        refreshHosts()
         // If the QR omitted r=, hello may still carry the host's configured relay.
         do {
             let hello = try await remote.hello(name: deviceName)
@@ -501,6 +503,7 @@ final class AppModel {
             applyHelloLocalHintsIfNeeded(hello, hostID: payload.hostID)
             applyHelloHostNameIfNeeded(hello, hostID: payload.hostID)
         } catch {
+            refreshHosts()
             guard client === remote else { throw CancellationError() }
             remote.recoverConnection(after: error)
             syncConnectionPresentation()
@@ -513,11 +516,14 @@ final class AppModel {
         connectedHostID = payload.hostID
         activeTransport = remote.activeTransport
         connectionState = .connected
+        refreshHosts()
         beginWatchingClientState(remote, hostID: payload.hostID)
-        await requestPushAuthorizationIfNeeded()
-        try Task.checkCancellation()
-        guard client === remote else { throw CancellationError() }
-        await registerPushIfNeeded(client: remote)
+        Task { @MainActor [weak self, weak remote] in
+            guard let self, let remote, self.client === remote else { return }
+            await self.requestPushAuthorizationIfNeeded()
+            guard self.client === remote, !Task.isCancelled else { return }
+            await self.registerPushIfNeeded(client: remote)
+        }
         // 持久化异常时仍返回配对结果，避免强制解包崩溃。
         return hostStore.host(for: payload.hostID) ?? HostInfo(from: payload)
     }

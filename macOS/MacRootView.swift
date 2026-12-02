@@ -246,7 +246,7 @@ struct MacRootView: View {
                     onNewSession: startNewSession,
                     onPair: { showPairing = true }
                 )
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                .onGeometryChange(for: CGFloat.self) { ($0.size.width / 8).rounded() * 8 } action: { width in
                     guard width > 0 else { return }
                     let firstMeasurement = sidebarFitGeometry.sidebarWidth == 0
                     sidebarFitGeometry.sidebarWidth = width

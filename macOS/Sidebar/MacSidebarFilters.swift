@@ -279,11 +279,18 @@ struct MacQuickFilterButton<Content: View>: View {
         // bordered button's footprint so a selection never shifts its peers.
         .frame(width: flexibleWidth ? nil : reservedSidebarWidth)
         .frame(maxWidth: flexibleWidth ? .infinity : nil)
-        .onGeometryChange(for: Bool.self) { proxy in
-            guard isFlexible, proxy.size.width > 0 else { return true }
-            return proxy.size.width >= capsuleThreshold
-        } action: { next in
-            if usesCapsuleShape != next { usesCapsuleShape = next }
+        .background {
+            if isFlexible {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        guard proxy.size.width > 0 else { return true }
+                        return proxy.size.width >= capsuleThreshold
+                    } action: { next in
+                        if usesCapsuleShape != next { usesCapsuleShape = next }
+                    }
+            }
         }
         .frame(minHeight: (sidebar ? MacSidebarMetrics.sidebarFilterHeight : MacSidebarMetrics.filterHeight) * interfaceScale)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -324,11 +331,16 @@ struct MacQuickFilterButton<Content: View>: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: !flexibleWidth, vertical: false)
                 .contentShape(Rectangle())
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    needsLabelWidth ? proxy.size.width : 0
-                } action: { width in
-                    if width > 0, abs(labelContentWidth - width) > 0.5 {
-                        labelContentWidth = width
+                .background {
+                    if needsLabelWidth {
+                        Color.clear
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                                if width > 0, abs(labelContentWidth - width) > 0.5 {
+                                    labelContentWidth = width
+                                }
+                            }
                     }
                 }
         }
@@ -344,8 +356,8 @@ private nonisolated struct MacFilterEdgeOverflow: Equatable, Sendable {
 /// `content` instead of a closure so live `viewportWidth` updates re-run only
 /// `AdaptiveFilterRowLayout` rather than rebuilding every filter button.
 private struct MacAdaptiveFilterScrollView<Content: View>: View {
+    @Environment(\.interfaceScale) private var interfaceScale
     @State private var edgeOverflow = MacFilterEdgeOverflow(leading: false, trailing: false)
-    @State private var viewportWidth: CGFloat = 0
     let dividerIndex: Int
     let dividerGap: CGFloat
     let itemGap: CGFloat
@@ -370,39 +382,38 @@ private struct MacAdaptiveFilterScrollView<Content: View>: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            AdaptiveFilterRowLayout(
-                viewportWidth: viewportWidth,
-                dividerIndex: dividerIndex,
-                dividerGap: dividerGap,
-                itemGap: itemGap,
-                minItemWidth: minItemWidth,
-                maxItemWidth: maxItemWidth
-            ) {
-                content
+        GeometryReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                AdaptiveFilterRowLayout(
+                    viewportWidth: proxy.size.width.rounded(),
+                    dividerIndex: dividerIndex,
+                    dividerGap: dividerGap,
+                    itemGap: itemGap,
+                    minItemWidth: minItemWidth,
+                    maxItemWidth: maxItemWidth
+                ) {
+                    content
+                }
+            }
+            .onScrollGeometryChange(for: MacFilterEdgeOverflow.self) { geo in
+                MacFilterEdgeOverflow(
+                    leading: geo.contentOffset.x > 0.5,
+                    trailing: geo.contentOffset.x + geo.containerSize.width < geo.contentSize.width - 0.5
+                )
+            } action: { _, overflow in
+                if edgeOverflow != overflow { edgeOverflow = overflow }
+            }
+            .mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [edgeOverflow.leading ? .clear : .white, .white], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 16)
+                    Rectangle().fill(.white)
+                    LinearGradient(colors: [.white, edgeOverflow.trailing ? .clear : .white], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 16)
+                }
             }
         }
-        .onScrollGeometryChange(for: MacFilterEdgeOverflow.self) { geo in
-            MacFilterEdgeOverflow(
-                leading: geo.contentOffset.x > 0.5,
-                trailing: geo.contentOffset.x + geo.containerSize.width < geo.contentSize.width - 0.5
-            )
-        } action: { _, overflow in
-            if edgeOverflow != overflow { edgeOverflow = overflow }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width in
-            if viewportWidth != width { viewportWidth = width }
-        }
-        .mask {
-            HStack(spacing: 0) {
-                LinearGradient(colors: [edgeOverflow.leading ? .clear : .white, .white], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 16)
-                Rectangle().fill(.white)
-                LinearGradient(colors: [.white, edgeOverflow.trailing ? .clear : .white], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 16)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: MacSidebarMetrics.sidebarFilterHeight * interfaceScale)
     }
 }
 

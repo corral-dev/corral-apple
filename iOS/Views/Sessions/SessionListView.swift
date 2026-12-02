@@ -62,6 +62,8 @@ struct SessionListView: View {
     @State private var showNewSession = false
     @State private var pendingCreatedSessionKey: String?
     @State private var hapticScope = HapticScope()
+    /// Shared minute clock; only the relative-time leaves observe it.
+    @State private var clock = SessionClock()
     /// True while this list is visible; drives live watch bootstrap and teardown.
     @State private var isActiveList = false
     #if DEBUG
@@ -139,7 +141,6 @@ struct SessionListView: View {
                 fulltextResults
             } else {
             let sections = visibleSections
-            TimelineView(.periodic(from: .now, by: 60)) { context in
             Group {
                 switch SessionListPlaceholderPolicy.resolve(
                 sectionsEmpty: sections.isEmpty,
@@ -234,9 +235,9 @@ struct SessionListView: View {
                 }
             }
             }
-            .environment(\.sidebarNow, context.date)
+            .environment(\.sessionClock, clock)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            .task { await clock.run() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

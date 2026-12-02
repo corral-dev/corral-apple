@@ -80,15 +80,25 @@ final class ComposerNSTextView: NSTextView {
     var onRecallQueued: (() -> Bool)?
     var onPasteFileURLs: (([URL]) -> Void)?
     var onPasteImageData: ((Data) -> Void)?
+    var onPasteLargeText: ((String) -> Bool)?
     var onFocusChange: ((Bool) -> Void)?
     var onHeightChange: (() -> Void)?
     var onMarkedTextChange: ((Bool) -> Void)?
+    var onTab: (() -> Bool)?
     var onEscape: (() -> Void)?
 
     var placeholderText: String = "" {
         didSet {
             if oldValue != placeholderText { needsDisplay = true }
         }
+    }
+    private var contentRevision: UInt64 = 0
+    private var cachedHeightKey: (revision: UInt64, font: NSFont, insetHeight: CGFloat, width: CGFloat)?
+    private var cachedHeightValue: (lineHeight: CGFloat, contentHeight: CGFloat)?
+
+    func bumpContentRevision() {
+        contentRevision &+= 1
+        cachedHeightKey = nil
     }
 
     var placeholderColor: NSColor = .placeholderTextColor {
@@ -186,6 +196,9 @@ final class ComposerNSTextView: NSTextView {
             onPasteImageData?(data)
             return true
         case .text(let normalized):
+            if ComposerLargePastePolicy.shouldCollapse(normalized), onPasteLargeText?(normalized) == true {
+                return true
+            }
             insertText(normalized, replacementRange: selectedRange())
             return true
         case .none:
@@ -206,6 +219,7 @@ final class ComposerNSTextView: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        bumpContentRevision()
         needsDisplay = true
         onMarkedTextChange?(hasMarkedText())
         onTextChange?(string)
@@ -214,6 +228,7 @@ final class ComposerNSTextView: NSTextView {
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        bumpContentRevision()
         needsDisplay = true
         onMarkedTextChange?(hasMarkedText())
         onHeightChange?()
@@ -221,6 +236,7 @@ final class ComposerNSTextView: NSTextView {
 
     override func unmarkText() {
         super.unmarkText()
+        bumpContentRevision()
         needsDisplay = true
         onMarkedTextChange?(hasMarkedText())
         onHeightChange?()
@@ -288,6 +304,12 @@ final class ComposerNSTextView: NSTextView {
                 return
             }
         }
+        if event.keyCode == 48 {
+            let mods = event.modifierFlags.intersection([.shift, .command, .option, .control])
+            if mods.isEmpty, onTab?() == true {
+                return
+            }
+        }
         if event.keyCode == 53, let onEscape {
             onEscape()
             return
@@ -311,6 +333,21 @@ final class ComposerNSTextView: NSTextView {
             return (line, line)
         }
         let targetWidth = max(40, width)
+        if string.isEmpty && !hasMarkedText() {
+            // An empty composer never wraps across widths, so skip
+            // TextKit layout during split-divider drags.
+            let lineHeight = ceil(layoutManager.defaultLineHeight(for: effectiveFont))
+            let contentHeight = max(lineHeight, ceil(lineHeight + textContainerInset.height * 2))
+            return (lineHeight, contentHeight)
+        }
+        if let cachedKey = cachedHeightKey,
+           let cachedValue = cachedHeightValue,
+           cachedKey.revision == contentRevision,
+           cachedKey.font == effectiveFont,
+           cachedKey.insetHeight == textContainerInset.height,
+           abs(cachedKey.width - targetWidth) <= 0.25 {
+            return cachedValue
+        }
         if abs(textContainer.containerSize.width - targetWidth) > 0.25 {
             textContainer.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
         }
@@ -318,7 +355,10 @@ final class ComposerNSTextView: NSTextView {
         let lineHeight = ceil(layoutManager.defaultLineHeight(for: effectiveFont))
         let used = layoutManager.usedRect(for: textContainer).height
         let contentHeight = max(lineHeight, ceil(used + textContainerInset.height * 2))
-        return (lineHeight, contentHeight)
+        let result = (lineHeight, contentHeight)
+        cachedHeightKey = (contentRevision, effectiveFont, textContainerInset.height, targetWidth)
+        cachedHeightValue = result
+        return result
     }
 }
 
@@ -358,8 +398,11 @@ struct MacComposerTextView: NSViewRepresentable {
     var onRecallQueued: (() -> Bool)? = nil
     var onPasteFileURLs: ([URL]) -> Void
     var onPasteImageData: (Data) -> Void
+    var onPasteLargeText: ((String) -> Bool)? = nil
     var onFocusChange: (Bool) -> Void
     var onMarkedTextChange: ((Bool) -> Void)? = nil
+    var onTab: (() -> Bool)? = nil
+    var onEscape: (() -> Void)? = nil
 
     final class Coordinator {
         var text: Binding<String>
@@ -450,6 +493,7 @@ struct MacComposerTextView: NSViewRepresentable {
             let clampedLoc = min(selected.location, nsString.length)
             let clampedLen = min(selected.length, nsString.length - clampedLoc)
             textView.string = text
+            textView.bumpContentRevision()
             textView.applyTypingAttributes(font: font, textColor: textColor)
             textView.setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
             textView.needsDisplay = true
@@ -517,8 +561,11 @@ struct MacComposerTextView: NSViewRepresentable {
         textView.onRecallQueued = onRecallQueued
         textView.onPasteFileURLs = onPasteFileURLs
         textView.onPasteImageData = onPasteImageData
+        textView.onPasteLargeText = onPasteLargeText
         textView.onFocusChange = onFocusChange
         textView.onMarkedTextChange = onMarkedTextChange
+        textView.onTab = onTab
+        textView.onEscape = onEscape
     }
 }
 #endif

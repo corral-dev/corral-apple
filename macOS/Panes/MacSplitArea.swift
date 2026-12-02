@@ -28,7 +28,7 @@ struct MacSplitArea: View {
         let keys = Self.drawnKeys(workspace.drawnPaneKeys, store: feed.listStore)
         MacRetainedPanes(keys: keys, feed: feed, autoFocusKey: autoFocusKey)
             .id(workspace.hostID)
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.leading } action: { next in
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.leading.rounded() } action: { next in
             let crossedCollapse = (sidebarInset == 0) != (next == 0)
             if crossedCollapse {
                 insetDebounce.task?.cancel()
@@ -44,8 +44,6 @@ struct MacSplitArea: View {
                 if abs(sidebarInset - next) >= 1 { sidebarInset = next }
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { workspace.splitWidth = $0 }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { workspace.splitHeight = $0 }
         .preference(key: WindowMinimumWidthKey.self, value: Self.requiredWidth(panes: keys.count, sidebar: sidebarInset))
     }
 
@@ -129,7 +127,7 @@ private struct MacRetainedPanes: View {
         let estimatedSize = CGSize(width: workspace.estimatedPaneWidth, height: workspace.splitHeight)
         let shellVisibleKeys = keys.contains(where: ProjectShell.isShellKey)
             ? keys.filter { workspace.leavingPanes[$0] == nil } : []
-        MacRetainedPaneLayout(visibleKeys: keys) {
+        MacRetainedPaneLayout(visibleKeys: keys, workspace: workspace) {
             // Visible order is supplied by the layout, not this retained roster.
             // Warm switches should not reorder the mounted hosting boundaries.
             ForEach(roster.sorted(), id: \.self) { key in
@@ -268,6 +266,7 @@ nonisolated private struct MacRetainedPaneKey: LayoutValueKey {
 /// children remain at their last proposal without contributing to its width.
 private struct MacRetainedPaneLayout: Layout {
     let visibleKeys: [String]
+    let workspace: MacWorkspace
     struct Cache { var frames: [String: CGRect] = [:] }
     func makeCache(subviews: Subviews) -> Cache { Cache() }
     func updateCache(_ cache: inout Cache, subviews: Subviews) {
@@ -295,6 +294,10 @@ private struct MacRetainedPaneLayout: Layout {
         // remembering those shrank every pane as it went dormant, so each
         // return reflowed the whole conversation from a collapsed size.
         if count > 0, bounds.width > 0, bounds.height > 0 {
+            MainActor.assumeIsolated {
+                workspace.splitWidth = bounds.width
+                workspace.splitHeight = bounds.height
+            }
             let paneWidth = max(0, (bounds.width - CGFloat(count - 1)) / CGFloat(count))
             var x: CGFloat = 0
             for (slot, index) in indices.enumerated() {

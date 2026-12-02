@@ -149,6 +149,9 @@ struct SelectableAttributedText: View {
     var linkHandler: ((URL) -> (() -> Void)?)? = nil
     /// Keeps Markdown chrome (code cards/highlighting) legible inside user bubbles.
     var isUserBubble: Bool = false
+    /// Shrink-wrap width to content (used for user bubbles and table cells);
+    /// full-width assistant replies pass `false`.
+    var hugWidth: Bool = true
 
     @Environment(\.sessionTextScale) private var sessionTextScale
     @Environment(\.interfaceScale) private var interfaceScale
@@ -497,6 +500,9 @@ struct SelectableAttributedText: View {
     var linkHandler: ((URL) -> (() -> Void)?)? = nil
     /// Keeps Markdown chrome (code cards/highlighting) legible inside user bubbles.
     var isUserBubble: Bool = false
+    /// Shrink-wrap width to content (used for user bubbles and table cells);
+    /// full-width assistant replies pass `false`.
+    var hugWidth: Bool = true
 
     @Environment(\.sessionTextScale) private var sessionTextScale
     @Environment(\.interfaceScale) private var interfaceScale
@@ -517,7 +523,8 @@ struct SelectableAttributedText: View {
             selectionID: selectionID,
             measurementOnly: measurementOnly,
             sourceMarkdown: sourceMarkdown,
-            workingDirectory: workingDirectory
+            workingDirectory: workingDirectory,
+            hugWidth: hugWidth
         )
         .accessibilityLabel(Text(String(attributed.characters)))
     }
@@ -617,6 +624,7 @@ private struct MacSelectableTextView: NSViewRepresentable {
     var sourceMarkdown: String? = nil
     /// Session project directory: relative paths in the text resolve against it.
     var workingDirectory: String? = nil
+    var hugWidth: Bool = true
 
     /// Conversion to NSAttributedString and measurement are the cost of a
     /// window resize (SwiftUI measures each visible bubble several times per
@@ -674,6 +682,16 @@ private struct MacSelectableTextView: NSViewRepresentable {
         let resizing: NSView.AutoresizingMask = usesScrollWrapper ? [.width] : []
         if textView.autoresizingMask != resizing { textView.autoresizingMask = resizing }
         if textView.focusRingType != .none { textView.focusRingType = .none }
+        if textView.isAutomaticLinkDetectionEnabled { textView.isAutomaticLinkDetectionEnabled = false }
+        if textView.isAutomaticDataDetectionEnabled { textView.isAutomaticDataDetectionEnabled = false }
+        if textView.isAutomaticTextCompletionEnabled { textView.isAutomaticTextCompletionEnabled = false }
+        if textView.isContinuousSpellCheckingEnabled { textView.isContinuousSpellCheckingEnabled = false }
+        if textView.isGrammarCheckingEnabled { textView.isGrammarCheckingEnabled = false }
+        if textView.isAutomaticSpellingCorrectionEnabled { textView.isAutomaticSpellingCorrectionEnabled = false }
+        if textView.isAutomaticQuoteSubstitutionEnabled { textView.isAutomaticQuoteSubstitutionEnabled = false }
+        if textView.isAutomaticDashSubstitutionEnabled { textView.isAutomaticDashSubstitutionEnabled = false }
+        if textView.isAutomaticTextReplacementEnabled { textView.isAutomaticTextReplacementEnabled = false }
+        if textView.isIncrementalSearchingEnabled { textView.isIncrementalSearchingEnabled = false }
         return textView
     }
 
@@ -769,10 +787,10 @@ private struct MacSelectableTextView: NSViewRepresentable {
                #if DEBUG
                MacFirstScrollAttribution.measureCalls += 1
                return macAttr(&MacFirstScrollAttribution.measureMs) {
-                   document?.size(for: selectionID, proposalWidth: width, font: font)
+                   document?.size(for: selectionID, proposalWidth: width, font: font, hugWidth: hugWidth)
                }
                #else
-               return document?.size(for: selectionID, proposalWidth: width, font: font)
+               return document?.size(for: selectionID, proposalWidth: width, font: font, hugWidth: hugWidth)
                #endif
            }() {
             natural = docSize
@@ -781,11 +799,11 @@ private struct MacSelectableTextView: NSViewRepresentable {
             coordinator.standaloneEngine.setText(ns, font: font)
             #if DEBUG
             natural = macAttr(&MacFirstScrollAttribution.measureMs) {
-                coordinator.standaloneEngine.size(forProposalWidth: width, font: font)
+                coordinator.standaloneEngine.size(forProposalWidth: width, font: font, hugWidth: hugWidth)
             }
             MacFirstScrollAttribution.measureCalls += 1
             #else
-            natural = coordinator.standaloneEngine.size(forProposalWidth: width, font: font)
+            natural = coordinator.standaloneEngine.size(forProposalWidth: width, font: font, hugWidth: hugWidth)
             #endif
         }
         let scrolling = maxHeight.map { natural.height > $0 + 0.5 } ?? false
@@ -979,6 +997,7 @@ struct MacConversationTextSelection: ViewModifier {
     var mediaRevisions: [Int: Int] = [:]
     @Environment(\.sessionTextScale) private var sessionTextScale
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.chatWorkingDirectory) private var workingDirectory
     @State private var document = MacConversationTextDocument()
 
@@ -994,7 +1013,9 @@ struct MacConversationTextSelection: ViewModifier {
         }
         let font = Typography.sessionUIFont(.bubbleBody, scale: sessionTextScale * interfaceScale)
         let style = MacConversationTextDocument.Style(
-            font: font, foreground: NSColor(Palette.inkPrimary), userForeground: NSColor(Palette.userBubbleForeground)
+            font: font, foreground: NSColor(Palette.inkPrimary),
+            userForeground: NSColor(Palette.userBubbleForeground),
+            isDark: colorScheme == .dark
         )
         let document = documentOverride ?? document
         // This updates AppKit reference objects only, never SwiftUI state. The

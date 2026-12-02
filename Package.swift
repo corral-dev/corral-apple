@@ -64,6 +64,7 @@ let package = Package(
             sources: [
                 "ChatDiagramBlockTests.swift",
                 "ChatComposerPolicyTests.swift",
+                "ComposerCompletionsTests.swift",
                 "SessionRestartTrackerTests.swift",
                 "HapticFeedbackPolicyTests.swift",
                 "ChatHistoryPullTests.swift",

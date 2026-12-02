@@ -54,30 +54,37 @@ struct ChatView: View {
     @Environment(\.macPaneLifetime) private var paneLifetime
     /// Native tables need exact row heights. Cold open paints a fast bottom
     /// viewport slice on frame 0 and incrementally prepares older headroom
-    /// rows (2 at a time, serialized across panes and cancelable on switch)
-    /// so neither initial paint nor multi-pane prep stalls the main thread.
+    /// rows across all in-memory history (serial across panes and cancelable
+    /// on switch) so the scrollbar settles to its true length without
+    /// stalling the main thread or jumping backward during upward scroll.
     @State private var macHistoryStartID: String?
     @State private var macPreparedCount = 5
+    @State private var macPreparedToTimelineStart = false
     private let macFastOpenItemCount = 5
     private let macFastOpenByteBudget = 2_400
-    private let macInitialItemCount = 12
-    private let macInitialByteBudget = 4_096
+    private let macPrepStepItems = 6
+    private let macPrepStepByteBudget = 8_192
+    private let macAutoPrepItemLimit = 400
+    private let macLoadPageItemCount = 80
+    private let macLoadPageByteBudget = 256 * 1024
 
     private var macVisibleItems: [ConversationTimelineItem] {
         let items = store.timelineItems
         if let id = macHistoryStartID, let start = items.firstIndex(where: { $0.id == id }) {
             return Array(items[start...])
         }
+        let targetStart = max(0, items.count - macAutoPrepItemLimit)
+        if macPreparedToTimelineStart {
+            return Array(items[targetStart...])
+        }
         let fastStart = macPageStart(in: items, before: items.count,
                                      maxItems: macFastOpenItemCount, maxBytes: macFastOpenByteBudget)
-        let fullStart = macPageStart(in: items, before: items.count,
-                                     maxItems: macInitialItemCount, maxBytes: macInitialByteBudget)
         let currentStart: Int
         if macPreparedCount <= macFastOpenItemCount {
             currentStart = fastStart
         } else {
             let extra = macPreparedCount - macFastOpenItemCount
-            currentStart = max(fullStart, fastStart - extra)
+            currentStart = max(targetStart, fastStart - extra)
         }
         return Array(items[currentStart...])
     }
@@ -90,8 +97,8 @@ struct ChatView: View {
     ) -> Int {
         // A few very long replies cost more than many short messages. Bound
         // both row count and text work for initial paint and upward reading.
-        let itemLimit = maxItems ?? macInitialItemCount
-        let byteLimit = maxBytes ?? macInitialByteBudget
+        let itemLimit = maxItems ?? macLoadPageItemCount
+        let byteLimit = maxBytes ?? macLoadPageByteBudget
         var start = end
         var bytes = 0
         for index in (0..<end).reversed().prefix(itemLimit) {
@@ -115,7 +122,8 @@ struct ChatView: View {
     private func macLoadEarlier() async -> Bool {
         let items = store.timelineItems
         if let first = macVisibleItems.first, let start = items.firstIndex(where: { $0.id == first.id }), start > 0 {
-            macHistoryStartID = items[macPageStart(in: items, before: start)].id
+            let nextStart = start <= macLoadPageItemCount ? 0 : macPageStart(in: items, before: start)
+            macHistoryStartID = items[nextStart].id
             return true
         }
         let firstID = macVisibleItems.first?.id
@@ -123,7 +131,8 @@ struct ChatView: View {
         await store.loadEarlier()
         let updated = store.timelineItems
         if let firstID, let start = updated.firstIndex(where: { $0.id == firstID }) {
-            macHistoryStartID = updated[macPageStart(in: updated, before: start)].id
+            let nextStart = start <= macLoadPageItemCount ? 0 : macPageStart(in: updated, before: start)
+            macHistoryStartID = updated[nextStart].id
         }
         return store.oldestSequence < oldest
     }
@@ -204,23 +213,51 @@ struct ChatView: View {
             }
             #if os(macOS)
             .task(id: ObjectIdentifier(store)) {
+                let textsToPreparse = store.timelineItems
+                    .suffix(macAutoPrepItemLimit)
+                    .reversed()
+                    .compactMap { item -> String? in
+                        guard case .message(let message) = item,
+                              let body = message.chatBodyText, !body.isEmpty else { return nil }
+                        return body
+                    }
+                let preParseTask = Task.detached(priority: .utility) {
+                    for text in textsToPreparse {
+                        if Task.isCancelled { break }
+                        _ = ChatMarkdown.attributed(text)
+                    }
+                }
+                defer { preParseTask.cancel() }
+
                 let jobID = UUID()
                 let lifetime = paneLifetime
                 await MacConversationPrepScheduler.shared.run(id: jobID) {
                     guard !Task.isCancelled,
                           macHistoryStartID == nil,
+                          !macPreparedToTimelineStart,
                           lifetime?.isPresented ?? true else { return false }
                     let items = store.timelineItems
                     guard !items.isEmpty else { return false }
                     let fastStart = macPageStart(in: items, before: items.count,
                                                  maxItems: macFastOpenItemCount, maxBytes: macFastOpenByteBudget)
-                    let fullStart = macPageStart(in: items, before: items.count,
-                                                 maxItems: macInitialItemCount, maxBytes: macInitialByteBudget)
-                    let targetExtra = max(0, fastStart - fullStart)
+                    let targetStart = max(0, items.count - macAutoPrepItemLimit)
+                    let targetExtra = max(0, fastStart - targetStart)
                     let currentExtra = max(0, macPreparedCount - macFastOpenItemCount)
-                    guard currentExtra < targetExtra else { return false }
-                    macPreparedCount = macFastOpenItemCount + min(targetExtra, currentExtra + 2)
-                    return currentExtra + 2 < targetExtra
+                    guard currentExtra < targetExtra else {
+                        macPreparedToTimelineStart = true
+                        return false
+                    }
+                    let currentStart = max(targetStart, fastStart - currentExtra)
+                    let budgetedStart = macPageStart(in: items, before: currentStart,
+                                                     maxItems: macPrepStepItems, maxBytes: macPrepStepByteBudget)
+                    let step = max(2, currentStart - budgetedStart)
+                    let nextExtra = min(targetExtra, currentExtra + step)
+                    macPreparedCount = macFastOpenItemCount + nextExtra
+                    if nextExtra >= targetExtra {
+                        macPreparedToTimelineStart = true
+                        return false
+                    }
+                    return true
                 }
             }
             #endif
@@ -283,14 +320,16 @@ struct ChatView: View {
 
     private var messageList: some View {
         #if os(macOS)
+        let allItems = store.timelineItems
         let items = macVisibleItems
         #else
-        let items = store.timelineItems
+        let allItems = store.timelineItems
+        let items = allItems
         #endif
         var localCalendar = calendar
         localCalendar.timeZone = timeZone
         let timeSeparators = ConversationTimePolicy.separators(
-            for: items, messages: store.visibleMessages, calendar: localCalendar
+            for: allItems, messages: store.visibleMessages, calendar: localCalendar
         )
         let activity = activityState
         #if os(macOS)
@@ -557,6 +596,7 @@ struct ChatView: View {
                 imageLoader: imageLoader.map(ObjectIdentifier.init), mediaAvailable: imageLoader?.isAvailable == true
             ),
             rowContent: { AnyView(macRowContent($0)) },
+            prepSettled: macPreparedToTimelineStart,
             scrollToLatestRequest: scrollToLatestRequest + promptSubmission,
             scrollToMessageID: $revealedMessageID,
             onLoadEarlier: macHasHiddenHistory || store.hasMoreHistory ? {

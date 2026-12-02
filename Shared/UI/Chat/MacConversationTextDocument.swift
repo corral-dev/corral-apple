@@ -137,8 +137,17 @@ final class MacSingleTextEngine {
         let key = SizeKey(widthBits: Double(width).bitPattern, hugWidth: hugWidth)
         keys.removeAll { $0 == key }
         keys.append(key)
+        // A mounted text view owns the live drawing container at its realized
+        // bounds width; speculative layout probes (e.g. SwiftUI VStack probing
+        // or offscreen row measurement) must never leave it wrapped to a probe width.
+        let mountedWidth: CGFloat? = if let view = container.textView, view.superview != nil, view.bounds.width > 1 {
+            view.bounds.width
+        } else {
+            nil
+        }
         if let cached = sizes[key] {
-            if abs(container.size.width - cached.width) > 0.01 || container.size.height != CGFloat.greatestFiniteMagnitude {
+            if mountedWidth == nil,
+               abs(container.size.width - cached.width) > 0.01 || container.size.height != CGFloat.greatestFiniteMagnitude {
                 container.size = NSSize(width: cached.width, height: CGFloat.greatestFiniteMagnitude)
                 layout.ensureLayout(for: container)
                 container.textView?.needsDisplay = true
@@ -170,6 +179,11 @@ final class MacSingleTextEngine {
         sizes[key] = result
         if keys.count > 12 {
             sizes.removeValue(forKey: keys.removeFirst())
+        }
+        if let mountedWidth,
+           abs(container.size.width - mountedWidth) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
+            container.size = NSSize(width: mountedWidth, height: CGFloat.greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
         }
         return result
     }
@@ -227,24 +241,34 @@ final class MacSingleTextEngine {
 final class MacDirectMessageTextView: NSTextView {
     weak var document: MacConversationTextDocument?
     var messageID: Int?
+    var configuredStaticAttributesForUser: Bool?
 
-    /// Offloads CoreAnimation's `CABackingStoreUpdate_` (`CGDisplayList`
-    /// glyph rasterization, which is especially expensive on wide-color/10-bit
-    /// displays when `isHidden` transitions mark the backing layer dirty) to
-    /// CoreAnimation's background render thread while keeping `draw(_:)` display-
-    /// list recording on the main actor.
-    func configureAsyncBackingLayer() {
-        if layerContentsRedrawPolicy != .onSetNeedsDisplay {
-            layerContentsRedrawPolicy = .onSetNeedsDisplay
+    /// Keep 8-bit sRGB backing storage on wide-color displays without enabling
+    /// `drawsAsynchronously` or `.onSetNeedsDisplay`: background-thread display
+    /// list rasterization loses `NSAppearance.currentDrawing()` (drawing light-
+    /// mode ink/corrupted inline code in dark mode) and `.onSetNeedsDisplay`
+    /// suppresses redraws when resizing from `.zero`.
+    private func configureBackingFormat() {
+        if let layer, layer.contentsFormat != .RGBA8Uint {
+            layer.contentsFormat = .RGBA8Uint
         }
-        if let layer {
-            if !layer.drawsAsynchronously {
-                layer.drawsAsynchronously = true
-            }
-            if layer.contentsFormat != .RGBA8Uint {
-                layer.contentsFormat = .RGBA8Uint
-            }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            configureBackingFormat()
         }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        configureBackingFormat()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -316,11 +340,16 @@ final class MacDirectMessageTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        configureAsyncBackingLayer()
+        if let container = textContainer, bounds.width > 1,
+           abs(container.size.width - bounds.width) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
+            container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
+            layoutManager?.ensureLayout(for: container)
+        }
         // When another block in the same conversation holds firstResponder during
         // a cross-message selection, paint the active selection highlight color
         // uniformly instead of AppKit's inactive gray on sibling blocks.
-        if let document, let window, window.isKeyWindow, window.firstResponder !== self,
+        if let document, document.hasSelection,
+           let window, window.isKeyWindow, window.firstResponder !== self,
            document.isActivelyFocused(in: window), selectedRange().length > 0,
            let layout = layoutManager, let container = textContainer {
             let glyphs = layout.glyphRange(forCharacterRange: selectedRange(), actualCharacterRange: nil)
@@ -432,6 +461,7 @@ final class MacMessageTextMount: NSView {
         textView = view
         view.autoresizingMask = []
         addSubview(view)
+        view.needsDisplay = true
         needsLayout = true
     }
 
@@ -456,7 +486,10 @@ final class MacMessageTextMount: NSView {
             view.layoutManager?.ensureLayout(for: container)
             view.needsDisplay = true
         }
-        if view.frame != bounds { view.frame = bounds }
+        if view.frame != bounds {
+            view.frame = bounds
+            view.needsDisplay = true
+        }
     }
 }
 
@@ -480,6 +513,7 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
         let font: NSFont
         let foreground: NSColor
         let userForeground: NSColor
+        var isDark: Bool = false
     }
 
     private final class Block {
@@ -510,6 +544,7 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
     private var byID: [Int: Block] = [:]
     private var indexByID: [Int: Int] = [:]
     private var selection: Selection?
+    private var hasAppliedSelectionOnViews = false
     private(set) var isSyncingSelection = false
 
     var blockCount: Int { blocks.count }
@@ -961,8 +996,14 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
 
     /// Transfer focus before a lazy row leaves the native hierarchy.
     static func retireTextView(_ view: NSTextView) {
-        if let window = view.window ?? NSApp.windows.first(where: { $0.firstResponder === view }),
-           window.firstResponder === view {
+        let window: NSWindow?
+        if let attachedWindow = view.window {
+            guard attachedWindow.firstResponder === view else { return }
+            window = attachedWindow
+        } else {
+            window = NSApp.windows.first(where: { $0.firstResponder === view })
+        }
+        if let window, window.firstResponder === view {
             let sibling: NSTextView? = if let direct = view as? MacDirectMessageTextView,
                                          let doc = direct.document {
                 doc.blocks.lazy.compactMap { $0.view ?? $0.engine.container.textView }.first {
@@ -982,12 +1023,19 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
         skipping skipped: NSTextView? = nil,
         caretFallback: (MacDirectMessageTextView, Int)? = nil
     ) {
+        let ordered = orderedSelection()
+        if ordered == nil && caretFallback == nil && !hasAppliedSelectionOnViews {
+            return
+        }
         isSyncingSelection = true
         defer { isSyncingSelection = false }
-        let ordered = orderedSelection()
+        var anyNonEmpty = false
         for block in blocks {
             guard let view = block.view else { continue }
-            if view === skipped { continue }
+            if view === skipped {
+                if view.selectedRange().length > 0 { anyNonEmpty = true }
+                continue
+            }
             let range: NSRange
             let affinity: NSSelectionAffinity
             if let ordered {
@@ -1001,11 +1049,13 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
                 range = NSRange(location: 0, length: 0)
                 affinity = .downstream
             }
+            if range.length > 0 { anyNonEmpty = true }
             if view.selectedRange() != range {
                 view.setSelectedRange(range, affinity: affinity, stillSelecting: stillSelecting)
+                view.needsDisplay = true
             }
-            view.needsDisplay = true
         }
+        hasAppliedSelectionOnViews = anyNonEmpty || caretFallback != nil
     }
 
     private struct OrderedSelection {

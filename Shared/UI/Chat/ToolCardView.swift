@@ -1,18 +1,38 @@
 import SwiftUI
 
+enum ToolCallPresentation {
+    static func title(for tool: ToolCall) -> String {
+        tool.name.isEmpty ? tool.kind : tool.name
+    }
+
+    static func iconName(for kind: String) -> String {
+        switch kind.lowercased() {
+        case "bash", "shell", "terminal": "terminal"
+        case "read", "file_read": "doc.text"
+        case "write", "edit", "file_write": "pencil"
+        case "search", "grep", "glob": "magnifyingglass"
+        case "ask", "question", "prompt": "questionmark.circle"
+        case "web", "fetch": "globe"
+        default: "wrench.and.screwdriver"
+        }
+    }
+}
+
+/// Compact summary row shown in the Agent Activity list (icon, title, up to two
+/// lines of summary, and a disclosure chevron). Tapping opens `ToolDetailView`.
 struct ToolCardView: View {
     @Environment(\.interfaceScale) private var interfaceScale
     let tool: ToolCall
     #if os(macOS)
     var isGrouped = false
     #endif
-    @State private var detailExpanded = false
 
     @ViewBuilder
     var body: some View {
         #if os(macOS)
         if isGrouped {
-            cardContent
+            rowContent
+                .contentShape(Rectangle())
         } else {
             standaloneCard
         }
@@ -21,23 +41,123 @@ struct ToolCardView: View {
         #endif
     }
 
-    private var cardContent: some View {
-        VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
-            HStack(spacing: Space.sm * interfaceScale) {
-                Image(systemName: iconName)
+    private var rowContent: some View {
+        HStack(spacing: Space.sm * interfaceScale) {
+            Image(systemName: ToolCallPresentation.iconName(for: tool.kind))
+                .interfaceFont(.subheadline)
+                .foregroundStyle(Palette.inkSecondary)
+                .interfaceFrame(width: 22)
+            VStack(alignment: .leading, spacing: 2 * interfaceScale) {
+                Text(ToolCallPresentation.title(for: tool))
+                    .sessionFont(.toolTitle)
+                    .foregroundStyle(Palette.inkHeading)
+                    .lineLimit(1)
+                if !tool.summary.isEmpty {
+                    Text(tool.summary)
+                        .sessionFont(.toolMeta)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .interfaceFont(.caption2.weight(.semibold))
+                .foregroundStyle(Palette.inkTertiary)
+        }
+    }
+
+    private var standaloneCard: some View {
+        rowContent
+            .interfacePadding(Space.md)
+            .background(
+                Palette.elevatedCanvas,
+                in: RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
+                    .strokeBorder(Palette.inkPrimary.opacity(0.07), lineWidth: 1)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous))
+    }
+}
+
+/// Full detail view for a single tool action selected from the Agent Activity list.
+struct ToolDetailView: View {
+    @Environment(\.interfaceScale) private var interfaceScale
+    let tool: ToolCall
+    var isLoadingDetail: Bool = false
+    var detailError: String? = nil
+    #if os(macOS)
+    var isGrouped: Bool = false
+    #endif
+    var onRetry: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md * interfaceScale) {
+            headerSection
+
+            if isLoadingDetail && tool.needsDetailFetch {
+                ProgressView()
+                    #if os(macOS)
+                    .interfaceControlSize(.small)
+                    #endif
+                    .interfaceFrame(maxWidth: .infinity)
+                    .interfacePadding(.vertical, Space.base)
+            } else if tool.needsDetailFetch, let detailError, !detailError.isEmpty {
+                VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+                    Text(detailError)
+                        .sessionFont(.toolMeta)
+                        .foregroundStyle(Palette.inkSecondary)
+                    if let onRetry {
+                        Button("action.retry", action: onRetry)
+                            .buttonStyle(.bordered)
+                            #if os(macOS)
+                            .interfaceControlSize(.small)
+                            #endif
+                    }
+                }
+                .interfaceFrame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let detail = tool.detail, !detail.isEmpty {
+                codeSection(
+                    label: "chat.tool.input",
+                    text: detail,
+                    foreground: Palette.inkPrimary
+                )
+            }
+
+            if let output = tool.output, !output.isEmpty {
+                codeSection(
+                    label: "chat.tool.output",
+                    text: output,
+                    foreground: Palette.inkSecondary
+                )
+            }
+        }
+        .interfaceFrame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var headerSection: some View {
+        let content = VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+            HStack(alignment: .top, spacing: Space.sm * interfaceScale) {
+                Image(systemName: ToolCallPresentation.iconName(for: tool.kind))
                     .interfaceFont(.subheadline)
                     .foregroundStyle(Palette.inkSecondary)
                     .interfaceFrame(width: 22)
-                VStack(alignment: .leading, spacing: 2 * interfaceScale) {
-                    Text(tool.name.isEmpty ? tool.kind : tool.name)
+                    .padding(.top, 2 * interfaceScale)
+                VStack(alignment: .leading, spacing: 4 * interfaceScale) {
+                    Text(ToolCallPresentation.title(for: tool))
                         .sessionFont(.toolTitle)
                         .foregroundStyle(Palette.inkHeading)
-                        .lineLimit(1)
+                        .textSelection(.enabled)
                     if !tool.summary.isEmpty {
                         Text(tool.summary)
                             .sessionFont(.toolMeta)
                             .foregroundStyle(Palette.inkSecondary)
-                            .lineLimit(2)
+                            .textSelection(.enabled)
                     }
                 }
                 Spacer(minLength: 0)
@@ -55,75 +175,46 @@ struct ToolCardView: View {
                     }
                 }
             }
+        }
 
-            if let detail = tool.detail, !detail.isEmpty {
-                DisclosureGroup("chat.tool.detail", isExpanded: $detailExpanded) {
-                    SelectableAttributedText(
-                        attributed: AttributedString(detail),
-                        foreground: Palette.inkPrimary,
-                        fontStyle: .code
-                    )
-                    .interfaceFrame(maxWidth: .infinity, alignment: .leading)
-                    .interfacePadding(Space.sm)
-                    .background(Palette.codeSurface)
-                    #if os(macOS)
-                    .clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(Radius.sm))))
-                    #else
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm * interfaceScale, style: .continuous))
-                    #endif
-                }
+        #if os(macOS)
+        if isGrouped {
+            content
+        } else {
+            cardWrapper { content }
+        }
+        #else
+        cardWrapper { content }
+        #endif
+    }
+
+    private func cardWrapper<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .interfacePadding(Space.md)
+            .background(
+                Palette.elevatedCanvas,
+                in: RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
+                    .strokeBorder(Palette.inkPrimary.opacity(0.07), lineWidth: 1)
+            }
+    }
+
+    private func codeSection(label: LocalizedStringKey, text: String, foreground: Color) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
+            Text(label)
                 .sessionFont(.toolMeta)
-            }
-
-            if let output = tool.output, !output.isEmpty {
-                Group {
-                    if detailExpanded {
-                        SelectableAttributedText(
-                            attributed: AttributedString(output),
-                            foreground: Palette.inkSecondary,
-                            fontStyle: .code
-                        )
-                    } else {
-                        Text(output)
-                            .sessionFont(.code)
-                            .foregroundStyle(Palette.inkSecondary)
-                            .lineLimit(6)
-                    }
-                }
-                .interfaceFrame(maxWidth: .infinity, alignment: .leading)
-                .interfacePadding(Space.sm)
-                .background(Palette.codeSurface)
-                #if os(macOS)
-                .clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(Radius.sm))))
-                #else
-                .clipShape(RoundedRectangle(cornerRadius: Radius.sm * interfaceScale, style: .continuous))
-                #endif
-            }
-        }
-    }
-
-    private var standaloneCard: some View {
-        cardContent
-        .interfacePadding(Space.md)
-        .background(
-            Palette.elevatedCanvas,
-            in: RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
-                .strokeBorder(Palette.inkPrimary.opacity(0.07), lineWidth: 1)
-        }
-    }
-
-    private var iconName: String {
-        switch tool.kind.lowercased() {
-        case "bash", "shell", "terminal": "terminal"
-        case "read", "file_read": "doc.text"
-        case "write", "edit", "file_write": "pencil"
-        case "search", "grep", "glob": "magnifyingglass"
-        case "ask", "question", "prompt": "questionmark.circle"
-        case "web", "fetch": "globe"
-        default: "wrench.and.screwdriver"
+                .foregroundStyle(Palette.inkSecondary)
+            SelectableAttributedText(
+                attributed: AttributedString(text),
+                foreground: foreground,
+                fontStyle: .code
+            )
+            .interfaceFrame(maxWidth: .infinity, alignment: .leading)
+            .interfacePadding(Space.sm)
+            .background(Palette.codeSurface)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.sm * interfaceScale, style: .continuous))
         }
     }
 }

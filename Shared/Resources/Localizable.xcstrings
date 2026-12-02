@@ -1429,6 +1429,40 @@
         }
       }
     },
+    "chat.tool.input": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Input"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入"
+          }
+        }
+      }
+    },
+    "chat.tool.output": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输出"
+          }
+        }
+      }
+    },
     "chat.tool.status.completed": {
       "extractionState": "manual",
       "localizations": {
@@ -9721,6 +9755,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "重置为 100%"
+          }
+        }
+      }
+    },
+    "composer.expand_pasted_text": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand as text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开为纯文本"
           }
         }
       }

@@ -238,7 +238,12 @@ struct MessageBubbleView: View, Equatable {
                         onMoreBelowChange: { hasMoreBelow = $0 },
                         sourceMarkdown: body,
                         linkHandler: fileLinkHandler,
-                        isUserBubble: isUser
+                        isUserBubble: isUser,
+                        hugWidth: isUser
+                    )
+                    .frame(
+                        maxWidth: isUser ? nil : .infinity,
+                        alignment: isUser ? .trailing : .leading
                     )
                     .environment(\.sessionTextScale, sessionTextScale)
                     #if os(macOS)

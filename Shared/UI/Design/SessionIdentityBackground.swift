@@ -19,23 +19,29 @@ struct SessionIdentityBackground: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            if let icon = SessionPresentation.titleIcon(in: title) {
-                let inset = Space.base * interfaceScale
-                let side = max(0, min(240 * interfaceScale,
-                                      (geometry.size.width - 2 * inset) * 0.40,
-                                      (geometry.size.height - 2 * inset) * 0.40))
-                Text(verbatim: icon)
-                    .font(.system(size: max(1, side * 0.82)))
-                    .lineLimit(1)
-                    .frame(width: side, height: side)
-                    .opacity(markOpacity)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .padding(inset)
+        if let icon = SessionPresentation.titleIcon(in: title) {
+            let maxSide = 240 * interfaceScale
+            let inset = Space.base * interfaceScale
+            GeometryReader { geometry in
+                let rawSide = max(0, min(maxSide,
+                                         (geometry.size.width - 2 * inset) * 0.40,
+                                         (geometry.size.height - 2 * inset) * 0.40))
+                // Quantize below the cap so live split drags never re-rasterize
+                // a ~200pt Apple Color Emoji bitmap on every fractional point.
+                let side = rawSide >= maxSide ? maxSide : (rawSide / 8).rounded(.down) * 8
+                if side > 0 {
+                    Text(verbatim: icon)
+                        .font(.system(size: max(1, side * 0.82)))
+                        .lineLimit(1)
+                        .frame(width: side, height: side)
+                        .opacity(markOpacity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(inset)
+                }
             }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }

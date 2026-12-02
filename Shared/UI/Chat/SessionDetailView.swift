@@ -167,6 +167,12 @@ struct SessionDetailView: View {
     @State private var draftHostID = ""
     @State private var didLoadDraft = false
     @State private var followUpDispatcherToken = UUID()
+    @State private var cachedSessionSkills: [ComposerSkillItem] = []
+    @State private var skillsLoadedSessionKey = ""
+    @State private var fileCompletionResults: [ComposerFileItem] = []
+    @State private var selectedCompletionIndex = 0
+    @State private var dismissedCompletionToken: String? = nil
+    @State private var completionFetchTask: Task<Void, Never>? = nil
     #if DEBUG
     @State private var didSeedFollowUpInspection = false
     #endif
@@ -923,6 +929,16 @@ struct SessionDetailView: View {
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
 
+            if let trigger = activeCompletionTrigger, !visibleCompletionItems.isEmpty {
+                ComposerCompletionPopup(
+                    items: visibleCompletionItems,
+                    query: trigger.query,
+                    selectedIndex: min(selectedCompletionIndex, max(0, visibleCompletionItems.count - 1)),
+                    onSelect: applyCompletion
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+
             ComposerBar(
                 text: $draft,
                 attachments: $draftAttachments,
@@ -935,11 +951,124 @@ struct SessionDetailView: View {
                 onStop: stopAction,
                 isStopping: isInterrupting,
                 showsFollowUpContextAction: currentFollowUpSnapshot.shouldQueueNewFollowUp || !activeFollowUpQueue.isEmpty,
+                modelDisplayText: ComposerModelFormatter.displayText(
+                    model: conversationStore?.sessionModel,
+                    reasoningLevel: conversationStore?.sessionReasoningLevel
+                ),
+                canCollapseLargePaste: conversationStore?.supportsInputFile == true,
+                hasActiveCompletions: !visibleCompletionItems.isEmpty,
+                onAcceptCompletion: acceptSelectedCompletion,
+                onMoveCompletion: moveCompletionSelection,
+                onDismissCompletion: dismissCompletionPopup,
                 onSend: submitDraft,
                 onFollowUp: followUpDraft,
                 onRecallQueued: recallQueuedItem
             )
+            .onChange(of: draft) { _, newText in
+                refreshComposerCompletions(for: newText)
+            }
+            .onDisappear {
+                completionFetchTask?.cancel()
+                completionFetchTask = nil
+            }
         }
+    }
+
+    private var activeCompletionTrigger: ComposerCompletionTrigger? {
+        guard conversationStore?.supportsComposerCompletions == true else { return nil }
+        guard let trigger = ComposerCompletionTrigger.detect(in: draft) else { return nil }
+        let token = String(draft[trigger.range])
+        if dismissedCompletionToken == token { return nil }
+        return trigger
+    }
+
+    private var visibleCompletionItems: [ComposerCompletionItem] {
+        guard let trigger = activeCompletionTrigger else { return [] }
+        switch trigger.kind {
+        case .skill:
+            return ComposerSkillFilter.filter(cachedSessionSkills, query: trigger.query, limit: 8)
+                .map { .skill($0) }
+        case .file:
+            return fileCompletionResults.prefix(8).map { .file($0) }
+        }
+    }
+
+    private func refreshComposerCompletions(for text: String) {
+        selectedCompletionIndex = 0
+        guard conversationStore?.supportsComposerCompletions == true,
+              let trigger = ComposerCompletionTrigger.detect(in: text) else {
+            dismissedCompletionToken = nil
+            completionFetchTask?.cancel()
+            completionFetchTask = nil
+            if !fileCompletionResults.isEmpty { fileCompletionResults = [] }
+            return
+        }
+        let token = String(text[trigger.range])
+        if let dismissed = dismissedCompletionToken, dismissed != token {
+            dismissedCompletionToken = nil
+        }
+        guard dismissedCompletionToken != token else { return }
+        switch trigger.kind {
+        case .skill:
+            guard skillsLoadedSessionKey != sessionKey, let store = conversationStore else { return }
+            let targetKey = sessionKey
+            completionFetchTask?.cancel()
+            completionFetchTask = Task {
+                let loaded = await store.fetchSkills(query: "", limit: 100)
+                guard !Task.isCancelled, sessionKey == targetKey else { return }
+                cachedSessionSkills = loaded
+                skillsLoadedSessionKey = targetKey
+            }
+        case .file:
+            guard let store = conversationStore else { return }
+            let query = trigger.query
+            let targetKey = sessionKey
+            completionFetchTask?.cancel()
+            completionFetchTask = Task {
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled, sessionKey == targetKey else { return }
+                let loaded = await store.fetchFiles(query: query, limit: 20)
+                guard !Task.isCancelled, sessionKey == targetKey else { return }
+                fileCompletionResults = loaded
+                selectedCompletionIndex = 0
+            }
+        }
+    }
+
+    private func applyCompletion(_ item: ComposerCompletionItem) {
+        guard let trigger = activeCompletionTrigger else { return }
+        switch item {
+        case .skill(let skill):
+            draft = trigger.applying(in: draft, skillName: skill.name)
+        case .file(let file):
+            draft = trigger.applying(in: draft, filePath: file.path)
+        }
+        selectedCompletionIndex = 0
+        dismissedCompletionToken = nil
+        fileCompletionResults = []
+    }
+
+    private func acceptSelectedCompletion() -> Bool {
+        let items = visibleCompletionItems
+        guard !items.isEmpty else { return false }
+        let idx = min(max(0, selectedCompletionIndex), items.count - 1)
+        applyCompletion(items[idx])
+        return true
+    }
+
+    private func moveCompletionSelection(_ delta: Int) -> Bool {
+        let items = visibleCompletionItems
+        guard !items.isEmpty else { return false }
+        let count = items.count
+        selectedCompletionIndex = ((selectedCompletionIndex + delta) % count + count) % count
+        return true
+    }
+
+    private func dismissCompletionPopup() {
+        guard let trigger = ComposerCompletionTrigger.detect(in: draft) else { return }
+        dismissedCompletionToken = String(draft[trigger.range])
+        completionFetchTask?.cancel()
+        completionFetchTask = nil
     }
 
     private func composerFocusChanged(_ focused: Bool) {

@@ -90,6 +90,7 @@ struct MacConversationTable: NSViewRepresentable {
     /// Safe-area insets the content scrolls under (pane chrome, composer).
     var insets: EdgeInsets = EdgeInsets()
     var insetBridge: MacConversationInsetBridge? = nil
+    var prepSettled: Bool = false
     var scrollToLatestRequest: Int
     @Binding var scrollToMessageID: String?
     /// Nil when no older pages exist. Returns whether older rows arrived.
@@ -368,12 +369,44 @@ struct MacConversationTable: NSViewRepresentable {
         private var isFirst = false
         private var interfaceScale: CGFloat = 1
         private var sessionTextScale: CGFloat = 1
+        private var colorScheme: ColorScheme = .light
         private weak var document: MacConversationTextDocument?
         private var hovering = false
         private var copied = false
         private var copiedResetTask: Task<Void, Never>?
         private var trackingArea: NSTrackingArea?
         private var lastPreparedKey: String?
+        private var lastCopyAppearanceKey: (Bool, UInt64, String)?
+        private struct GeometryCacheKey: Equatable {
+            let cellWidth: CGFloat
+            let descriptor: MacNativeMessageDescriptor
+            let isFirst: Bool
+            let interfaceScale: CGFloat
+            let sessionTextScale: CGFloat
+            let colorScheme: ColorScheme
+            let documentID: ObjectIdentifier
+        }
+        private var cachedGeometry: (key: GeometryCacheKey, value: NativeMessageGeometry)?
+
+        private struct CopySymbolKey: Hashable {
+            let copied: Bool
+            let pointSizeBits: UInt64
+        }
+        private static var copySymbolCache: [CopySymbolKey: NSImage] = [:]
+        private static var copyLocalizedCache: (localeID: String, copied: String, copyMarkdown: String)?
+        private static let userLinkAttributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: NSColor(Palette.userBubbleForeground),
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        private static let assistantLinkAttributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: NSColor(Palette.accent),
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        private static let defaultSelectedTextAttributes: [NSAttributedString.Key: Any] = [
+            .backgroundColor: NSColor.selectedTextBackgroundColor,
+        ]
 
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -439,6 +472,7 @@ struct MacConversationTable: NSViewRepresentable {
             self.isFirst = isFirst
             self.interfaceScale = interfaceScale
             self.sessionTextScale = sessionTextScale
+            self.colorScheme = colorScheme
             self.document = document
 
             if previousSeq != descriptor.seq {
@@ -481,6 +515,10 @@ struct MacConversationTable: NSViewRepresentable {
         }
 
         private func configureTextView(_ textView: NSTextView, isUser: Bool) {
+            if let direct = textView as? MacDirectMessageTextView,
+               direct.configuredStaticAttributesForUser == isUser {
+                return
+            }
             if textView.isEditable { textView.isEditable = false }
             if !textView.isSelectable { textView.isSelectable = true }
             if textView.drawsBackground { textView.drawsBackground = false }
@@ -492,35 +530,53 @@ struct MacConversationTable: NSViewRepresentable {
             if textView.maxSize != maximumSize { textView.maxSize = maximumSize }
             if textView.autoresizingMask != [] { textView.autoresizingMask = [] }
             if textView.focusRingType != .none { textView.focusRingType = .none }
+            // Disable AppKit background text-checking operations on read-only
+            // chat bubbles (Markdown and path links are already baked in).
+            if textView.isAutomaticLinkDetectionEnabled { textView.isAutomaticLinkDetectionEnabled = false }
+            if textView.isAutomaticDataDetectionEnabled { textView.isAutomaticDataDetectionEnabled = false }
+            if textView.isAutomaticTextCompletionEnabled { textView.isAutomaticTextCompletionEnabled = false }
+            if textView.isContinuousSpellCheckingEnabled { textView.isContinuousSpellCheckingEnabled = false }
+            if textView.isGrammarCheckingEnabled { textView.isGrammarCheckingEnabled = false }
+            if textView.isAutomaticSpellingCorrectionEnabled { textView.isAutomaticSpellingCorrectionEnabled = false }
+            if textView.isAutomaticQuoteSubstitutionEnabled { textView.isAutomaticQuoteSubstitutionEnabled = false }
+            if textView.isAutomaticDashSubstitutionEnabled { textView.isAutomaticDashSubstitutionEnabled = false }
+            if textView.isAutomaticTextReplacementEnabled { textView.isAutomaticTextReplacementEnabled = false }
+            if textView.isIncrementalSearchingEnabled { textView.isIncrementalSearchingEnabled = false }
 
-            let tint = isUser ? NSColor(Palette.userBubbleForeground) : NSColor(Palette.accent)
-            let linkAttributes: [NSAttributedString.Key: Any] = [
-                .foregroundColor: tint,
-                .underlineStyle: NSUnderlineStyle.single.rawValue,
-                .cursor: NSCursor.pointingHand,
-            ]
-            if !(textView.linkTextAttributes.map { NSDictionary(dictionary: $0).isEqual(to: linkAttributes) } ?? false) {
-                textView.linkTextAttributes = linkAttributes
-            }
-            let selectionAttributes: [NSAttributedString.Key: Any] = [
-                .backgroundColor: NSColor.selectedTextBackgroundColor,
-            ]
-            if !NSDictionary(dictionary: textView.selectedTextAttributes).isEqual(to: selectionAttributes) {
-                textView.selectedTextAttributes = selectionAttributes
+            textView.linkTextAttributes = isUser ? Self.userLinkAttributes : Self.assistantLinkAttributes
+            textView.selectedTextAttributes = Self.defaultSelectedTextAttributes
+            if let direct = textView as? MacDirectMessageTextView {
+                direct.configuredStaticAttributesForUser = isUser
             }
         }
 
         override func layout() {
             super.layout()
             guard let descriptor, let document, bounds.width > 1 else { return }
-            let geometry = NativeMessageGeometry.compute(
+            let geoKey = GeometryCacheKey(
                 cellWidth: bounds.width,
                 descriptor: descriptor,
                 isFirst: isFirst,
                 interfaceScale: interfaceScale,
                 sessionTextScale: sessionTextScale,
-                document: document
+                colorScheme: colorScheme,
+                documentID: ObjectIdentifier(document)
             )
+            let geometry: NativeMessageGeometry
+            if let cached = cachedGeometry, cached.key == geoKey {
+                geometry = cached.value
+            } else {
+                let computed = NativeMessageGeometry.compute(
+                    cellWidth: bounds.width,
+                    descriptor: descriptor,
+                    isFirst: isFirst,
+                    interfaceScale: interfaceScale,
+                    sessionTextScale: sessionTextScale,
+                    document: document
+                )
+                cachedGeometry = (geoKey, computed)
+                geometry = computed
+            }
             if !separatorLabel.isHidden {
                 if separatorLabel.font != geometry.separatorFont {
                     separatorLabel.font = geometry.separatorFont
@@ -574,14 +630,41 @@ struct MacConversationTable: NSViewRepresentable {
         }
 
         private func updateCopyAppearance() {
-            let symbolName = copied ? "checkmark" : "doc.on.doc"
-            let config = NSImage.SymbolConfiguration(pointSize: 11 * max(interfaceScale, 0.5), weight: .semibold)
-            copyButton.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-                .withSymbolConfiguration(config)
-            let tipKey: String.LocalizationValue = copied ? "chat.copied" : "chat.copy_markdown"
-            let tip = String(localized: tipKey)
-            copyButton.toolTip = tip
-            copyButton.setAccessibilityLabel(String(localized: "chat.copy_markdown"))
+            let pointSize = 11 * max(interfaceScale, 0.5)
+            let localeID = Locale.current.identifier
+            let key = (copied, Double(pointSize).bitPattern, localeID)
+            if let last = lastCopyAppearanceKey, last.0 == key.0, last.1 == key.1, last.2 == key.2 {
+                return
+            }
+            lastCopyAppearanceKey = key
+
+            let symKey = CopySymbolKey(copied: copied, pointSizeBits: key.1)
+            if let cachedImage = Self.copySymbolCache[symKey] {
+                copyButton.image = cachedImage
+            } else {
+                let symbolName = copied ? "checkmark" : "doc.on.doc"
+                let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+                let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(config)
+                if let image {
+                    Self.copySymbolCache[symKey] = image
+                }
+                copyButton.image = image
+            }
+
+            let strings: (copied: String, copyMarkdown: String)
+            if let cached = Self.copyLocalizedCache, cached.localeID == localeID {
+                strings = (cached.copied, cached.copyMarkdown)
+            } else {
+                let resolved = (
+                    copied: String(localized: "chat.copied"),
+                    copyMarkdown: String(localized: "chat.copy_markdown")
+                )
+                Self.copyLocalizedCache = (localeID, resolved.copied, resolved.copyMarkdown)
+                strings = resolved
+            }
+            copyButton.toolTip = copied ? strings.copied : strings.copyMarkdown
+            copyButton.setAccessibilityLabel(strings.copyMarkdown)
         }
 
         private func updateCopyVisibility(animated: Bool) {
@@ -763,6 +846,7 @@ struct MacConversationTable: NSViewRepresentable {
         private var observers: [NSObjectProtocol] = []
         private var liveCorrectionScheduled = false
         private var pinScheduled = false
+        private var appliedPrepSettled = false
         private var pendingLiveCorrections: Set<String> = []
 
         override init() {
@@ -845,7 +929,7 @@ struct MacConversationTable: NSViewRepresentable {
             // Settle insets before row updates so open/prepend pays at most one
             // native tile + anchor pass instead of two.
             let insetsChanged = updateSafeAreaInsets(effectiveInsets, shouldRestore: false)
-            let rowsApplied = applyRows(view.rows, renderChanged: renderChanged)
+            let rowsApplied = applyRows(view.rows, renderChanged: renderChanged, prepSettled: view.prepSettled)
             if insetsChanged, !rowsApplied {
                 restore(followsLatest ? nil : currentAnchor())
             }
@@ -878,10 +962,12 @@ struct MacConversationTable: NSViewRepresentable {
         }
 
         @discardableResult
-        private func applyRows(_ newRows: [MacConversationRow], renderChanged: Bool) -> Bool {
+        private func applyRows(_ newRows: [MacConversationRow], renderChanged: Bool, prepSettled: Bool = false) -> Bool {
             guard let table else { return false }
+            let settledNow = prepSettled && !appliedPrepSettled
+            if !prepSettled { appliedPrepSettled = false }
             let old = rows
-            guard renderChanged || old != newRows else { return false }
+            guard renderChanged || old != newRows || settledNow else { return false }
             let anchor = (canMeasure && !followsLatest) ? currentAnchor() : nil
             let oldIDs = old.map(\.id)
             let newIDs = newRows.map(\.id)
@@ -896,7 +982,13 @@ struct MacConversationTable: NSViewRepresentable {
                 reflowTask = nil
                 reflowGeneration &+= 1
             }
-            if oldIDs == newIDs {
+            if settledNow && followsLatest && canMeasure {
+                appliedPrepSettled = true
+                // Pre-populated `heights.measured` makes a single `reloadData()`
+                // O(N) dictionary lookups (<1 ms), clearing AppKit's offscreen
+                // `insertRows` height estimates so scrollbar geometry is exact.
+                withoutAnimation { table.reloadData() }
+            } else if oldIDs == newIDs {
                 if renderChanged {
                     // Pure style/text-scale change, no structural edit:
                     // measuring every row synchronously costs ~270 ms at 120
@@ -932,6 +1024,7 @@ struct MacConversationTable: NSViewRepresentable {
                 if !canMeasure { needsRemeasure = true }
                 withoutAnimation { table.reloadData() }
             }
+            if prepSettled { appliedPrepSettled = true }
             restore(anchor)
             return true
         }
@@ -984,10 +1077,14 @@ struct MacConversationTable: NSViewRepresentable {
                     table.beginUpdates()
                     table.insertRows(at: inserted, withAnimation: [])
                     table.endUpdates()
-                    if !changedPreserved.isEmpty {
+                    for idx in inserted {
+                        _ = tableView(table, heightOfRow: idx)
+                    }
+                    let toMeasure = inserted.union(changedPreserved)
+                    if !toMeasure.isEmpty {
                         var realized = IndexSet()
                         table.enumerateAvailableRowViews { _, row in realized.insert(row) }
-                        table.noteHeightOfRows(withIndexesChanged: changedPreserved)
+                        table.noteHeightOfRows(withIndexesChanged: toMeasure)
                         let stale = realized.intersection(changedPreserved)
                         if !stale.isEmpty {
                             table.reloadData(forRowIndexes: stale, columnIndexes: IndexSet(integer: 0))
@@ -1836,6 +1933,7 @@ struct MacConversationScroller: View {
     var rows: [MacConversationRow]
     var renderKey: MacConversationRenderKey
     var rowContent: (MacConversationRow) -> AnyView
+    var prepSettled: Bool = false
     var scrollToLatestRequest: Int
     @Binding var scrollToMessageID: String?
     var onLoadEarlier: (() async -> Bool)?
@@ -1852,6 +1950,7 @@ struct MacConversationScroller: View {
             renderKey: renderKey,
             rowContent: rowContent,
             insetBridge: insetBridge,
+            prepSettled: prepSettled,
             scrollToLatestRequest: scrollToLatestRequest + latestBump,
             scrollToMessageID: $scrollToMessageID,
             onLoadEarlier: onLoadEarlier,

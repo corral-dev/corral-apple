@@ -29,15 +29,18 @@ private final class ComposerClearRequest: NSObject {
 /// UIKit's editing notification supplies the native editor, without walking its view hierarchy.
 struct NativeComposerPasteAnchor: UIViewRepresentable {
     var onAttachment: (NSItemProvider) -> Void
+    var onPasteLargeText: ((String) -> Bool)? = nil
 
     func makeUIView(context: Context) -> NativeComposerPasteAnchorView {
         let view = NativeComposerPasteAnchorView()
         view.onAttachment = onAttachment
+        view.onPasteLargeText = onPasteLargeText
         return view
     }
 
     func updateUIView(_ uiView: NativeComposerPasteAnchorView, context: Context) {
         uiView.onAttachment = onAttachment
+        uiView.onPasteLargeText = onPasteLargeText
     }
 }
 
@@ -47,6 +50,7 @@ final class NativeComposerPasteAnchorView: UIView, UITextPasteDelegate {
     private var originalConfiguration: UIPasteConfiguration?
     private var originalAllowsEditingTextAttributes = false
     var onAttachment: ((NSItemProvider) -> Void)?
+    var onPasteLargeText: ((String) -> Bool)?
 
     init() {
         super.init(frame: .zero)
@@ -107,11 +111,24 @@ final class NativeComposerPasteAnchorView: UIView, UITextPasteDelegate {
         if let onAttachment, ComposerAttachmentSource(provider: provider) != nil {
             item.setNoResult()
             onAttachment(provider)
-        } else if ComposerAttachmentSource.hasRichText(provider), provider.canLoadObject(ofClass: NSString.self) {
-            _ = provider.loadObject(ofClass: String.self) { text, _ in
-                Task { @MainActor in
-                    if let text { item.setResult(string: text) } else { item.setDefaultResult() }
+        } else if provider.canLoadObject(ofClass: NSString.self) {
+            let needsFlatten = ComposerAttachmentSource.hasRichText(provider)
+            if onPasteLargeText != nil || needsFlatten {
+                _ = provider.loadObject(ofClass: String.self) { [weak self] text, _ in
+                    Task { @MainActor in
+                        if let text {
+                            if ComposerLargePastePolicy.shouldCollapse(text), self?.onPasteLargeText?(text) == true {
+                                item.setNoResult()
+                            } else {
+                                item.setResult(string: text)
+                            }
+                        } else {
+                            item.setDefaultResult()
+                        }
+                    }
                 }
+            } else if originalDelegate?.textPasteConfigurationSupporting?(supporting, transform: item) == nil {
+                item.setDefaultResult()
             }
         } else if originalDelegate?.textPasteConfigurationSupporting?(supporting, transform: item) == nil {
             item.setDefaultResult()

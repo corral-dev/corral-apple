@@ -22,10 +22,15 @@ struct MacPromptsCardViewport<Content: View>: View {
             .onGeometryChange(for: CGSize.self) { geometry in
                 let size = geometry.size
                 let preferred = beside ? full : max(minimum, size.width * widthFraction)
-                let width = max(0, min(full, preferred, size.width - margin))
-                return CGSize(width: width, height: max(120, size.height * heightFraction - 56))
-            } action: {
-                limits = $0
+                let rawWidth = max(0, min(full, preferred, size.width - margin))
+                // Quantize to 4 pt while sliding so live split drags never
+                // re-evaluate the card's SwiftUI layout on every pixel.
+                let width = rawWidth == full ? full : (rawWidth / 4).rounded(.down) * 4
+                let rawHeight = max(120, size.height * heightFraction - 56)
+                let height = (rawHeight / 4).rounded(.down) * 4
+                return CGSize(width: width, height: max(120, height))
+            } action: { next in
+                if limits != next { limits = next }
             }
             .overlay(alignment: .topTrailing) {
                 if limits.width > 0 { content(limits) }
@@ -98,14 +103,16 @@ struct MacPromptsCard: View {
             header
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 2 * interfaceScale) {
+                    LazyVStack(spacing: 2 * interfaceScale) {
                         ForEach(prompts) { prompt in
                             row(prompt).id(prompt.id)
                         }
                     }
                     .nativeOverlayScrollers()
                     .interfacePadding(Self.rowInset)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: {
+                        if abs(listHeight - $0) >= 0.5 { listHeight = $0 }
+                    }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: min(max(listHeight, 1), maxListHeight))

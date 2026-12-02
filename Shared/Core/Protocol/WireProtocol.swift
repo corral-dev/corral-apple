@@ -42,6 +42,10 @@ nonisolated enum WireProtocol {
     static let mSessionPrompts = "session.prompts"
     /// Read-only: every human prompt of the session, oldest first (`user_prompts` capability).
     static let mSessionUserPrompts = "session.userPrompts"
+    /// Read-only: runtime-visible skills for `/` composer picker (`composer_completions` capability).
+    static let mSessionSkills = "session.skills"
+    /// Read-only: workspace files under session cwd for `@` composer picker (`composer_completions` capability).
+    static let mSessionFiles = "session.files"
     /// Read-only: bounded preview of an image a message cites (`media_image` capability).
     static let mMediaImage = "media.image"
     /// Read-only: bounded slice of a file linked in a message (`media_file` capability).
@@ -74,6 +78,8 @@ nonisolated enum WireProtocol {
     static let capabilityQuotas = "quotas"
     /// Host supports plugin lifecycle RPCs (`plugin.*`) and `plugins` events.
     static let capabilityPluginManagement = "plugin_management"
+    /// Host supports composer completions (`session.skills`, `session.files`) and model/effort metadata.
+    static let capabilityComposerCompletions = "composer_completions"
 
     static let mSessionNew = "session.new"
     static let mSessionResume = "session.resume"

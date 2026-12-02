@@ -279,6 +279,8 @@ def main() -> int:
         ))
 
         sdk = output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path")
+        # Shared/Core imports the packaged quota module the app target builds.
+        products = args.derived_data.resolve() / "Build/Products/Debug-iphonesimulator"
         sources = [
             *sorted((ROOT / "Shared/Core").rglob("*.swift")),
             ROOT / "Shared/UI/Design/Space.swift",
@@ -298,6 +300,7 @@ def main() -> int:
             "xcrun", "--sdk", "iphonesimulator", "swiftc",
             "-D", "DEBUG", "-swift-version", "6", "-default-isolation", "MainActor",
             "-parse-as-library", "-sdk", sdk, "-target", "arm64-apple-ios17.0-simulator",
+            "-I", str(products), str(products / "SubswapQuotaCore.o"),
             *[str(s) for s in sources],
             "-o", str(app / "Probe"),
             env={**os.environ, "SDKROOT": sdk},

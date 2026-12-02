@@ -100,6 +100,8 @@ final class RemoteClient: NSObject {
     var supportsToolDetail: Bool { hostCapabilities.toolDetail }
     /// Host lists every human prompt of a session, not only the paged-in window.
     var supportsUserPrompts: Bool { hostCapabilities.userPrompts }
+    /// Host supports composer completions (`session.skills`, `session.files`) and model/effort metadata.
+    var supportsComposerCompletions: Bool { hostCapabilities.composerCompletions }
     /// Host can preview images that messages cite (`media.image`).
     var supportsMediaImage = false
     /// Host can download files linked by messages (`media.file`).
