@@ -6,6 +6,27 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.13 (208)
+
+### English
+
+- Mac: align the embedded agent TUI font size with Corral's 14 pt interface typography, follow both Interface Zoom and Session Text Size, scale the narrow-pane and wide-grid shrink floor proportionally so terminal text always zooms cleanly, and claim host sizing when adjusting zoom from Settings.
+
+### 简体中文
+
+- Mac：将内嵌助手 TUI 基准字号对齐至 14 pt（与 Corral Mac 正文字号一致），同时跟随「界面缩放」与「会话字体大小」缩放；窄分屏与外部宽网格下的字号下限改为随缩放比例自适应，不再卡死在 9 pt；在设置窗口调整缩放时也会主动同步终端尺寸。
+
+## Mac 1.0.12 (207) / iPhone 1.0.233 (260)
+
+### English
+
+- Show the newest prompt, improve conversation recovery, preserve paused follow-ups, and fit the model label on iPhone. 显示最新提示词，改善对话恢复，保留暂停的后续消息，并优化手机模型名称。
+
+### 简体中文
+
+- Mac 与 iPhone：打开 Your prompts 或收到新提示词时，在列表底部显示最新一条；仍可向上滚动查看历史提示词。
+- 改善重新连接后的对话恢复，并在会话迁移时保留暂停的后续消息。优化 iPhone 输入框中模型名称的紧凑显示与对齐。
+
 ## Mac 1.0.11 (206) / iPhone 1.0.232 (259)
 
 ### English

@@ -216,6 +216,8 @@ struct RemoteEvent: Sendable {
     let channel: String
     let rawEnvelopeData: Data?
     let wireByteSize: Int?
+    /// Local subscriber sequence; never serialized onto the wire.
+    let deliverySequence: UInt64?
     private let storage: PayloadStorage
 
     var data: [String: Any] { storage.data() }
@@ -224,6 +226,7 @@ struct RemoteEvent: Sendable {
         self.channel = channel
         self.rawEnvelopeData = nil
         self.wireByteSize = nil
+        self.deliverySequence = nil
         self.storage = PayloadStorage(data: data)
     }
 
@@ -231,7 +234,20 @@ struct RemoteEvent: Sendable {
         self.channel = channel
         self.rawEnvelopeData = rawEnvelopeData
         self.wireByteSize = rawEnvelopeData.count
+        self.deliverySequence = nil
         self.storage = PayloadStorage(rawEnvelopeData: rawEnvelopeData)
+    }
+
+    private init(copying event: RemoteEvent, deliverySequence: UInt64) {
+        self.channel = event.channel
+        self.rawEnvelopeData = event.rawEnvelopeData
+        self.wireByteSize = event.wireByteSize
+        self.deliverySequence = deliverySequence
+        self.storage = event.storage
+    }
+
+    func withDeliverySequence(_ sequence: UInt64) -> RemoteEvent {
+        RemoteEvent(copying: self, deliverySequence: sequence)
     }
 
     private final class PayloadStorage: @unchecked Sendable {

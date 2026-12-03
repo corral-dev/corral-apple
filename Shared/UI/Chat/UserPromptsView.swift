@@ -10,6 +10,7 @@ struct UserPromptsView: View {
     var onSelect: ((RichMessage) -> Bool)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sessionTextScale) private var sessionTextScale
+    private static let listBottomID = "corral-user-prompts-list-bottom"
 
     var body: some View {
         NavigationStack {
@@ -21,20 +22,31 @@ struct UserPromptsView: View {
                         Text("session.detail.user_prompts.empty.description")
                     }
                 } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
-                            ForEach(Array(prompts.enumerated()), id: \.element.id) { index, prompt in
-                                Button {
-                                    if onSelect?(prompt) != true { dismiss() }
-                                } label: {
-                                    promptCard(index: index, prompt: prompt)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                LazyVStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+                                    ForEach(Array(prompts.enumerated()), id: \.element.id) { index, prompt in
+                                        Button {
+                                            if onSelect?(prompt) != true { dismiss() }
+                                        } label: {
+                                            promptCard(index: index, prompt: prompt)
+                                        }
+                                        .buttonStyle(PressableButtonStyle())
+                                        .accessibilityHint(Text("session.detail.user_prompts.jump_hint"))
+                                    }
                                 }
-                                .buttonStyle(PressableButtonStyle())
-                                .accessibilityHint(Text("session.detail.user_prompts.jump_hint"))
+                                .interfacePadding(.horizontal, Space.base)
+                                .interfacePadding(.vertical, Space.md)
+                                Color.clear.frame(height: 1).id(Self.listBottomID)
                             }
                         }
-                        .interfacePadding(.horizontal, Space.base)
-                        .interfacePadding(.vertical, Space.md)
+                        .modifier(UserPromptsInitialAnchor())
+                        .task(id: prompts.count) {
+                            await Task.yield()
+                            guard !Task.isCancelled, !prompts.isEmpty else { return }
+                            proxy.scrollTo(Self.listBottomID, anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -131,5 +143,19 @@ struct UserPromptsView: View {
         formatter.timeZone = .autoupdatingCurrent
         formatter.dateFormat = format
         return formatter
+    }
+}
+
+/// Keep short sheets top-aligned; iOS 17 uses the reader's explicit scroll.
+private struct UserPromptsInitialAnchor: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                .defaultScrollAnchor(.top, for: .alignment)
+        } else {
+            content
+        }
     }
 }

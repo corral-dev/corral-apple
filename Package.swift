@@ -60,6 +60,7 @@ let package = Package(
                 "SessionDeletionPresentationTests.swift",
                 "SessionTextSizeTests.swift",
                 "TerminalFunctionKeypadTests.swift",
+                "UserPromptsLayoutTests.swift",
             ],
             sources: [
                 "ChatDiagramBlockTests.swift",

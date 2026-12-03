@@ -243,6 +243,241 @@ final class ConversationPresentationTests: XCTestCase {
         XCTAssertNil(client.conversationTailWarmup.page(for: key))
     }
 
+#if DEBUG
+    @MainActor private final class SnapshotApplyGate {
+        var entered = false
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        func wait() async {
+            entered = true
+            await withCheckedContinuation { continuation = $0 }
+        }
+
+        func release() {
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    private func streamSnapshot(_ text: String, revision: Int) -> [String: Any] {
+        ["messages": [], "generation": 1, "oldest_seq": 0, "newest_seq": 0,
+         "active_streams": [["stream_id": "answer", "rev": revision, "text": text,
+                             "after_seq": 0, "complete": false]]]
+    }
+
+    func testWatchAppliesBeforeLaterStreamEventOnBothPlanes() async throws {
+        for useDataPlane in [false, true] {
+            let client = client()
+            if useDataPlane {
+                _ = client.installPlaneForTesting(isControl: false)
+                client.dataPlaneConfirmed = true
+            }
+            let key = "codex:watch-order-\(useDataPlane)"
+            let store = ConversationStore(sessionKey: key, client: client, live: true)
+            let gate = SnapshotApplyGate()
+            store.beforeSnapshotApplyForTesting = { await gate.wait() }
+            let start = Task { await store.start() }
+            defer { gate.release(); start.cancel(); client.disconnect() }
+            let watch = try await request(WireProtocol.mSessionWatch, on: client)
+            reply(watch, on: client, data: streamSnapshot("A", revision: 1))
+            for _ in 0..<2_000 where !gate.entered { await Task.yield() }
+            XCTAssertTrue(gate.entered)
+
+            client.dispatch(["t": "evt", "c": "session:\(key)", "d": [
+                "kind": "stream", "stream_id": "answer", "op": "delta", "rev": 2, "delta": "B",
+            ]])
+            for _ in 0..<100 { await Task.yield() }
+            XCTAssertTrue(store.streamingDrafts.isEmpty, "Live data must wait for its watch baseline")
+            store.beforeSnapshotApplyForTesting = nil
+            gate.release()
+            for _ in 0..<2_000 where store.streamingDrafts.first?.text != "AB" { await Task.yield() }
+            XCTAssertEqual(store.streamingDrafts.first?.text, "AB", "The later delta must not be lost")
+        }
+    }
+
+    func testSupersededWatchResponseRequestsFreshBaseline() async throws {
+        let client = client()
+        let key = "codex:overlapping-watches"
+        let store = ConversationStore(sessionKey: key, client: client, live: true)
+        let start = Task { await store.start() }
+        defer { start.cancel(); client.disconnect() }
+        let first = try await request(WireProtocol.mSessionWatch, on: client)
+        client.notifyReadyHandlers()
+        for _ in 0..<2_000 where client.pendingRequests.values.filter({ $0.method == WireProtocol.mSessionWatch }).count < 2 {
+            await Task.yield()
+        }
+        let second = try XCTUnwrap(client.pendingRequests.first(where: {
+            $0.key != first && $0.value.method == WireProtocol.mSessionWatch
+        })?.key)
+        reply(second, on: client, data: streamSnapshot("A", revision: 1))
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "A" { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "A")
+        let prompts = try await request(WireProtocol.mSessionPrompts, on: client)
+        reply(prompts, on: client, data: ["prompts": []])
+
+        // The older request can be processed later on the server, and its
+        // baseline can already include text absent from the accepted response.
+        reply(first, on: client, data: streamSnapshot("AB", revision: 2))
+        let recovery = try await request(WireProtocol.mSessionWatch, on: client)
+        XCTAssertNotEqual(recovery, first)
+        XCTAssertNotEqual(recovery, second)
+        reply(recovery, on: client, data: streamSnapshot("AB", revision: 2))
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "AB" { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "AB")
+    }
+
+    func testSupersededWatchResponseWaitsForActiveBaselineBeforeRecovery() async throws {
+        let client = client()
+        let key = "codex:overlapping-watches-deferred"
+        let store = ConversationStore(sessionKey: key, client: client, live: true)
+        let start = Task { await store.start() }
+        defer { start.cancel(); client.disconnect() }
+        let first = try await request(WireProtocol.mSessionWatch, on: client)
+        client.notifyReadyHandlers()
+        for _ in 0..<2_000 where client.pendingRequests.values.filter({ $0.method == WireProtocol.mSessionWatch }).count < 2 {
+            await Task.yield()
+        }
+        let second = try XCTUnwrap(client.pendingRequests.first(where: {
+            $0.key != first && $0.value.method == WireProtocol.mSessionWatch
+        })?.key)
+        reply(first, on: client, data: streamSnapshot("A", revision: 1))
+        for _ in 0..<100 { await Task.yield() }
+        let pending = client.pendingRequests.filter { $0.value.method == WireProtocol.mSessionWatch }
+        XCTAssertEqual(Array(pending.keys), [second], "Recovery must not supersede the active watch")
+        reply(second, on: client, data: streamSnapshot("AB", revision: 2))
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "AB" { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "AB")
+        let prompts = try await request(WireProtocol.mSessionPrompts, on: client)
+        reply(prompts, on: client, data: ["prompts": []])
+        let recovery = try await request(WireProtocol.mSessionWatch, on: client)
+        XCTAssertNotEqual(recovery, first)
+        XCTAssertNotEqual(recovery, second)
+        reply(recovery, on: client, data: streamSnapshot("ABC", revision: 3))
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "ABC" { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "ABC")
+    }
+
+    func testPreResponseNewerDeltaRequestsFreshSnapshot() async throws {
+        let client = client()
+        let key = "codex:watch-pre-response-delta"
+        let channel = "session:\(key)"
+        let store = ConversationStore(sessionKey: key, client: client, live: true)
+        let gate = SnapshotApplyGate()
+        store.beforeSnapshotApplyForTesting = { await gate.wait() }
+        let start = Task { await store.start() }
+        defer { gate.release(); start.cancel(); client.disconnect() }
+        let first = try await request(WireProtocol.mSessionWatch, on: client)
+        let subscriber = try XCTUnwrap(client.channelSubscribers[channel]?.values.first)
+        // Older hosts can send a newer delta after snapshot capture but before
+        // writing the response. It must trigger recovery, not be discarded.
+        client.dispatch(["t": "evt", "c": channel, "d": [
+            "kind": "stream", "stream_id": "answer", "op": "delta", "rev": 2, "delta": "B",
+        ]])
+        for _ in 0..<2_000 where subscriber.retentionDepth.events != 0 { await Task.yield() }
+        XCTAssertEqual(subscriber.retentionDepth.events, 0)
+        reply(first, on: client, data: streamSnapshot("A", revision: 1))
+        for _ in 0..<2_000 where !gate.entered { await Task.yield() }
+        XCTAssertTrue(gate.entered)
+        store.beforeSnapshotApplyForTesting = nil
+        gate.release()
+        let recovery = try await request(WireProtocol.mSessionWatch, on: client)
+        reply(recovery, on: client, data: streamSnapshot("AB", revision: 2))
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "AB" { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "AB")
+    }
+
+    func testPreResponseClearDoesNotEraseWatchSnapshot() async throws {
+        let client = client()
+        let key = "codex:watch-clear"
+        let channel = "session:\(key)"
+        let store = ConversationStore(sessionKey: key, client: client, live: true)
+        let gate = SnapshotApplyGate()
+        store.beforeSnapshotApplyForTesting = { await gate.wait() }
+        let start = Task { await store.start() }
+        defer { gate.release(); start.cancel(); client.disconnect() }
+        let watch = try await request(WireProtocol.mSessionWatch, on: client)
+        let subscriber = try XCTUnwrap(client.channelSubscribers[channel]?.values.first)
+        client.dispatch(["t": "evt", "c": channel, "d": [
+            "kind": "stream", "stream_id": "answer", "op": "clear",
+        ]])
+        for _ in 0..<2_000 where subscriber.retentionDepth.events != 0 { await Task.yield() }
+        XCTAssertEqual(subscriber.retentionDepth.events, 0)
+        reply(watch, on: client, data: streamSnapshot("Current", revision: 1))
+        for _ in 0..<2_000 where !gate.entered { await Task.yield() }
+        XCTAssertTrue(gate.entered)
+        store.beforeSnapshotApplyForTesting = nil
+        gate.release()
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "Current" { await Task.yield() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "Current", "An old clear must not erase the new baseline")
+    }
+
+    func testEventDecodedBeforeRewatchCannotClearNewBaseline() async throws {
+        let client = client()
+        let key = "codex:decoding-rewatch"
+        let channel = "session:\(key)"
+        let store = ConversationStore(sessionKey: key, client: client, live: true)
+        let start = Task { await store.start() }
+        let gate = SnapshotApplyGate()
+        defer { gate.release(); start.cancel(); client.disconnect() }
+        let first = try await request(WireProtocol.mSessionWatch, on: client)
+        reply(first, on: client, data: streamSnapshot("Old", revision: 1))
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "Old" { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "Old")
+
+        store.beforeRawEventApplyForTesting = { await gate.wait() }
+        let raw = try WireMessage.dumps(WireMessage.event(channel: channel, data: [
+            "kind": "stream", "stream_id": "answer", "op": "clear",
+        ]))
+        let header = try JSONDecoder().decode(WireFrameEnvelopeHeader.self, from: raw)
+        client.dispatch(WireResponseBox(rawData: raw, header: header))
+        for _ in 0..<2_000 where !gate.entered { await Task.yield() }
+        XCTAssertTrue(gate.entered)
+        client.notifyReadyHandlers()
+        let rewatch = try await request(WireProtocol.mSessionWatch, on: client)
+        reply(rewatch, on: client, data: streamSnapshot("Current", revision: 1))
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "Current" { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "Current")
+        store.beforeRawEventApplyForTesting = nil
+        gate.release()
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "Current", "Old decoded frames must not cross the rewatch boundary")
+    }
+
+    func testMergedDeltaOverlappingWatchSnapshotRequestsFreshBaseline() async throws {
+        let client = client()
+        let key = "codex:watch-overlap"
+        let channel = "session:\(key)"
+        let store = ConversationStore(sessionKey: key, client: client, live: true)
+        let gate = SnapshotApplyGate()
+        store.beforeSnapshotApplyForTesting = { await gate.wait() }
+        let start = Task { await store.start() }
+        defer { gate.release(); start.cancel(); client.disconnect() }
+        let watch = try await request(WireProtocol.mSessionWatch, on: client)
+        reply(watch, on: client, data: streamSnapshot("AB", revision: 2))
+        for _ in 0..<2_000 where !gate.entered { await Task.yield() }
+        XCTAssertTrue(gate.entered)
+
+        // Park the consumer on one event, then deliver a server-merged delta
+        // whose revision interval overlaps the still-unapplied snapshot.
+        client.dispatch(["t": "evt", "c": channel, "d": ["kind": "attention", "attention": "working"]])
+        let subscriber = try XCTUnwrap(client.channelSubscribers[channel]?.values.first)
+        for _ in 0..<2_000 where subscriber.retentionDepth.events != 0 { await Task.yield() }
+        XCTAssertEqual(subscriber.retentionDepth.events, 0)
+        client.dispatch(["t": "evt", "c": channel, "d": [
+            "kind": "stream", "stream_id": "answer", "op": "delta", "first_rev": 2, "rev": 3, "delta": "BC",
+        ]])
+        XCTAssertEqual(subscriber.retentionDepth.events, 1)
+        store.beforeSnapshotApplyForTesting = nil
+        gate.release()
+        let recoveryWatch = try await request(WireProtocol.mSessionWatch, on: client)
+        XCTAssertEqual(store.streamingDrafts.first?.text, "AB", "An overlapping batch must never produce ABBC")
+        reply(recoveryWatch, on: client, data: streamSnapshot("ABC", revision: 3))
+        for _ in 0..<2_000 where store.streamingDrafts.first?.text != "ABC" { await Task.yield() }
+        XCTAssertEqual(store.streamingDrafts.first?.text, "ABC")
+    }
+#endif
+
     func testInitialWatchSelfHealsOnHostStartingError() async throws {
         let client = client(), owner = ConversationPresentation()
         defer { owner.dismiss(); client.disconnect() }

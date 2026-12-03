@@ -156,6 +156,7 @@ final class ConversationStore {
     @ObservationIgnored private var nextLocalSeq = -1
     @ObservationIgnored private var attentionRevision = 0
     @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private weak var eventDelivery: RemoteEventDelivery?
     @ObservationIgnored private var receiptPollTask: Task<Void, Never>?
     @ObservationIgnored private var readyHandlerID: UUID?
     @ObservationIgnored private var catchUpTask: Task<Void, Never>?
@@ -178,6 +179,9 @@ final class ConversationStore {
     @ObservationIgnored private var appliedWarmedTail = false
     @ObservationIgnored private var lifecycleRevision = 0
     @ObservationIgnored private var snapshotRevision = 0
+    @ObservationIgnored private var pendingSnapshotRevision: Int?
+    @ObservationIgnored private var supersededSnapshotNeedsCatchUp = false
+    @ObservationIgnored private var snapshotWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var promptRequestRevision = 0
     @ObservationIgnored private var hasStopped = false
     /// Tail of this conversation's outgoing order (owner requirement 2026-10-11): the
@@ -193,6 +197,10 @@ final class ConversationStore {
     var commandStatusRequestForTesting: ((String) async throws -> Any)?
     /// Tests observe the order in which outgoing text reaches the host.
     var inputRequestForTesting: (@MainActor ([String: Any]) async throws -> Any)?
+    /// Suspend typed watch decoding before application to exercise live-event ordering.
+    var beforeSnapshotApplyForTesting: (@MainActor () async -> Void)?
+    /// Suspend a decoded live frame to exercise watch/event executor reentrancy.
+    var beforeRawEventApplyForTesting: (@MainActor () async -> Void)?
     /// Tests move local bubbles back in time (e.g. restored from an old cache).
     func ageLocalMessagesForTesting(by seconds: Double) {
         for index in messages.indices where messages[index].isLocal {
@@ -605,6 +613,8 @@ final class ConversationStore {
         snapshotRetryAttempt = 0
         eventTask?.cancel()
         eventTask = nil
+        eventDelivery = nil
+        releaseSnapshotWaiters()
         clearStreamingDrafts()
         promptRefreshTask?.cancel()
         promptRefreshTask = nil
@@ -719,7 +729,7 @@ final class ConversationStore {
         guard let client else {
             throw RemoteClient.ConnectionError.notConnected
         }
-#if DEBUG && os(iOS)
+#if DEBUG && os(iOS) && !SWIFT_PACKAGE
         let targetKey = InspectionLaunchOptions.claimRejectedSend(sessionKey: sessionKey, text: text)
             ? "codex:corral-phone-acceptance-missing-target" : sessionKey
 #else
@@ -988,13 +998,51 @@ final class ConversationStore {
 
     private func ensureEventSubscription(_ client: RemoteClient) {
         guard eventTask == nil else { return }
-        let events = client.subscribe(channel: WireProtocol.sessionChannel(sessionKey: sessionKey))
+        let events = client.subscribe(channel: WireProtocol.sessionChannel(sessionKey: sessionKey)) { [weak self] delivery in
+            self?.eventDelivery = delivery
+        }
         eventTask = Task { [weak self] in
             guard let self else { return }
             for await event in events {
-                if Task.isCancelled { break }
+                await self.waitForSnapshotApplication()
+                if Task.isCancelled || self.hasStopped { break }
+                if self.discardedBySnapshotBoundary(event) { continue }
                 await self.handle(event)
             }
+        }
+    }
+
+    private func discardedBySnapshotBoundary(_ event: RemoteEvent) -> Bool {
+        guard let sequence = event.deliverySequence, let delivery = eventDelivery,
+              sequence <= delivery.snapshotBoundarySequence,
+              (event.data["kind"] as? String)?.lowercased() == "stream" else { return false }
+        // The frame may predate capture, follow capture on an older host, or
+        // belong to another incarnation of the same stream ID. Re-fetch.
+        if snapshotRetryTask == nil { requestCatchUp(fullSnapshot: true) }
+        return true
+    }
+
+    private func waitForSnapshotApplication() async {
+        while pendingSnapshotRevision != nil, !hasStopped, !Task.isCancelled {
+            await withCheckedContinuation { continuation in
+                if pendingSnapshotRevision == nil || hasStopped {
+                    continuation.resume()
+                } else {
+                    snapshotWaiters.append(continuation)
+                }
+            }
+        }
+    }
+
+    private func releaseSnapshotWaiters(for revision: Int? = nil) {
+        if let revision, pendingSnapshotRevision != revision { return }
+        pendingSnapshotRevision = nil
+        let waiters = snapshotWaiters
+        snapshotWaiters.removeAll(keepingCapacity: true)
+        for waiter in waiters { waiter.resume() }
+        if supersededSnapshotNeedsCatchUp {
+            supersededSnapshotNeedsCatchUp = false
+            if !hasStopped { requestCatchUp(fullSnapshot: true) }
         }
     }
 
@@ -1078,7 +1126,10 @@ final class ConversationStore {
         snapshotRetryTask = nil
         snapshotRevision &+= 1
         let requestRevision = snapshotRevision
+        pendingSnapshotRevision = requestRevision
+        defer { releaseSnapshotWaiters(for: requestRevision) }
         let lifecycle = lifecycleRevision
+        var closedStreamEpoch = false
         do {
             var params: [String: Any] = ["key": sessionKey]
             if resumeCursor, forkMessages == nil {
@@ -1089,8 +1140,26 @@ final class ConversationStore {
             let watch = try await client.call(
                 WireProtocol.mSessionWatch,
                 params: params,
-                as: SessionMessagesResponse.self
+                as: SessionMessagesResponse.self,
+                onResponse: { [weak self] in
+                    guard let self, self.lifecycleRevision == lifecycle, !self.hasStopped else { return }
+                    guard self.snapshotRevision == requestRevision else {
+                        // The host may have built this older request later, and
+                        // its discarded baseline can contain newer stream text.
+                        if self.pendingSnapshotRevision == nil {
+                            self.requestCatchUp(fullSnapshot: true)
+                        } else {
+                            self.supersededSnapshotNeedsCatchUp = true
+                        }
+                        return
+                    }
+                    self.eventDelivery?.markSnapshotBoundary()
+                    closedStreamEpoch = true
+                }
             )
+#if DEBUG
+            await beforeSnapshotApplyForTesting?()
+#endif
             try Task.checkCancellation()
             guard !hasStopped, lifecycle == lifecycleRevision,
                   requestRevision == snapshotRevision else { return }
@@ -1098,7 +1167,13 @@ final class ConversationStore {
                 if let current = watch.attention { applyAuthoritativeAttention(current) }
                 if let current = watch.live, current != isLive { isLive = current }
             }
-            applySnapshot(watch)
+            let applied = applySnapshot(watch, updateStaleStreams: closedStreamEpoch)
+            if closedStreamEpoch && !applied {
+                throw RemoteClient.ConnectionError.invalidResponse
+            }
+            // Prompt fetching can take another round trip; events need only wait
+            // for the watch baseline, not for that unrelated request.
+            releaseSnapshotWaiters(for: requestRevision)
             snapshotRetryAttempt = 0
             if isLoading {
                 isLoading = false
@@ -1114,13 +1189,14 @@ final class ConversationStore {
         } catch {
             guard !hasStopped, lifecycle == lifecycleRevision,
                   requestRevision == snapshotRevision, !Task.isCancelled else { return }
-            // 已有缓存时保留画面；空对话遇可恢复错误时退避自愈，不阻断用户操作。
-            if visibleMessages.isEmpty {
+            // Keep cached content visible. A failed decode after closing a
+            // stream epoch must also retry even when the cache is nonempty.
+            if visibleMessages.isEmpty || closedStreamEpoch {
                 if RemoteRecoveryPolicy.classify(error) == .retryable {
                     if loadError != nil {
                         loadError = nil
                     }
-                    if !isLoading {
+                    if visibleMessages.isEmpty && !isLoading {
                         isLoading = true
                     }
                     let delay = RemoteRecoveryPolicy.backoffDuration(attempt: snapshotRetryAttempt)
@@ -1131,7 +1207,7 @@ final class ConversationStore {
                         guard let self, !Task.isCancelled, !self.hasStopped,
                               self.lifecycleRevision == lifecycle else { return }
                         self.snapshotRetryTask = nil
-                        await self.pullSnapshot(client, resumeCursor: resumeCursor)
+                        await self.pullSnapshot(client, resumeCursor: closedStreamEpoch ? false : resumeCursor)
                     }
                 } else {
                     if isLoading {
@@ -1146,14 +1222,20 @@ final class ConversationStore {
         }
     }
 
-    func applySnapshot(_ watch: SessionMessagesResponse) {
+    @discardableResult
+    func applySnapshot(_ watch: SessionMessagesResponse, updateStaleStreams: Bool = false) -> Bool {
         // A normal tail reply may arrive after a newer same-generation live
         // event or warmed page. It must not replace that newer visible tail.
         // Authoritative resets and new generations still replace it.
         if watch.kind != "history_reset", watch.resume != "replay",
            watch.generation > 0, watch.generation == generation,
            max(watch.newestSeq, watch.messages.last?.seq ?? 0) < newestSequence {
-            return
+            // A warmed or independently newer durable tail must not rewind,
+            // but the matching watch still establishes the ephemeral baseline.
+            guard updateStaleStreams else { return false }
+            let drafts = makeStreamingDrafts(from: watch.activeStreams, maxOfficialSeq: max(newestSequence, newestOfficialSeq))
+            if drafts != streamingDrafts { streamingDrafts = drafts }
+            return true
         }
         withBatchedTimelineUpdate {
             let previousGeneration = generation
@@ -1212,6 +1294,7 @@ final class ConversationStore {
                 }
             }
         }
+        return true
     }
 
     func loadEarlier() async {
@@ -1412,7 +1495,13 @@ final class ConversationStore {
         if let raw = event.rawEnvelopeData {
             let expectedSession = sessionKey
             let decoded = await Self.decodeWireEvent(from: raw, expectedSession: expectedSession)
-            guard !hasStopped else { return }
+#if DEBUG
+            await beforeRawEventApplyForTesting?()
+#endif
+            // The watch can start or finish while raw event decoding runs on a
+            // different executor. Recheck the barrier before mutating state.
+            await waitForSnapshotApplication()
+            guard !hasStopped, !Task.isCancelled, !discardedBySnapshotBoundary(event) else { return }
             switch decoded {
             case .resync:
                 requestCatchUp(fullSnapshot: true)
@@ -1923,6 +2012,13 @@ final class ConversationStore {
             let chunk = event.delta ?? ""
             if let idx = streamingDrafts.firstIndex(where: { $0.streamID == sid }) {
                 guard event.rev > streamingDrafts[idx].rev else { return }
+                if let firstRevision = event.firstRev,
+                   (streamingDrafts[idx].rev == Int.max || firstRevision != streamingDrafts[idx].rev + 1) {
+                    // A locally or remotely merged batch straddles our baseline
+                    // (or contains a gap). Its suffix cannot be recovered safely.
+                    requestCatchUp(fullSnapshot: true)
+                    return
+                }
                 var draft = streamingDrafts[idx]
                 if !chunk.isEmpty {
                     draft.text += chunk
@@ -1932,7 +2028,7 @@ final class ConversationStore {
                 draft.complete = draft.complete || event.complete
                 if let timestamp = event.timestamp { draft.timestamp = timestamp }
                 streamingDrafts[idx] = draft
-            } else if event.rev == 1 && !chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            } else if (event.firstRev ?? event.rev) == 1 && !chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let seq = allocateStreamSeq(for: sid)
                 streamingDrafts.append(StreamingDraft(
                     streamID: sid,
@@ -1943,6 +2039,8 @@ final class ConversationStore {
                     complete: event.complete,
                     timestamp: event.timestamp
                 ))
+            } else if event.rev > 1 {
+                requestCatchUp(fullSnapshot: true)
             }
         default:
             break
@@ -1997,6 +2095,7 @@ private nonisolated struct WireStreamEvent: Decodable, Sendable {
     let streamID: String?
     let op: String
     let rev: Int
+    let firstRev: Int?
     let text: String?
     let delta: String?
     let afterSeq: Int?
@@ -2006,6 +2105,7 @@ private nonisolated struct WireStreamEvent: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case streamID = "stream_id"
         case op, rev, text, delta, complete, timestamp
+        case firstRev = "first_rev"
         case afterSeq = "after_seq"
     }
 
@@ -2014,6 +2114,7 @@ private nonisolated struct WireStreamEvent: Decodable, Sendable {
         streamID = container.decodeFlexibleOptionalString(forKey: .streamID)
         op = container.decodeFlexibleString(forKey: .op, default: "")
         rev = container.decodeFlexibleInt(forKey: .rev, default: 0)
+        firstRev = container.contains(.firstRev) ? container.decodeFlexibleInt(forKey: .firstRev) : nil
         text = container.decodeFlexibleOptionalString(forKey: .text)
         delta = container.decodeFlexibleOptionalString(forKey: .delta)
         afterSeq = container.contains(.afterSeq) ? container.decodeFlexibleInt(forKey: .afterSeq) : nil
@@ -2032,6 +2133,7 @@ private nonisolated struct WireStreamEvent: Decodable, Sendable {
         } else {
             self.rev = 0
         }
+        self.firstRev = dict["first_rev"] as? Int
         self.text = dict["text"] as? String
         self.delta = dict["delta"] as? String
         if let after = dict["after_seq"] as? Int {
@@ -2068,6 +2170,7 @@ private nonisolated struct ConversationEventPayload: Decodable, Sendable {
     let streamID: String?
     let op: String?
     let rev: Int?
+    let firstRev: Int?
     let text: String?
     let delta: String?
     let afterSeq: Int?
@@ -2080,6 +2183,7 @@ private nonisolated struct ConversationEventPayload: Decodable, Sendable {
         case message, messages
         case streamID = "stream_id"
         case op, rev, text, delta, complete, timestamp
+        case firstRev = "first_rev"
         case afterSeq = "after_seq"
     }
 
@@ -2106,6 +2210,7 @@ private nonisolated struct ConversationEventPayload: Decodable, Sendable {
         streamID = container.decodeFlexibleOptionalString(forKey: .streamID)
         op = container.decodeFlexibleOptionalString(forKey: .op)
         rev = container.contains(.rev) ? container.decodeFlexibleInt(forKey: .rev) : nil
+        firstRev = container.contains(.firstRev) ? container.decodeFlexibleInt(forKey: .firstRev) : nil
         text = container.decodeFlexibleOptionalString(forKey: .text)
         delta = container.decodeFlexibleOptionalString(forKey: .delta)
         afterSeq = container.contains(.afterSeq) ? container.decodeFlexibleInt(forKey: .afterSeq) : nil
@@ -2119,6 +2224,7 @@ private nonisolated struct ConversationEventPayload: Decodable, Sendable {
             "op": op,
             "stream_id": streamID as Any,
             "rev": rev ?? 0,
+            "first_rev": firstRev as Any,
             "text": text as Any,
             "delta": delta as Any,
             "after_seq": afterSeq as Any,

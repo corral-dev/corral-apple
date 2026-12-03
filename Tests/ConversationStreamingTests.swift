@@ -97,6 +97,79 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertEqual(ordered.retentionDepth.events, 3)
     }
 
+    func testStreamDeliveryTracksRevisionIntervalsAndSnapshotBoundary() async {
+        let channel = "session:codex:s1"
+        let delivery = RemoteEventDelivery(channel: channel)
+        for (rev, chunk) in [(2, "B"), (3, "C")] {
+            _ = delivery.push(RemoteEvent(channel: channel, data: [
+                "kind": "stream", "stream_id": "answer", "op": "delta", "rev": rev, "delta": chunk,
+            ]), size: 16)
+        }
+        let merged = await delivery.next()
+        XCTAssertEqual(merged?.data["first_rev"] as? Int, 2)
+        XCTAssertEqual(merged?.data["rev"] as? Int, 3)
+        XCTAssertEqual(merged?.data["delta"] as? String, "BC")
+
+        _ = delivery.push(RemoteEvent(channel: channel, data: [
+            "kind": "stream", "stream_id": "answer", "op": "clear",
+        ]), size: 16)
+        _ = delivery.push(RemoteEvent(channel: channel, data: ["kind": "attention", "attention": "working"]), size: 16)
+        delivery.markSnapshotBoundary()
+        XCTAssertEqual(delivery.retentionDepth.events, 2)
+        let retainedClear = await delivery.next()
+        XCTAssertEqual(retainedClear?.data["op"] as? String, "clear")
+        let remaining = await delivery.next()
+        XCTAssertEqual(remaining?.data["kind"] as? String, "attention")
+        XCTAssertLessThanOrEqual(merged?.deliverySequence ?? .max, delivery.snapshotBoundarySequence)
+
+        _ = delivery.push(RemoteEvent(channel: channel, data: [
+            "kind": "stream", "stream_id": "answer", "op": "delta", "rev": 4, "delta": "D",
+        ]), size: 16)
+        delivery.markSnapshotBoundary()
+        _ = delivery.push(RemoteEvent(channel: channel, data: [
+            "kind": "stream", "stream_id": "answer", "op": "delta", "rev": 5, "delta": "E",
+        ]), size: 16)
+        XCTAssertEqual(delivery.retentionDepth.events, 2, "Do not merge across a watch response")
+        delivery.finish()
+    }
+
+    func testRawStreamRevisionIntervalIsDecodedBeforeApplyingDelta() async throws {
+        let key = "codex:raw-interval"
+        let channel = "session:\(key)"
+        let store = ConversationStore(sessionKey: key, client: nil, live: true)
+        store.applySnapshot(try RemoteJSONDecoder.decode(SessionMessagesResponse.self, from: [
+            "messages": [], "generation": 1,
+            "active_streams": [["stream_id": "answer", "rev": 1, "text": "A", "after_seq": 0]],
+        ]))
+        func send(first: Int, last: Int, delta: String) async throws {
+            let raw = try WireMessage.dumps(WireMessage.event(channel: channel, data: [
+                "kind": "stream", "stream_id": "answer", "op": "delta", "first_rev": first,
+                "rev": last, "delta": delta,
+            ]))
+            await store.handle(RemoteEvent(channel: channel, rawEnvelopeData: raw))
+        }
+        try await send(first: 2, last: 3, delta: "BC")
+        XCTAssertEqual(store.streamingDrafts.first?.text, "ABC")
+        try await send(first: 3, last: 4, delta: "CD")
+        XCTAssertEqual(store.streamingDrafts.first?.text, "ABC", "An overlapping batch must not be appended")
+    }
+
+    func testCoalescedStreamStillRespectsSubscriberByteLimit() async {
+        let delivery = RemoteEventDelivery(channel: "session:codex:s1")
+        let first = RemoteEvent(channel: "session:codex:s1", data: [
+            "kind": "stream", "stream_id": "answer", "op": "delta", "rev": 1, "delta": "A",
+        ])
+        let next = RemoteEvent(channel: "session:codex:s1", data: [
+            "kind": "stream", "stream_id": "answer", "op": "delta", "rev": 2, "delta": "B",
+        ])
+        XCTAssertEqual(delivery.push(first, size: RemoteEventDelivery.maxPendingBytes), .enqueued)
+        XCTAssertEqual(delivery.push(next, size: 1), .crossedGap)
+        XCTAssertTrue(delivery.isGapped)
+        let marker = await delivery.next()
+        XCTAssertEqual(marker?.data["resync"] as? Bool, true)
+        delivery.finish()
+    }
+
     func testStreamingLifecycleReconcilesAtomicallyWithoutPollutingCacheOrPrompts() async {
         useIsolatedCacheDir()
         let hostID = "host-stream-\(UUID().uuidString)"

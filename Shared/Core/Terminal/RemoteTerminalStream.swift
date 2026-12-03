@@ -9,6 +9,8 @@ protocol TerminalStreamSink: AnyObject {
     func terminalFeed(_ data: Data)
     func terminalRevealPrompt(_ query: String) -> Bool
     func terminalRevealPrompt(_ query: String, occurrence: Int, total: Int) -> Bool
+    /// Host acknowledged a resize vote; `effectiveGrid` is the winning grid on the host.
+    func terminalResizeSettled(effectiveGrid: TerminalGrid?)
 }
 
 extension TerminalStreamSink {
@@ -16,6 +18,7 @@ extension TerminalStreamSink {
     func terminalRevealPrompt(_ query: String, occurrence: Int, total: Int) -> Bool {
         occurrence == 0 && total == 1 && terminalRevealPrompt(query)
     }
+    func terminalResizeSettled(effectiveGrid: TerminalGrid?) {}
 }
 
 struct TerminalGrid: Equatable, Sendable {
@@ -107,6 +110,7 @@ final class RemoteTerminalStream {
     @ObservationIgnored private var promptNavigation = UUID()
     @ObservationIgnored private var readyHandlerID: UUID?
     @ObservationIgnored private var wanted: TerminalGrid?
+    @ObservationIgnored private var pendingClaim = false
     @ObservationIgnored private var theme: TerminalTheme?
     @ObservationIgnored private var sentGrid: TerminalGrid?
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
@@ -195,20 +199,21 @@ final class RemoteTerminalStream {
         }
     }
 
-    func updateFit(_ grid: TerminalGrid) {
-        if pendingRevealRecover && isInFront() {
+    func updateFit(_ grid: TerminalGrid, claim: Bool = false) {
+        if claim { pendingClaim = true }
+        if pendingRevealRecover && (isInFront() || claim) {
             wanted = grid
             pendingRevealRecover = false
             recover()
             return
         }
         guard wanted != grid else {
-            if attached, grid != sentGrid, resizeTask == nil { scheduleResize() }
+            if attached, (grid != sentGrid || claim), resizeTask == nil { scheduleResize() }
             return
         }
         wanted = grid
         if attached {
-            if grid != sentGrid { scheduleResize() }
+            if grid != sentGrid || claim { scheduleResize() }
         } else if !pendingRevealRecover {
             attachIfReady()
         }
@@ -533,7 +538,7 @@ final class RemoteTerminalStream {
             do { try await Task.sleep(for: delay) }
             catch { return }
             guard !Task.isCancelled, let self, self.isCurrent(mine), self.attached,
-                  self.phase != .ended, let grid = self.wanted, grid != self.sentGrid,
+                  self.phase != .ended, let grid = self.wanted, (grid != self.sentGrid || self.pendingClaim),
                   let client = self.client else { return }
             let operation = TerminalLifecycleQueue.enqueue(client: client, key: self.sessionKey) { [weak self] in
                 await self?.resize(grid, generation: mine, request: resize)
@@ -594,12 +599,24 @@ final class RemoteTerminalStream {
     }
 
     private func resize(_ grid: TerminalGrid, generation mine: UUID, request resize: UUID) async {
+        let claimed = pendingClaim
         for attempt in 0..<4 {
             guard isCurrent(mine), phase != .ended, wanted == grid, resizeGeneration == resize else { return }
             do {
-                try await terminalCall(.resize, params: params(grid), attempt: attempt + 1)
+                let value = try await terminalCall(.resize, params: params(grid, activeOverride: claimed ? true : nil), attempt: attempt + 1)
                 guard isCurrent(mine), phase != .ended, wanted == grid, resizeGeneration == resize else { return }
+                pendingClaim = false
                 sentGrid = grid
+                let effective: TerminalGrid?
+                if let payload = value as? [String: Any],
+                   let cols = payload["cols"] as? Int,
+                   let rows = payload["rows"] as? Int,
+                   cols > 0, rows > 0 {
+                    effective = TerminalGrid(cols: cols, rows: rows)
+                } else {
+                    effective = nil
+                }
+                sink?.terminalResizeSettled(effectiveGrid: effective)
                 return
             } catch {
                 guard isCurrent(mine), phase != .ended, wanted == grid, resizeGeneration == resize else { return }
@@ -613,16 +630,18 @@ final class RemoteTerminalStream {
 
     private func requestResync() { recoverSnapshot(immediately: true) }
 
-    private func terminalCall(_ operation: TerminalDiagnosticOperation, params: [String: Any], attempt: Int) async throws {
+    @discardableResult
+    private func terminalCall(_ operation: TerminalDiagnosticOperation, params: [String: Any], attempt: Int) async throws -> Any? {
         guard let client else { throw CancellationError() }
         let request = UUID(), start = ContinuousClock.now
         traceTerminal(.started, operation: operation, request: request, attempt: attempt)
         do {
-            _ = try await client.call(operation.method, params: params)
+            let value = try await client.call(operation.method, params: params)
             #if DEBUG
             try await inspectionReply?(operation)
             #endif
             traceTerminal(.acknowledged, operation: operation, request: request, attempt: attempt, start: start)
+            return value
         } catch {
             traceTerminal(.failed, operation: operation, request: request, attempt: attempt, start: start, error: error)
             throw error
@@ -639,8 +658,8 @@ final class RemoteTerminalStream {
             durationMs: ms, error: error)
     }
 
-    private func params(_ grid: TerminalGrid) -> [String: Any] {
-        ["key": sessionKey, "cols": grid.cols, "rows": grid.rows, "active": isInFront()]
+    private func params(_ grid: TerminalGrid, activeOverride: Bool? = nil) -> [String: Any] {
+        ["key": sessionKey, "cols": grid.cols, "rows": grid.rows, "active": activeOverride ?? isInFront()]
     }
 
     // MARK: - Events

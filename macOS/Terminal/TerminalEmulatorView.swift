@@ -12,6 +12,7 @@ struct TerminalEmulator: NSViewRepresentable {
     let isFocusedPane: Bool
     let isPresented: Bool
     var usesIdentityBackground = false
+    var textScale: CGFloat = 1
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.conversationScrollReadAction) private var acknowledgeRead
 
@@ -35,7 +36,7 @@ struct TerminalEmulator: NSViewRepresentable {
         }
         host.setIdentityBackgroundEnabled(usesIdentityBackground)
         host.onManualScroll = acknowledgeRead
-        host.updateInterfaceScale(interfaceScale)
+        host.updateScale(interfaceScale: interfaceScale, textScale: textScale)
         host.setPresented(isPresented)
         host.wantsKeyboardFocus = isFocusedPane
     }
@@ -79,7 +80,14 @@ final class TerminalSlot: NSView {
 /// keeping the agent's input row.
 final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
     private var interfaceScale: CGFloat = 1
-    private var baseSize: CGFloat { TerminalAppearance.baseSize * interfaceScale }
+    private var textScale: CGFloat = 1
+    private var pendingScaleClaim = false
+    private var baseSize: CGFloat {
+        TerminalAppearance.scaledBaseSize(interfaceScale: interfaceScale, textScale: textScale)
+    }
+    private var minimumSize: CGFloat {
+        TerminalAppearance.scaledMinimumSize(for: baseSize)
+    }
     private var inset: CGFloat { TerminalAppearance.inset * interfaceScale }
     // The host withdraws votes below 40 × 10 to avoid narrow wraps in shared
     // scrollback. A 220 pt split pane can fit fewer than 40 cols at 13 pt.
@@ -103,6 +111,7 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
     private struct FitGeometry: Equatable {
         let size: CGSize
         let interfaceScale: CGFloat
+        let textScale: CGFloat
         let backingScale: CGFloat?
     }
 
@@ -262,10 +271,13 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
 
-    func updateInterfaceScale(_ value: CGFloat) {
-        let next = min(max(value, 0.8), 1.5)
-        guard next != interfaceScale else { return }
-        interfaceScale = next
+    func updateScale(interfaceScale value: CGFloat, textScale text: CGFloat = 1) {
+        let nextInterface = min(max(value, 0.8), 1.5)
+        let nextText = min(max(text, 0.85), 1.3)
+        guard nextInterface != interfaceScale || nextText != textScale else { return }
+        interfaceScale = nextInterface
+        textScale = nextText
+        if NSApp.isActive && isShown { pendingScaleClaim = true }
         // Layout and the stream's existing fit debounce coalesce repeated keys.
         needsLayout = true
     }
@@ -592,16 +604,21 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
     private func updateFitForLayout() {
         guard isShown, bounds.width > 0, bounds.height > 0, !inLiveResize else { return }
         let geometry = FitGeometry(size: bounds.size, interfaceScale: interfaceScale,
-                                   backingScale: window?.backingScaleFactor)
+                                   textScale: textScale, backingScale: window?.backingScaleFactor)
         let previous = lastLayoutGeometry
         guard previous != geometry else { return }
         lastLayoutGeometry = geometry
         resizeFitTask?.cancel()
         resizeFitTask = nil
+        let scaleChanged = previous.map {
+            $0.interfaceScale != geometry.interfaceScale || $0.textScale != geometry.textScale
+        } ?? false
         // AppKit's live-resize callbacks cover the window edge, not a divider
         // in a fixed window. Keep the native grid drawing in the new clip and
         // coalesce geometry-driven votes and font changes at the pane boundary.
-        if grid != nil, let previous, previous.size != geometry.size {
+        // Scale changes (zoom / text size) vote immediately so RemoteTerminalStream's
+        // debounce alone coalesces repeated shortcut presses.
+        if !scaleChanged, grid != nil, let previous, previous.size != geometry.size {
             resizeFitTask = Task { @MainActor [weak self] in
                 do { try await Task.sleep(for: .milliseconds(90)) }
                 catch { return }
@@ -624,11 +641,14 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
     }
 
     private func fitTerminalToPane() {
+        let claiming = pendingScaleClaim
         let voteChanged = reportFit()
         // The front viewer's new vote will bring a correctly sized snapshot.
         // Fitting the old grid here would shrink then grow the font and request
-        // a redundant snapshot. A background viewer fits the current grid.
-        if !(voteChanged && isInFront) { applyFittingFont(refreshing: true) }
+        // a redundant snapshot. A background viewer fits the current grid; if
+        // the host keeps the existing grid after a vote, `terminalResizeSettled`
+        // applies the updated font.
+        if !(voteChanged && (isInFront || claiming)) { applyFittingFont(refreshing: true) }
     }
 
     // MARK: - Geometry
@@ -668,7 +688,9 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
             cols: cols,
             rows: max(Self.minimumFit.rows, Int(usableHeight / rowCell.height))
         )
-        guard fit != lastReportedFit else { return false }
+        let claim = pendingScaleClaim
+        pendingScaleClaim = false
+        guard fit != lastReportedFit || claim else { return false }
         lastReportedFit = fit
         #if DEBUG
         inspectionFitVotes &+= 1
@@ -679,34 +701,34 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
                               isInFront ? "yes" : "no"))
         }
         #endif
-        stream.updateFit(fit)
+        stream.updateFit(fit, claim: claim)
         return true
     }
 
-    /// Largest size, in half points from the base down to 9 pt, at which
-    /// `cols` fit the pane width.
+    /// Largest size, in half points from the base down to the scaled minimum,
+    /// at which `cols` fit the pane width.
     private func widthFittingFontSize(cols: Int) -> CGFloat {
         let usableWidth = bounds.width - inset * 2 - scrollerReserve
         return TerminalAppearance.widthFittingFontSize(
             cols: cols, usableWidth: usableWidth, baseSize: baseSize,
-            scale: window?.backingScaleFactor
+            minimumSize: minimumSize, scale: window?.backingScaleFactor
         )
     }
 
-    /// Largest size, in half points from the base down to 9 pt, at which the
-    /// host grid fits this pane.
+    /// Largest size, in half points from the base down to the scaled minimum,
+    /// at which the host grid fits this pane.
     private func fittingFontSize(for grid: TerminalGrid) -> CGFloat {
         let usableWidth = bounds.width - inset * 2 - scrollerReserve
         let usableHeight = bounds.height - inset * 2
         var size = baseSize
-        while size > TerminalAppearance.minimumSize {
+        while size > minimumSize {
             let cell = cellSize(for: size)
             if CGFloat(grid.cols) * cell.width <= usableWidth, CGFloat(grid.rows) * cell.height <= usableHeight {
                 break
             }
             size -= 0.5
         }
-        return max(size, TerminalAppearance.minimumSize)
+        return max(size, minimumSize)
     }
 
     /// SwiftTerm resets terminal modes when its font changes, so a change
@@ -783,6 +805,14 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
         #if DEBUG
         inspectionFeedTiming?(started, ProcessInfo.processInfo.systemUptime, data)
         #endif
+    }
+
+    func terminalResizeSettled(effectiveGrid: TerminalGrid?) {
+        // When the host kept the same grid (another viewer won, readonly access,
+        // or the voted grid matched the current size), no resize snapshot arrives.
+        // Re-evaluate the fitting font so zoom/text-size changes still take effect.
+        guard let current = grid, effectiveGrid == nil || effectiveGrid == current else { return }
+        applyFittingFont(refreshing: true)
     }
 
     // MARK: - TerminalViewDelegate
@@ -862,10 +892,22 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
 
 /// Terminal font. Colours live in `TerminalPalette`.
 enum TerminalAppearance {
-    static let baseSize: CGFloat = 13
+    /// Matches Corral Mac's 14 pt reading/conversation typography (SF Mono and
+    /// SF Pro share identical cap-height and x-height at equal point sizes).
+    static let baseSize: CGFloat = 14
     static let minimumSize: CGFloat = 9
     /// Margin between the pane edge and the cell grid.
     static let inset: CGFloat = 6
+
+    static func scaledBaseSize(interfaceScale: CGFloat, textScale: CGFloat = 1) -> CGFloat {
+        ((baseSize * interfaceScale * textScale) * 2).rounded() / 2
+    }
+
+    /// Shrink-to-fit floor scales with zoom so foreign wide grids and narrow
+    /// 40-column splits still track interface zoom instead of freezing at 9 pt.
+    static func scaledMinimumSize(for targetBaseSize: CGFloat) -> CGFloat {
+        max(minimumSize, ((targetBaseSize * 0.8) * 2).rounded() / 2)
+    }
 
     /// Cell size exactly as SwiftTerm computes it (advance of "W", line height
     /// snapped to the backing scale), so a frame of N cells yields N columns.
@@ -881,7 +923,9 @@ enum TerminalAppearance {
         )
     }
 
-    static func widthFittingFontSize(cols: Int, usableWidth: CGFloat, baseSize: CGFloat, scale: CGFloat?) -> CGFloat {
+    static func widthFittingFontSize(cols: Int, usableWidth: CGFloat, baseSize: CGFloat,
+                                     minimumSize: CGFloat = TerminalAppearance.minimumSize,
+                                     scale: CGFloat?) -> CGFloat {
         var size = baseSize
         while size > minimumSize, CGFloat(cols) * cellSize(fontSize: size, scale: scale).width > usableWidth {
             size -= 0.5
@@ -893,14 +937,16 @@ enum TerminalAppearance {
     /// pane vote. Narrow slots start at 40 columns and fit with a smaller font.
     static func fittingGrid(for size: CGSize, interfaceScale: CGFloat = 1) -> TerminalGrid? {
         guard size.width > 0, size.height > 0 else { return nil }
-        let cell = cellSize(fontSize: baseSize * interfaceScale, scale: nil)
+        let targetBase = scaledBaseSize(interfaceScale: interfaceScale)
+        let minSize = scaledMinimumSize(for: targetBase)
+        let cell = cellSize(fontSize: targetBase, scale: nil)
         let cols = Int((size.width - inset * 2 * interfaceScale) / cell.width)
         let rows = Int((size.height - inset * 2 * interfaceScale) / cell.height)
         guard cols >= 20, rows >= 5 else { return nil }
         let votedCols = max(40, cols)
         let rowFontSize = widthFittingFontSize(
             cols: votedCols, usableWidth: size.width - inset * 2 * interfaceScale,
-            baseSize: baseSize * interfaceScale, scale: nil
+            baseSize: targetBase, minimumSize: minSize, scale: nil
         )
         let rowCell = cellSize(fontSize: rowFontSize, scale: nil)
         let votedRows = max(10, Int((size.height - inset * 2 * interfaceScale) / rowCell.height))

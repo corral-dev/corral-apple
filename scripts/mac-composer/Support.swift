@@ -1,2 +1,11 @@
 import SwiftUI
-enum Palette { static let accent = Color.accentColor; static let onAccent = Color.white; static let danger = Color.red }
+enum Palette {
+    static let accent = Color.accentColor
+    static let onAccent = Color.white
+    static let danger = Color.red
+    static let inkPrimary = Color.primary
+    // Diagnostic colours isolate the model glyphs in the window-pixel oracle.
+    static let inkSecondary = CommandLine.arguments.contains("--model-geometry") ? Color.red : Color.secondary
+    static let inkTertiary = CommandLine.arguments.contains("--model-geometry") ? Color.green : Color.secondary
+    static let elevatedCanvas = Color(.windowBackgroundColor)
+}

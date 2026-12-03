@@ -400,7 +400,7 @@ struct ComposerBar: View {
 
             sendButton
         }
-        .interfaceFrame(height: Self.sendVisual)
+        .interfaceFrame(minHeight: Self.sendVisual)
     }
 
     private var effectiveModelKey: String? {
@@ -428,20 +428,20 @@ struct ComposerBar: View {
 
     @ViewBuilder
     private func modelControl(parts: ComposerModelParts) -> some View {
-        let label = HStack(alignment: .firstTextBaseline, spacing: 4 * interfaceScale) {
+        let label = HStack(alignment: .center, spacing: 4 * interfaceScale) {
             Text(verbatim: parts.model)
-                .interfaceFont(.caption.weight(.medium))
+                .interfaceFont(.subheadline.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(Palette.inkSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let effort = parts.effort, !effort.isEmpty {
                 Text(verbatim: "·")
-                    .interfaceFont(.caption)
+                    .interfaceFont(.subheadline)
                     .foregroundStyle(Palette.inkTertiary)
                     .fixedSize()
                 Text(verbatim: effort)
-                    .interfaceFont(.caption.weight(.semibold))
+                    .interfaceFont(.subheadline.weight(.semibold))
                     .foregroundStyle(Palette.inkSecondary)
                     .lineLimit(1)
                     .fixedSize()
@@ -453,7 +453,7 @@ struct ComposerBar: View {
                     .padding(.leading, 1)
             }
         }
-        .padding(.vertical, 4)
+        .interfaceFrame(minHeight: Self.sendVisual)
         .padding(.trailing, Space.xs * interfaceScale)
         .contentShape(Rectangle())
 

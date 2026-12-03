@@ -310,6 +310,70 @@ final class FollowUpQueueStoreTests: XCTestCase {
         XCTAssertTrue(store.queue(forHostID: hostID, sessionKey: sessionKey).isEmpty)
     }
 
+    func testMigrationPreservesEitherQueuesPauseUntilExplicitResume() async {
+        let canonicalKey = "codex:canonical"
+        let idle = FollowUpActivitySnapshot(
+            isWorking: false, hasPendingQuestion: false, isSending: false, isHostReady: true
+        )
+
+        for pauseOldQueue in [true, false] {
+            let store = FollowUpQueueStore(
+                idleSettleDuration: .milliseconds(20),
+                postDispatchHoldDuration: .milliseconds(20)
+            )
+            var dispatched: [String] = []
+            store.backgroundDispatcher = { _, item in
+                dispatched.append(item.text)
+                return .sent
+            }
+            _ = store.enqueue(hostID: hostID, sessionKey: sessionKey, text: "old", images: [], files: [])
+            store.updateSnapshot(idle, hostID: hostID, sessionKey: canonicalKey)
+            _ = store.enqueue(hostID: hostID, sessionKey: canonicalKey, text: "new", images: [], files: [])
+            store.pause(hostID: hostID, sessionKey: pauseOldQueue ? sessionKey : canonicalKey)
+
+            store.migrate(hostID: hostID, from: sessionKey, to: canonicalKey)
+            XCTAssertTrue(store.queue(forHostID: hostID, sessionKey: canonicalKey).isPaused)
+            try? await Task.sleep(for: .milliseconds(80))
+            XCTAssertTrue(dispatched.isEmpty, "Alias migration must not undo a Stop")
+
+            store.resume(hostID: hostID, sessionKey: canonicalKey)
+            for _ in 0..<100 where dispatched.count < 2 {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(dispatched.count, 2)
+            XCTAssertEqual(Set(dispatched), Set(["old", "new"]))
+            XCTAssertTrue(store.queue(forHostID: hostID, sessionKey: canonicalKey).isEmpty)
+        }
+    }
+
+    func testMigrationKeepsUnpausedQueuesEligibleToSend() async {
+        let canonicalKey = "codex:canonical"
+        let store = FollowUpQueueStore(
+            idleSettleDuration: .milliseconds(20),
+            postDispatchHoldDuration: .milliseconds(20)
+        )
+        var dispatched: [String] = []
+        store.backgroundDispatcher = { _, item in
+            dispatched.append(item.text)
+            return .sent
+        }
+        _ = store.enqueue(hostID: hostID, sessionKey: sessionKey, text: "old", images: [], files: [])
+        store.updateSnapshot(
+            FollowUpActivitySnapshot(isWorking: false, hasPendingQuestion: false, isSending: false, isHostReady: true),
+            hostID: hostID, sessionKey: canonicalKey
+        )
+        _ = store.enqueue(hostID: hostID, sessionKey: canonicalKey, text: "new", images: [], files: [])
+
+        store.migrate(hostID: hostID, from: sessionKey, to: canonicalKey)
+        XCTAssertFalse(store.queue(forHostID: hostID, sessionKey: canonicalKey).isPaused)
+        for _ in 0..<100 where dispatched.count < 2 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(dispatched.count, 2)
+        XCTAssertEqual(Set(dispatched), Set(["old", "new"]))
+        XCTAssertTrue(store.queue(forHostID: hostID, sessionKey: canonicalKey).isEmpty)
+    }
+
     func testRecallEditRemoveClearMigrateTokenGuardAndDisconnect() async {
         let store = FollowUpQueueStore(
             idleSettleDuration: .milliseconds(20),

@@ -66,6 +66,7 @@ struct MacPromptsCard: View {
     static let width: CGFloat = 300
     /// Identity of the fixed footer row, which is not a prompt.
     static let latestRowID = "corral-prompts-latest"
+    private static let listBottomID = "corral-prompts-list-bottom"
     /// Over content the card leaves part of the narrow pane visible.
     static let overContentWidthFraction: CGFloat = 0.6
     static let overContentMinimumWidth: CGFloat = 220
@@ -84,6 +85,8 @@ struct MacPromptsCard: View {
     @State private var hoveredID: RichMessage.ID?
     @State private var hoveredLatest = false
     @State private var currentID: RichMessage.ID?
+    @State private var followsLatest = true
+    @State private var userScrolling = false
 
     var body: some View {
         // Collapsed, only the circular bubble button shows (owned by the
@@ -107,21 +110,45 @@ struct MacPromptsCard: View {
                         ForEach(prompts) { prompt in
                             row(prompt).id(prompt.id)
                         }
+                        // Keep the marker in the lazy layout so the final row
+                        // is realized when SwiftUI scrolls to it. Its height plus
+                        // stack spacing matches the original bottom padding.
+                        Color.clear.interfaceFrame(height: Self.rowInset - 2).id(Self.listBottomID)
                     }
                     .nativeOverlayScrollers()
-                    .interfacePadding(Self.rowInset)
+                    .interfacePadding(.horizontal, Self.rowInset)
+                    .interfacePadding(.top, Self.rowInset)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: {
                         if abs(listHeight - $0) >= 0.5 { listHeight = $0 }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
+                .defaultScrollAnchor(.top, for: .alignment)
+                .onScrollPhaseChange { _, phase in
+                    userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    let top = -geometry.contentInsets.top
+                    let bottom = max(top, geometry.contentSize.height - geometry.containerSize.height - geometry.contentInsets.top)
+                    return bottom - geometry.contentOffset.y <= 2
+                } action: { _, atBottom in
+                    if userScrolling { followsLatest = atBottom }
+                }
                 .frame(height: min(max(listHeight, 1), maxListHeight))
-                .task(id: prompts.last?.id) {
+                .task(id: prompts.count) {
+                    followsLatest = true
                     await Task.yield()
-                    guard !Task.isCancelled, let lastID = prompts.last?.id else { return }
-                    // The latest row is a fixed footer outside the scroll view,
-                    // so anchor the newest prompt at the bottom instead.
-                    proxy.scrollTo(lastID, anchor: .bottom)
+                    guard !Task.isCancelled, !prompts.isEmpty else { return }
+                    // The footer is fixed outside the scroll view. Target the
+                    // list's bottom marker, not the last row's edge.
+                    proxy.scrollTo(Self.listBottomID, anchor: .bottom)
+                }
+                .task(id: min(max(listHeight, 1), maxListHeight)) {
+                    await Task.yield()
+                    guard !Task.isCancelled, followsLatest, !prompts.isEmpty else { return }
+                    proxy.scrollTo(Self.listBottomID, anchor: .bottom)
                 }
             }
             // Fixed footer: returns to the latest message, never scrolls away.

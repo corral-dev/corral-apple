@@ -40,7 +40,8 @@ struct MacTerminalPane: View {
                 // Clicks focus the pane through the window's click monitor (MacRootView).
                 TerminalEmulator(host: terminal.view, isFocusedPane: isFocused,
                                  isPresented: isPresented,
-                                 usesIdentityBackground: SessionPresentation.titleIcon(in: session.title) != nil)
+                                 usesIdentityBackground: SessionPresentation.titleIcon(in: session.title) != nil,
+                                 textScale: appModel.sessionTextSize.scale)
                     .chatReadableColumn()
             }
             if isPresented { status }

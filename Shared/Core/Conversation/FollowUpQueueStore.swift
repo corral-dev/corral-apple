@@ -383,7 +383,7 @@ final class FollowUpQueueStore {
         if let oldQueue = queues.removeValue(forKey: oldTarget) {
             if var existing = queues[newTarget] {
                 existing.items.append(contentsOf: oldQueue.items)
-                existing.isPaused = existing.isPaused && oldQueue.isPaused
+                existing.isPaused = existing.isPaused || oldQueue.isPaused
                 queues[newTarget] = existing
             } else {
                 queues[newTarget] = oldQueue

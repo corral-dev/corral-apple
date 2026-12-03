@@ -30,6 +30,8 @@ final class RemoteEventDelivery {
     private var queuedBytes = 0
     private var gapPending = false
     private var dropped = 0
+    private var sequence: UInt64 = 0
+    private(set) var snapshotBoundarySequence: UInt64 = 0
     private var finished = false
     private var waiter: CheckedContinuation<Void, Never>?
     /// Wildcard subscriptions learn the channel from the events they receive so
@@ -49,19 +51,31 @@ final class RemoteEventDelivery {
     private static let outputKindMarker = Data("\"output\"".utf8)
     private static let maxCoalescedTerminalBytes = 256 * 1024
 
-    func push(_ event: RemoteEvent, size: Int) -> Outcome {
+    func push(_ incoming: RemoteEvent, size: Int) -> Outcome {
         guard !finished else { return .terminated }
+        sequence &+= 1
+        let event = incoming.withDeliverySequence(sequence)
         lastChannel = event.channel
         if gapPending {
             dropped += 1
             return .droppedInGap
         }
         if let tail = queue.last,
+           (tail.event.deliverySequence ?? 0) > snapshotBoundarySequence,
            let coalesced = Self.coalescedReplacement(tail: tail, incoming: event, incomingSize: size) {
-            queue[queue.count - 1] = coalesced
-            queuedBytes = max(0, queuedBytes - tail.size + coalesced.size)
+            let nextBytes = max(0, queuedBytes - tail.size + coalesced.size)
+            if nextBytes <= Self.maxPendingBytes {
+                queue[queue.count - 1] = (coalesced.event.withDeliverySequence(sequence), coalesced.size)
+                queuedBytes = nextBytes
+                wake()
+                return .enqueued
+            }
+            queue.removeAll()
+            queuedBytes = 0
+            gapPending = true
+            dropped = 1
             wake()
-            return .enqueued
+            return .crossedGap
         }
         if queue.count >= Self.capacity || (queuedBytes + size > Self.maxPendingBytes && !queue.isEmpty) {
             // A consumer that cannot keep up would only replay a truncated
@@ -77,6 +91,13 @@ final class RemoteEventDelivery {
         queuedBytes += size
         wake()
         return .enqueued
+    }
+
+    /// Close the local delivery epoch at receipt of a watch response. Keep
+    /// queued events for revision-aware reconciliation, but never coalesce an
+    /// event from before the response with one received after it.
+    func markSnapshotBoundary() {
+        snapshotBoundarySequence = sequence
     }
 
     private static func coalescedReplacement(
@@ -172,9 +193,17 @@ final class RemoteEventDelivery {
             return (incoming, incomingSize)
         }
         guard nextOp == "delta" else { return nil }
+        // Retain the revision interval when batching. A later watch snapshot can
+        // fall inside it, in which case appending the whole batch would duplicate
+        // text. Non-contiguous batches must remain separate.
+        guard let previousRevision = flexibleInt(prev["rev"]), previousRevision < Int.max,
+              let nextRevision = flexibleInt(next["rev"]),
+              let nextFirstRevision = flexibleInt(next["first_rev"]) ?? flexibleInt(next["rev"]),
+              nextFirstRevision == previousRevision + 1, nextRevision >= nextFirstRevision else { return nil }
         let chunk = next["delta"] as? String ?? ""
         if prevOp == "delta" {
             var merged = prev
+            merged["first_rev"] = flexibleInt(prev["first_rev"]) ?? previousRevision
             merged["delta"] = (prev["delta"] as? String ?? "") + chunk
             merged["rev"] = next["rev"] ?? prev["rev"]
             merged["complete"] = ((prev["complete"] as? Bool) == true) || ((next["complete"] as? Bool) == true)
@@ -340,10 +369,14 @@ nonisolated enum RemoteEventSizing {
     ///
     /// Retention per subscriber is bounded; a consumer that falls behind reads
     /// one coalesced `resync` marker instead of an unbounded backlog.
-    func subscribe(channel: String) -> AsyncStream<RemoteEvent> {
+    func subscribe(
+        channel: String,
+        onDelivery: ((RemoteEventDelivery) -> Void)? = nil
+    ) -> AsyncStream<RemoteEvent> {
         let id = UUID()
         let delivery = RemoteEventDelivery(channel: channel)
         channelSubscribers[channel, default: [:]][id] = delivery
+        onDelivery?(delivery)
         return AsyncStream(unfolding: {
             await delivery.next()
         }, onCancel: { [weak self] in
@@ -393,6 +426,7 @@ nonisolated enum RemoteEventSizing {
             }
             if let id = header.id, let pending = pendingRequests.removeValue(forKey: id) {
                 pending.timeout.cancel()
+                if header.ok != false { pending.onResponse?() }
                 pending.continuation.resume(returning: box)
                 diagnose(header.ok == false ? .responseRejected : .responseReceived)
             } else {
@@ -433,6 +467,7 @@ nonisolated enum RemoteEventSizing {
             }
             if let id, let pending = pendingRequests.removeValue(forKey: id) {
                 pending.timeout.cancel()
+                if message["ok"] as? Bool != false { pending.onResponse?() }
                 pending.continuation.resume(returning: WireResponseBox(value: message))
                 diagnose(message["ok"] as? Bool == false ? .responseRejected : .responseReceived)
             } else {

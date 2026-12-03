@@ -39,7 +39,11 @@ struct ComposerScreen: View {
 }
 
 @main struct ComposerProbe {
-    @MainActor static func main() {
+    @MainActor static func main() throws {
+        if CommandLine.arguments.contains("--model-geometry") {
+            try ModelGeometryProbe.run()
+            return
+        }
         let inspect = CommandLine.arguments.contains("--inspect")
         NSApplication.shared.setActivationPolicy(inspect ? .accessory : .prohibited)
         let state = ComposerState()

@@ -34,9 +34,10 @@ import Foundation
     func call<T: Decodable & Sendable>(
         _ method: String,
         params: [String: Any] = [:],
-        as type: T.Type
+        as type: T.Type,
+        onResponse: (() -> Void)? = nil
     ) async throws -> T {
-        let box = try await callBox(method, params: params)
+        let box = try await callBox(method, params: params, onResponse: onResponse)
         if let rawData = box.rawData {
             if box.header?.ok == false {
                 if let error = (try? JSONDecoder().decode(WireErrorEnvelope.self, from: rawData))?.callError {
@@ -69,7 +70,8 @@ import Foundation
         _ method: String,
         params: [String: Any],
         plane: PlaneIO? = nil,
-        timeout timeoutSeconds: TimeInterval = 20
+        timeout timeoutSeconds: TimeInterval = 20,
+        onResponse: (() -> Void)? = nil
     ) async throws -> WireResponseBox {
         if state != .ready {
             try await waitForTransientReconnect()
@@ -111,7 +113,7 @@ import Foundation
                     }
                 }
                 // 先登记再发送：低延迟响应可能在 `send` 返回前抵达，反过来会被收包循环丢弃。
-                pendingRequests[requestID] = (continuation, timeout, ObjectIdentifier(target), method)
+                pendingRequests[requestID] = (continuation, timeout, ObjectIdentifier(target), method, onResponse)
                 do {
                     // Encrypt + queue is one ordered step on the plane's single writer;
                     // never hand frames to the socket from separate tasks.
