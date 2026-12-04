@@ -14,7 +14,7 @@ let package = Package(
         .library(name: "Corral", targets: ["Corral"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/x0c/subswap-kit-swift.git", from: "0.1.0"),
+        .package(url: "https://github.com/x0c/subswap-kit-swift.git", from: "0.1.2"),
     ],
     targets: [
         .target(

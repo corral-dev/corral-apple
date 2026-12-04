@@ -415,13 +415,37 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
         efforts = (try? container.decodeIfPresent([String].self, forKey: .efforts)) ?? []
     }
 
-    func effortsForModel(_ modelID: String?) -> [String] {
-        if let modelID,
-           let matched = models.first(where: { $0.id == modelID || $0.id.hasSuffix("/" + modelID) || $0.label == modelID }),
-           !matched.efforts.isEmpty {
-            return matched.efforts
+    private func matchingModel(_ modelID: String?) -> SessionModelOption? {
+        guard let value = modelID?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        if let exact = models.first(where: { $0.id.caseInsensitiveCompare(value) == .orderedSame }) {
+            return exact
         }
+        // Provider-qualified identifiers are exact: identical labels can be
+        // offered by different providers and must not select each other.
+        guard !value.contains("/") else { return nil }
+        let matches = models.filter {
+            $0.id.lowercased().hasSuffix("/" + value.lowercased())
+                || $0.label.caseInsensitiveCompare(value) == .orderedSame
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    func isCurrentModel(_ option: SessionModelOption, currentModel: String? = nil) -> Bool {
+        matchingModel(currentModel ?? self.currentModel)?.id == option.id
+    }
+
+    func effortsForModel(_ modelID: String?) -> [String] {
+        if let matched = matchingModel(modelID) { return matched.efforts }
         return efforts
+    }
+
+    func withSelection(model: String?, effort: String?) -> SessionModelsResponse {
+        let availableEfforts = matchingModel(model)?.efforts ?? efforts
+        return SessionModelsResponse(
+            currentModel: model, currentEffort: effort,
+            canSwitchModel: canSwitchModel, canSwitchEffort: availableEfforts.count > 1,
+            requiresIdle: requiresIdle, models: models, efforts: availableEfforts
+        )
     }
 }
 

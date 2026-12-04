@@ -90,6 +90,22 @@ struct CLIVersionSyncPolicyTests {
         )
     }
 
+    @Test("Restarts local remote daemon only when older or explicitly forced after upgrade")
+    func restartLocalRemoteDecision() {
+        #expect(CLIVersionSyncPolicy.shouldRestartLocalRemote(hostVersion: nil, targetVersion: "1.0.15") == false)
+        #expect(CLIVersionSyncPolicy.shouldRestartLocalRemote(hostVersion: "", targetVersion: "1.0.15") == false)
+        #expect(
+            CLIVersionSyncPolicy.shouldRestartLocalRemote(
+                hostVersion: nil,
+                targetVersion: "1.0.15",
+                forceWhenVersionUnknown: true
+            ) == true
+        )
+        #expect(CLIVersionSyncPolicy.shouldRestartLocalRemote(hostVersion: "1.0.13", targetVersion: "1.0.15") == true)
+        #expect(CLIVersionSyncPolicy.shouldRestartLocalRemote(hostVersion: "1.0.15", targetVersion: "1.0.15") == false)
+        #expect(CLIVersionSyncPolicy.shouldRestartLocalRemote(hostVersion: "1.0.16", targetVersion: "1.0.15") == false)
+    }
+
     @Test("Extracts sentinel-wrapped PATH ignoring shell startup noise")
     func extractsSentinelPath() {
         let noisy = Data(

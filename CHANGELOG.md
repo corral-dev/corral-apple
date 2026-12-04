@@ -6,6 +6,26 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.15 (210) / iPhone 1.0.234 (261)
+
+### English
+
+- Fix an issue where checking for updates could restart the local host service and cause active sessions to disconnect and reconnect.
+- Synchronize confirmed composer model and effort selections with the running session.
+- Keep terminal content visible in narrow split panes by letting text shrink enough to fit the minimum grid.
+- Improve quota rings with consistent sizing and separate indicators for each usage pool, so partial quota availability is visible.
+
+### 简体中文
+
+- 修复检查更新时误重启本地宿主服务、导致会话断联并显示「正在重连」的问题。
+- 输入框的模型与推理档位切换在确认生效后同步显示。
+- 窄分屏中的终端文字会缩小到足以容纳最小网格，尽量保留完整内容。
+- 用量圆环尺寸统一，各额度池分别显示，部分额度暂不可用时也能看清其余额度。
+
+## Mac 1.0.14 (209)
+
+Not published. Its changes ship in Mac 1.0.15 (210).
+
 ## Mac 1.0.13 (208)
 
 ### English

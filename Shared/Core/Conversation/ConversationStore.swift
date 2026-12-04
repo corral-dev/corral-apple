@@ -319,11 +319,15 @@ final class ConversationStore {
             params: params,
             as: SessionSetModelResponse.self
         )
+        guard response.ok else { throw RemoteClient.ConnectionError.invalidResponse }
         if let updatedModel = response.model, !updatedModel.isEmpty {
             sessionModel = updatedModel
         }
         if let updatedEffort = response.reasoningLevel, !updatedEffort.isEmpty {
             sessionReasoningLevel = updatedEffort
+        }
+        if let catalog = modelCatalog {
+            modelCatalog = catalog.withSelection(model: sessionModel, effort: sessionReasoningLevel)
         }
     }
 
@@ -1287,6 +1291,8 @@ final class ConversationStore {
             }
             if let incomingCatalog = watch.modelCatalog, incomingCatalog != modelCatalog {
                 modelCatalog = incomingCatalog
+            } else if watch.modelCatalog == nil, let catalog = modelCatalog {
+                modelCatalog = catalog.withSelection(model: sessionModel, effort: sessionReasoningLevel)
             } else if modelCatalog == nil, supportsSessionModelSwitch, modelCatalogTask == nil {
                 modelCatalogTask = Task { @MainActor [weak self] in
                     defer { self?.modelCatalogTask = nil }

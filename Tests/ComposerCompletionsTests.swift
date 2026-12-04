@@ -51,6 +51,70 @@ final class ComposerCompletionsTests: XCTestCase {
         XCTAssertNil(ComposerModelFormatter.displayText(model: nil, reasoningLevel: nil))
     }
 
+    func testModelChoicesDistinguishProvidersAndRespectEmptyEfforts() {
+        let options = [
+            SessionModelOption(id: "one/shared", label: "shared", efforts: ["high"], provider: "one"),
+            SessionModelOption(id: "two/shared", label: "shared", efforts: [], provider: "two"),
+        ]
+        let catalog = SessionModelsResponse(
+            currentModel: "two/shared", canSwitchModel: true, canSwitchEffort: true,
+            models: options, efforts: ["high"]
+        )
+        XCTAssertFalse(catalog.isCurrentModel(options[0]))
+        XCTAssertTrue(catalog.isCurrentModel(options[1]))
+        XCTAssertEqual(catalog.effortsForModel("two/shared"), [])
+        XCTAssertFalse(catalog.isCurrentModel(options[0], currentModel: "shared"))
+        XCTAssertFalse(catalog.isCurrentModel(options[1], currentModel: "shared"))
+        let switched = catalog.withSelection(model: "one/shared", effort: "high")
+        XCTAssertTrue(switched.isCurrentModel(options[0]))
+        XCTAssertFalse(switched.isCurrentModel(options[1]))
+        XCTAssertEqual(switched.currentEffort, "high")
+    }
+
+    func testSwitchingToAReasoningModelEnablesItsEfforts() {
+        let catalog = SessionModelsResponse(
+            currentModel: "provider/plain", canSwitchModel: true, canSwitchEffort: false,
+            models: [
+                SessionModelOption(id: "provider/plain", label: "plain", efforts: []),
+                SessionModelOption(id: "provider/reasoning", label: "reasoning", efforts: ["low", "high"]),
+            ]
+        )
+        let updated = catalog.withSelection(model: "provider/reasoning", effort: "high")
+        XCTAssertTrue(updated.canSwitchEffort)
+        XCTAssertEqual(updated.effortsForModel(updated.currentModel), ["low", "high"])
+    }
+
+    @MainActor
+    func testConfirmedSwitchUpdatesCachedSelectionAndEfforts() async throws {
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 0, count: 32))
+        _ = client.installPlaneForTesting(isControl: true)
+        client.controlConfirmed = true
+        client.hostCapabilities.sessionModelSwitch = true
+        defer { client.disconnect() }
+        let store = ConversationStore(sessionKey: "pi:fixture", client: client, live: true)
+        let snapshot = try JSONDecoder().decode(SessionMessagesResponse.self, from: Data("""
+        {"messages": [], "model": "one/shared", "reasoning_level": "low",
+         "model_catalog": {"current_model": "one/shared", "current_effort": "low",
+          "can_switch_model": true, "can_switch_effort": true,
+          "models": [{"id":"one/shared", "label":"shared", "efforts":["low","high"]},
+                     {"id":"two/shared", "label":"shared", "efforts":["medium","high"]}],
+          "efforts": ["low","high"]}}
+        """.utf8))
+        _ = store.applySnapshot(snapshot)
+        let operation = Task { try await store.setSessionModel(model: "two/shared", effort: nil) }
+        for _ in 0..<2_000 where !client.pendingRequests.values.contains(where: { $0.method == WireProtocol.mSessionSetModel }) {
+            await Task.yield()
+        }
+        let requestID = try XCTUnwrap(client.pendingRequests.first(where: { $0.value.method == WireProtocol.mSessionSetModel })?.key)
+        client.dispatch(["t": "res", "id": requestID, "ok": true,
+                         "d": ["ok": true, "model": "two/shared", "reasoning_level": "medium"]])
+        try await operation.value
+        XCTAssertEqual(store.sessionModel, "two/shared")
+        XCTAssertEqual(store.modelCatalog?.currentModel, "two/shared")
+        XCTAssertEqual(store.modelCatalog?.currentEffort, "medium")
+        XCTAssertEqual(store.modelCatalog?.effortsForModel("two/shared"), ["medium", "high"])
+    }
+
     func testLargePastePolicyThresholdsAndSequentialNames() {
         XCTAssertFalse(ComposerLargePastePolicy.shouldCollapse("hello world"))
         XCTAssertTrue(ComposerLargePastePolicy.shouldCollapse(String(repeating: "a", count: 8_192)))

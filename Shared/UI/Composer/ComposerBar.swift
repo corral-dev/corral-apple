@@ -404,11 +404,11 @@ struct ComposerBar: View {
     }
 
     private var effectiveModelKey: String? {
-        modelCatalog?.currentModel ?? currentModelRaw
+        currentModelRaw ?? modelCatalog?.currentModel
     }
 
     private var effectiveEffortKey: String? {
-        modelCatalog?.currentEffort ?? currentEffortRaw
+        currentEffortRaw ?? modelCatalog?.currentEffort
     }
 
     private var canOpenModelMenu: Bool {
@@ -520,13 +520,7 @@ struct ComposerBar: View {
     }
 
     private func isCurrentModel(_ option: SessionModelOption) -> Bool {
-        guard let current = effectiveModelKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !current.isEmpty else { return false }
-        let low = current.lowercased()
-        return option.id.lowercased() == low
-            || option.id.lowercased().hasSuffix("/" + low)
-            || option.label.lowercased() == low
-            || ComposerModelFormatter.shortenModel(option.label).lowercased() == ComposerModelFormatter.shortenModel(current).lowercased()
+        modelCatalog?.isCurrentModel(option, currentModel: effectiveModelKey) == true
     }
 
     /// Send, or stop while the assistant runs and nothing is drafted.

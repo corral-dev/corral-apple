@@ -177,8 +177,12 @@ final class MacCLISync {
             let next = Status.synced(version: inspected.snapshot?.version ?? appVersion)
             if status != next { status = next }
             lastCompletedCheckAt = .now
-            if let corralURL {
-                await MacHostCommand.restartLocalRemoteIfOutdated(corral: corralURL, targetVersion: appVersion)
+            if allowMutate, let corralURL {
+                await MacHostCommand.restartLocalRemoteIfOutdated(
+                    corral: corralURL,
+                    targetVersion: appVersion,
+                    forceWhenVersionUnknown: false
+                )
             }
         case .ahead(let cliVersion):
             let next = Status.ahead(cliVersion: cliVersion)
@@ -240,7 +244,11 @@ final class MacCLISync {
             }
             guard isCurrent() else { return }
             if let installed = await MacHostCommand.locateCorral() {
-                await MacHostCommand.restartLocalRemoteIfOutdated(corral: installed, targetVersion: targetVersion)
+                await MacHostCommand.restartLocalRemoteIfOutdated(
+                    corral: installed,
+                    targetVersion: targetVersion,
+                    forceWhenVersionUnknown: true
+                )
                 let post = await MacHostCommand.inspectCorral(corral: installed)
                 guard isCurrent() else { return }
                 let resolvedVersion = post.snapshot?.version ?? targetVersion
@@ -282,7 +290,11 @@ final class MacCLISync {
                 viaVersionFlag: viaVersionFlag
             )
             guard isCurrent() else { return }
-            await MacHostCommand.restartLocalRemoteIfOutdated(corral: corral, targetVersion: targetVersion)
+            await MacHostCommand.restartLocalRemoteIfOutdated(
+                corral: corral,
+                targetVersion: targetVersion,
+                forceWhenVersionUnknown: true
+            )
             let post = await MacHostCommand.inspectCorral(corral: corral)
             guard isCurrent() else { return }
             let resolvedVersion = post.snapshot?.version ?? targetVersion

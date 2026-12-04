@@ -447,7 +447,11 @@ nonisolated enum MacHostCommand {
         }
     }
 
-    static func restartLocalRemoteIfOutdated(corral: URL, targetVersion: String) async {
+    static func restartLocalRemoteIfOutdated(
+        corral: URL,
+        targetVersion: String,
+        forceWhenVersionUnknown: Bool = false
+    ) async {
         guard let output = try? await run(corral, ["remote", "status", "--json"], timeout: 10),
               output.status == 0,
               let data = try? envelopeData(output.stdout) else {
@@ -457,10 +461,13 @@ nonisolated enum MacHostCommand {
         let wanted = (data["wanted"] as? Bool) == true
         guard running, wanted else { return }
         let hostVersion = data["version"] as? String
-        let outdated = hostVersion.flatMap {
-            CLIVersionSyncPolicy.compareVersions($0, targetVersion) == .orderedAscending
-        } ?? true
-        guard outdated else { return }
+        guard CLIVersionSyncPolicy.shouldRestartLocalRemote(
+            hostVersion: hostVersion,
+            targetVersion: targetVersion,
+            forceWhenVersionUnknown: forceWhenVersionUnknown
+        ) else {
+            return
+        }
         _ = try? await run(corral, ["remote", "on", "--force", "--json"], timeout: 30)
     }
 

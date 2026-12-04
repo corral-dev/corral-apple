@@ -26,6 +26,8 @@ Generate the project with `xcodegen generate`, open `Corral.xcodeproj`, select y
 
 Do not commit personal team IDs, provisioning profiles, API-key IDs, issuer IDs, signing keys or device identifiers. Build tools must receive them through local configuration or environment/build settings. If you use App Store Connect authentication, keep the private `.p8` key outside the repository and pass its path locally.
 
+A 2026-12-03 simulator check without a validation bypass stopped at `Validate plug-in “SwiftTermBuildInfoPlugin”` for SwiftTerm 1.99.3; the retained log did not state the underlying reason. A separate SwiftPM shared-core build succeeded for iOS, but did not build the full app or validate that plugin. Treat plugin trust as a possible cause, not a confirmed diagnosis. Recheck the current target, inspect the actual package plugin and full Xcode result, and document a reproducible non-bypass validation route before claiming this app path passes.
+
 Self-hosted APNs must use the same app identity and environment as the client. Without APNs, opening the app still allows live communication with the host; notifications require separate configuration.
 
 ## Verification

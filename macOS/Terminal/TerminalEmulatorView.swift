@@ -86,12 +86,15 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
         TerminalAppearance.scaledBaseSize(interfaceScale: interfaceScale, textScale: textScale)
     }
     private var minimumSize: CGFloat {
-        TerminalAppearance.scaledMinimumSize(for: baseSize)
+        TerminalAppearance.fittingMinimumSize(
+            for: baseSize, usableWidth: bounds.width - inset * 2 - scrollerReserve,
+            scale: window?.backingScaleFactor
+        )
     }
     private var inset: CGFloat { TerminalAppearance.inset * interfaceScale }
     // The host withdraws votes below 40 × 10 to avoid narrow wraps in shared
     // scrollback. A 220 pt split pane can fit fewer than 40 cols at 13 pt.
-    private static let minimumFit = TerminalGrid(cols: 40, rows: 10)
+    private static let minimumFit = TerminalGrid(cols: TerminalAppearance.minimumColumns, rows: 10)
 
     private let terminal: StreamTerminalView
     private(set) weak var stream: RemoteTerminalStream?
@@ -720,15 +723,16 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
     private func fittingFontSize(for grid: TerminalGrid) -> CGFloat {
         let usableWidth = bounds.width - inset * 2 - scrollerReserve
         let usableHeight = bounds.height - inset * 2
+        let floor = minimumSize
         var size = baseSize
-        while size > minimumSize {
+        while size > floor {
             let cell = cellSize(for: size)
             if CGFloat(grid.cols) * cell.width <= usableWidth, CGFloat(grid.rows) * cell.height <= usableHeight {
                 break
             }
             size -= 0.5
         }
-        return max(size, minimumSize)
+        return max(size, floor)
     }
 
     /// SwiftTerm resets terminal modes when its font changes, so a change
@@ -896,6 +900,7 @@ enum TerminalAppearance {
     /// SF Pro share identical cap-height and x-height at equal point sizes).
     static let baseSize: CGFloat = 14
     static let minimumSize: CGFloat = 9
+    static let minimumColumns = 40
     /// Margin between the pane edge and the cell grid.
     static let inset: CGFloat = 6
 
@@ -903,10 +908,12 @@ enum TerminalAppearance {
         ((baseSize * interfaceScale * textScale) * 2).rounded() / 2
     }
 
-    /// Shrink-to-fit floor scales with zoom so foreign wide grids and narrow
-    /// 40-column splits still track interface zoom instead of freezing at 9 pt.
-    static func scaledMinimumSize(for targetBaseSize: CGFloat) -> CGFloat {
-        max(minimumSize, ((targetBaseSize * 0.8) * 2).rounded() / 2)
+    /// Keep the zoom-responsive floor unless it would crop the minimum grid.
+    static func fittingMinimumSize(for targetBaseSize: CGFloat, usableWidth: CGFloat, scale: CGFloat?) -> CGFloat {
+        let scaledFloor = max(minimumSize, ((targetBaseSize * 0.8) * 2).rounded() / 2)
+        return widthFittingFontSize(
+            cols: minimumColumns, usableWidth: usableWidth, baseSize: scaledFloor, scale: scale
+        )
     }
 
     /// Cell size exactly as SwiftTerm computes it (advance of "W", line height
@@ -938,14 +945,15 @@ enum TerminalAppearance {
     static func fittingGrid(for size: CGSize, interfaceScale: CGFloat = 1) -> TerminalGrid? {
         guard size.width > 0, size.height > 0 else { return nil }
         let targetBase = scaledBaseSize(interfaceScale: interfaceScale)
-        let minSize = scaledMinimumSize(for: targetBase)
+        let usableWidth = size.width - inset * 2 * interfaceScale
+        let minSize = fittingMinimumSize(for: targetBase, usableWidth: usableWidth, scale: nil)
         let cell = cellSize(fontSize: targetBase, scale: nil)
-        let cols = Int((size.width - inset * 2 * interfaceScale) / cell.width)
+        let cols = Int(usableWidth / cell.width)
         let rows = Int((size.height - inset * 2 * interfaceScale) / cell.height)
         guard cols >= 20, rows >= 5 else { return nil }
-        let votedCols = max(40, cols)
+        let votedCols = max(minimumColumns, cols)
         let rowFontSize = widthFittingFontSize(
-            cols: votedCols, usableWidth: size.width - inset * 2 * interfaceScale,
+            cols: votedCols, usableWidth: usableWidth,
             baseSize: targetBase, minimumSize: minSize, scale: nil
         )
         let rowCell = cellSize(fontSize: rowFontSize, scale: nil)

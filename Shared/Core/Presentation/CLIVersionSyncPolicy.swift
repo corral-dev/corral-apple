@@ -139,6 +139,24 @@ public nonisolated enum CLIVersionSyncPolicy {
             return .ahead(cliVersion: snapshot.version)
         }
     }
+
+    /// Returns whether an active local remote daemon should be restarted to pick up
+    /// `targetVersion`. When the daemon does not report a version (for example older
+    /// CLIs before `remote status --json` surfaced `version`), only restart if the
+    /// caller just installed or upgraded the CLI (`forceWhenVersionUnknown: true`).
+    public static func shouldRestartLocalRemote(
+        hostVersion: String?,
+        targetVersion: String,
+        forceWhenVersionUnknown: Bool = false
+    ) -> Bool {
+        guard let hostVersion else { return forceWhenVersionUnknown }
+        let trimmed = hostVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let cmp = compareVersions(trimmed, targetVersion) else {
+            return forceWhenVersionUnknown
+        }
+        return cmp == .orderedAscending
+    }
 }
 
 public nonisolated enum HostShellPathPolicy {

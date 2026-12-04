@@ -625,15 +625,21 @@ private struct SessionSplitView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.pageCanvas)
         } else {
-            // Compact width (iPhone) has no side-by-side empty detail column.
-            // Wait briefly before popping to `.sidebar` so a transient 1-frame
-            // layout pass never aborts an in-flight navigation.
+            // The route can outlive its list record after a host-side removal.
+            // Delay just long enough for a concurrent navigation or list update.
+            let missingRouteKey = selection?.key
             Palette.pageCanvas
                 .ignoresSafeArea()
                 .toolbar(.hidden, for: .navigationBar)
-                .task(id: selection?.key) {
+                .task(id: missingRouteKey) {
                     try? await Task.sleep(for: .milliseconds(150))
-                    guard !Task.isCancelled, selection == nil else { return }
+                    guard !Task.isCancelled, selection?.key == missingRouteKey else { return }
+                    if let key = missingRouteKey {
+                        guard feed.listStore.session(for: key) == nil,
+                              pendingNotificationRequest?.sessionKey != key,
+                              missingNotificationKey != key,
+                              PushRegistrar.shared.pendingRequest(for: host.hostID)?.sessionKey != key else { return }
+                    }
                     recoverCompactEmptyDetail()
                 }
         }
