@@ -11,6 +11,24 @@ import Security
 @Observable
 final class HostStore {
     static let shared = HostStore()
+    private nonisolated static let localHostIDKey = "corral.localHostID"
+
+    /// Explicit host ID of the local daemon running on this Mac, independent of
+    /// transient Wi-Fi/VPN IP addresses.
+    nonisolated static var storedLocalHostID: String? {
+        let raw = UserDefaults.standard.string(forKey: localHostIDKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw : nil
+    }
+
+    nonisolated static func setStoredLocalHostID(_ hostID: String?) {
+        let trimmed = hostID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            UserDefaults.standard.set(trimmed, forKey: localHostIDKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: localHostIDKey)
+        }
+    }
     /// Tests use coverage directory: nil means the real Application Support path.
     static var directoryOverride: URL?
     /// File writes go here so pairing/rename never blocks the UI thread.
@@ -246,11 +264,17 @@ nonisolated struct ConnectCandidate: Sendable, Equatable {
     }
 
     /// 局域网不可达时必须尽快失败，绝不能堵死中继抢答。
-    /// 同网直连通常几十毫秒；给 2 秒是为了第一次系统本地网络权限/路由，死地址也让路。
+    /// 本机回环给 6 秒（扛住内存紧张/swap/worker 重启抖动）；局域网给 3 秒；中继 8 秒。
     var timeout: TimeInterval {
-        switch transport {
-        case .local: 2
-        case .relay: 8
+        switch kind {
+        case let .direct(url):
+            if let host = url.host?.lowercased(),
+               host == "127.0.0.1" || host == "::1" || host == "localhost" {
+                return 6
+            }
+            return 3
+        case .relay:
+            return 8
         }
     }
 
@@ -313,8 +337,12 @@ nonisolated extension HostInfo {
         if includeLocal {
             // A host on this very machine is always reachable over loopback, which
             // survives Wi-Fi address changes, VPN churn and interface sleep.
-            if let loopback = SameMachineHost.loopbackHint(for: localHints + [lastLocalHint].compactMap { $0 }) {
+            let allHints = localHints + [lastLocalHint].compactMap { $0 }
+            if let loopback = SameMachineHost.loopbackHint(for: allHints) {
                 appendDirect(from: loopback)
+            } else if HostStore.storedLocalHostID == hostID {
+                let port = LocalHostRecoveryPolicy.extractPort(from: allHints)
+                appendDirect(from: "127.0.0.1:\(port)")
             }
             let loopbacks = result
             result = []

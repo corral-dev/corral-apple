@@ -228,7 +228,9 @@ final class LanDiscoveryTests: XCTestCase {
 
     func testLocalCandidateTimeoutIsTwoSeconds() {
         let candidate = ConnectCandidate(kind: .direct(URL(string: "ws://192.168.1.5:8737")!))
-        XCTAssertEqual(candidate.timeout, 2, accuracy: 0.001)
+        XCTAssertEqual(candidate.timeout, 3, accuracy: 0.001)
+        let loopback = ConnectCandidate(kind: .direct(URL(string: "ws://127.0.0.1:8737")!))
+        XCTAssertEqual(loopback.timeout, 6, accuracy: 0.001)
         let relay = ConnectCandidate(
             kind: .relay(baseURL: URL(string: "wss://relay.example.com")!, hostID: "abc")
         )

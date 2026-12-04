@@ -606,6 +606,9 @@ final class AppModel {
                 access: remote.confirmedAccess,
                 runtimes: remote.hostRuntimes
             )
+            #if os(macOS)
+            MacLocalHostRecovery.shared.noteConnected(hostID: hostID)
+            #endif
         case .connecting, .handshaking, .reconnecting:
             guard connectionState == .connected else {
                 transientDropAt = nil
@@ -644,6 +647,13 @@ final class AppModel {
             stateWatchTask = nil
             if activeTransport != targetTransport { activeTransport = targetTransport }
             if connectionState != .reconnecting { connectionState = .reconnecting }
+            #if os(macOS)
+            MacLocalHostRecovery.shared.noteReconnecting(
+                hostID: hostID,
+                host: hostStore.host(for: hostID),
+                client: remote
+            )
+            #endif
             return
         }
         guard stateWatchTask == nil else { return }

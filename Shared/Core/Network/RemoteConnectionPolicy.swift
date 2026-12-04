@@ -108,8 +108,8 @@ nonisolated enum ForegroundReconnectDecision: Sendable {
 /// 选路本身不做蜂窝/Wi‑Fi 粗分：局域网与中继始终并行抢答，谁快用谁
 /// （蜂窝上也可能经 VLAN/VPN/组网直达开发机）。
 nonisolated enum PathProbeDecision: Sendable {
-    /// 探测 hello 的超时（秒）。远小于正常 RPC 的 20 秒，路断时尽快走重连。
-    static let probeTimeout: TimeInterval = 3
+    /// 探测 hello 的超时（秒）。远小于正常 RPC 的 20 秒，同时给内存紧张/swap 留足余量。
+    static let probeTimeout: TimeInterval = 6
 
     /// 只有控制面 ready 时探测才有意义；其余状态直接交给现有重连管线。
     static func shouldProbe(isReady: Bool) -> Bool {

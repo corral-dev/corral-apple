@@ -106,6 +106,61 @@ struct CLIVersionSyncPolicyTests {
         #expect(CLIVersionSyncPolicy.shouldRestartLocalRemote(hostVersion: "1.0.16", targetVersion: "1.0.15") == false)
     }
 
+    @Test("Local host recovery policy distinguishes worker startup, dead daemon, and wedged daemon")
+    func localHostRecoveryDecisions() {
+        let healthy = LocalHostRecoveryPolicy.parseHealthz(
+            Data(#"{"ok":true,"worker_ready":true,"version":"1.0.16","local_port":8737}"#.utf8)
+        )
+        #expect(healthy == LocalHostRecoveryPolicy.GatewayHealth(ok: true, workerReady: true, version: "1.0.16", localPort: 8737))
+        #expect(
+            LocalHostRecoveryPolicy.decide(healthz: healthy, daemonRunning: nil, daemonWanted: nil, canAttemptRestart: true)
+                == .reconnectOnly
+        )
+
+        let starting = LocalHostRecoveryPolicy.GatewayHealth(ok: true, workerReady: false, version: "1.0.16", localPort: 8737)
+        #expect(
+            LocalHostRecoveryPolicy.decide(healthz: starting, daemonRunning: nil, daemonWanted: nil, canAttemptRestart: true)
+                == .waitForWorkerAndReconnect
+        )
+
+        #expect(
+            LocalHostRecoveryPolicy.decide(healthz: nil, daemonRunning: false, daemonWanted: true, canAttemptRestart: true)
+                == .startDaemon
+        )
+        #expect(
+            LocalHostRecoveryPolicy.decide(healthz: nil, daemonRunning: false, daemonWanted: false, canAttemptRestart: true)
+                == .none
+        )
+        #expect(
+            LocalHostRecoveryPolicy.decide(healthz: nil, daemonRunning: true, daemonWanted: true, canAttemptRestart: true)
+                == .forceRestartWedgedDaemon
+        )
+        #expect(
+            LocalHostRecoveryPolicy.decide(healthz: nil, daemonRunning: true, daemonWanted: true, canAttemptRestart: false)
+                == .none
+        )
+        #expect(LocalHostRecoveryPolicy.extractPort(from: ["203.0.113.5:9999"]) == 9999)
+        #expect(LocalHostRecoveryPolicy.extractPort(from: []) == 8737)
+    }
+
+    @Test("Explicit stored local host ID always prepends loopback candidate with 6s timeout")
+    func storedLocalHostIDPrependsLoopback() {
+        let previous = HostStore.storedLocalHostID
+        defer { HostStore.setStoredLocalHostID(previous) }
+        HostStore.setStoredLocalHostID("host-local-explicit")
+        let host = HostInfo(
+            hostID: "host-local-explicit",
+            name: "Mac",
+            publicKeyHex: String(repeating: "a", count: 64),
+            relayURL: "wss://relay.example.com",
+            localHints: ["203.0.113.42:8737"]
+        )
+        let candidates = host.connectCandidates(includeLocal: true)
+        #expect(candidates.first?.url?.absoluteString == "ws://127.0.0.1:8737")
+        #expect(candidates.first?.timeout == 6)
+        #expect(PathProbeDecision.probeTimeout == 6)
+    }
+
     @Test("Extracts sentinel-wrapped PATH ignoring shell startup noise")
     func extractsSentinelPath() {
         let noisy = Data(

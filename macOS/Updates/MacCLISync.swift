@@ -151,6 +151,10 @@ final class MacCLISync {
         let inspected: (snapshot: CLIStatusSnapshot?, supportsVersionFlag: Bool)
         if let corralURL {
             inspected = await MacHostCommand.inspectCorral(corral: corralURL)
+            if HostStore.storedLocalHostID == nil,
+               let localID = await MacHostCommand.localHostID(corral: corralURL) {
+                HostStore.setStoredLocalHostID(localID)
+            }
         } else {
             inspected = (nil, false)
         }

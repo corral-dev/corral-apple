@@ -6,6 +6,26 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.18 (213)
+
+### English
+
+- Persist the Mac's explicit local host identity so same-machine loopback connections (`127.0.0.1`) remain available across Wi-Fi, VPN, and sleep changes.
+- Increase loopback handshake and foreground probe tolerance to survive memory-pressure jitters without triggering reconnect storms, and automatically probe `/healthz` and revive a stopped or unresponsive local host daemon when stuck reconnecting.
+
+### 简体中文
+
+- 持久化 Mac 本机宿主身份，切换 Wi-Fi、VPN 或休眠唤醒后仍始终直连本机回环地址（`127.0.0.1`）。
+- 放宽本机握手与前台探活容忍度以扛住内存紧张时的短暂抖动；卡在「正在重连」时自动探测 `/healthz` 并自愈拉起已退出或无响应的本地服务。
+
+## Mac 1.0.17 (212)
+
+Not published. Its changes ship in Mac 1.0.18 (213).
+
+## Mac 1.0.16 (211) / iPhone 1.0.235 (262)
+
+Mac 1.0.16 was not published; its changes ship in Mac 1.0.17 (212). iPhone 1.0.235 (262) shipped.
+
 ## Mac 1.0.15 (210) / iPhone 1.0.234 (261)
 
 ### English

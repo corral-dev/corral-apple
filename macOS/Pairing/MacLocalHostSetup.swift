@@ -478,6 +478,24 @@ nonisolated enum MacHostCommand {
         return (data["host_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    static func localRemoteStatus(corral: URL) async -> (running: Bool, wanted: Bool)? {
+        guard let output = try? await run(corral, ["remote", "status", "--json"], timeout: 10),
+              output.status == 0,
+              let data = try? envelopeData(output.stdout) else {
+            return nil
+        }
+        let running = (data["running"] as? Bool) == true
+        let wanted = (data["wanted"] as? Bool) == true
+        return (running, wanted)
+    }
+
+    static func ensureLocalRemoteStarted(corral: URL, force: Bool) async {
+        let args = force
+            ? ["remote", "on", "--force", "--json"]
+            : ["remote", "on", "--json"]
+        _ = try? await run(corral, args, timeout: 30)
+    }
+
     /// Grants only an explicitly chosen local folder, guarded by the host identity.
     static func allowProject(_ folder: URL, hostID: String, corral: URL) async throws -> String {
         let output = try await run(corral, ["remote", "allow-project", folder.path,

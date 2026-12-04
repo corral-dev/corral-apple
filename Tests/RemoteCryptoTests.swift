@@ -197,7 +197,7 @@ final class RemoteCryptoTests: XCTestCase {
         let all = host.connectCandidates(includeLocal: true)
         XCTAssertEqual(all.count, 3)
         XCTAssertEqual(all[0].transport, .local)
-        XCTAssertEqual(all[0].timeout, 2)
+        XCTAssertEqual(all[0].timeout, 3)
         XCTAssertEqual(all[1].transport, .local)
         XCTAssertEqual(all[2].transport, .relay)
         XCTAssertEqual(all[2].timeout, 8)
@@ -214,7 +214,7 @@ final class RemoteCryptoTests: XCTestCase {
         let relay = ConnectCandidate(
             kind: .relay(baseURL: URL(string: "wss://relay.example.com")!, hostID: "abc")
         )
-        XCTAssertEqual(local.timeout, 2)
+        XCTAssertEqual(local.timeout, 6)
         XCTAssertEqual(relay.timeout, 8)
 
         let config = RemoteWebSocketSession.makeConfiguration()
