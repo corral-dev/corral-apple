@@ -1743,6 +1743,9 @@ final class ConversationStore {
     }
 
     private func applyAttention(from data: [String: Any]) {
+        if let liveFlag = data["live"] as? Bool, liveFlag != isLive {
+            isLive = liveFlag
+        }
         let raw = ((data["attention"] as? String) ?? "none")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()

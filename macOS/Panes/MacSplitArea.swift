@@ -8,6 +8,7 @@ struct MacSplitArea: View {
     @Environment(MacWorkspace.self) private var workspace
     let feed: HostSessionFeed
     var autoFocusKey: String?
+    var emptyContent: (() -> AnyView)? = nil
 
     /// Debounced floating-sidebar inset used only for `WindowMinimumWidthKey`.
     /// Updating `@State` on every pixel of a sidebar divider drag invalidated
@@ -26,8 +27,14 @@ struct MacSplitArea: View {
         // Closed panes stay drawn in their slots while they fade out. Terminal
         // panes (`shell:` keys) sit in the split like session panes.
         let keys = Self.drawnKeys(workspace.drawnPaneKeys, store: feed.listStore)
-        MacRetainedPanes(keys: keys, feed: feed, autoFocusKey: autoFocusKey)
-            .id(workspace.hostID)
+        Group {
+            if keys.isEmpty, let emptyContent {
+                emptyContent()
+            } else {
+                MacRetainedPanes(keys: keys, feed: feed, autoFocusKey: autoFocusKey)
+                    .id(workspace.hostID)
+            }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.leading.rounded() } action: { next in
             let crossedCollapse = (sidebarInset == 0) != (next == 0)
             if crossedCollapse {

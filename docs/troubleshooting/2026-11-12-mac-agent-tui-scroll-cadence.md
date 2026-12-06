@@ -2,7 +2,7 @@
 
 ## Status and ownership
 
-**Open, intermittent.** The owner reported choppy vertical agent-TUI scrolling compared with iTerm2, then reported it felt smooth again without a scrolling fix being delivered; that improvement is not an established repair. This investigation changes DEBUG diagnostics only — production scrolling, SwiftTerm 1.99.3, mouse semantics, output order and the host's 12 ms maximum batching policy are unchanged. Mac renderer behavior belongs here; a demonstrated shared transport defect would belong in Corral's host, not SessKit's history parser.
+**Open, intermittent.** The owner reported choppy vertical agent-TUI scrolling compared with iTerm2, then reported it felt smooth again without a scrolling fix being delivered; that improvement is not an established repair. This investigation changes DEBUG diagnostics only — production scrolling, SwiftTerm 1.99.3, mouse semantics, output order and the host's 12 ms maximum batching policy are unchanged. Mac renderer behavior belongs here; a demonstrated shared transport defect would belong in Corral's host, not SeshKit's history parser.
 
 ## Correct measurement boundaries
 

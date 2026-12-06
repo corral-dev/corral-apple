@@ -10,7 +10,7 @@ Two OpenCode sessions on the installed host and client:
 
 - `SessionHub.conversation_page(key, limit=200)` returned 120 messages, all `assistant`, **none carrying `text`**.
 - `session_message` for one held 277 `assistant` rows; first content item was `reasoning` in 224, `tool` in 52, `text` in 1. The remaining text sits in a few older turns.
-- `sesskit.parsers.opencode.load_conversation` returns only text-bearing turns (2 messages for that session), so SessKit lost nothing.
+- `seshkit.parsers.opencode.load_conversation` returns only text-bearing turns (2 messages for that session), so SeshKit lost nothing.
 
 Decisive comparison: the **same** projection (120 messages, 0 with text) is produced by the commit before the memory-retention changes and by the current tree. Not a renderer regression.
 

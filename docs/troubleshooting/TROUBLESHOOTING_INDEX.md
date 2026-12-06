@@ -62,4 +62,4 @@
 远程协议、压缩、消息窗口和断线恢复的架构约束见 `https://github.com/corral-dev/corral-tui/blob/main/docs/design/MOBILE_REMOTE_DATA_PLANE_DESIGN.md`。
 - [Simulator markdown table crash](2026-09-14-simulator-markdown-table-rewrite-crash.md): read when the simulator repeatedly reports Corral quitting during Markdown table tests.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

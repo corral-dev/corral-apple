@@ -2,6 +2,24 @@
 
 优化对象是「手机操作 → 连接加密 → 开发机服务 → 会话/历史 → 回手机渲染」整条闭环，不是单页或单次请求平均耗时。界面、数据读取、协议、开发机服务、中继与真机验收可分工，但必须共用用户可感知指标。
 
+
+## 目录
+
+- [1. 产品职责与边界](#1-产品职责与边界)
+- [2. 已知基线与需要重新测量的地方](#2-已知基线与需要重新测量的地方)
+- [3. 建议成立的专项优化小组](#3-建议成立的专项优化小组)
+- [4. 依赖关系与启动顺序](#4-依赖关系与启动顺序)
+- [5. 第一版共同指标（先测量，再锁定数值）](#5-第一版共同指标先测量再锁定数值)
+- [6. 不能作为“优化完成”的替代方案](#6-不能作为优化完成的替代方案)
+- [7. 每个小组的完成定义](#7-每个小组的完成定义)
+- [8. 参考依据](#8-参考依据)
+- [当前建议](#当前建议)
+- [Connection and notification identity corrections (2026-09-30)](#connection-and-notification-identity-corrections-2026-09-30)
+- [Notification-tap navigation](#notification-tap-navigation)
+- [Review verification (2026-09-30)](#review-verification-2026-09-30)
+- [Client diagnostics and Agent workflow (2026-10-05)](#client-diagnostics-and-agent-workflow-2026-10-05)
+- [Creation and input outcome reliability (2026-10-09)](#creation-and-input-outcome-reliability-2026-10-09)
+
 ## 1. 产品职责与边界
 
 ### 1.1 用户真正购买的结果
@@ -413,4 +431,4 @@ Validation: 362 portable Core tests pass, including a real ConversationStore pol
 
 Delivery: shared source `6965329` is pushed/tagged as iPhone 1.0.138 (148) and Mac 0.3.60 (64). AppShelf release 227 holds the signature/profile-verified iPhone artifact at the internal install page; paired-device installation/launch failed independently with `device_unavailable`. Mac 0.3.60 is installed from the signed universal export and the actual process is ready over local control with data attached after the CLI 0.24.276 host restart. This proves installation/connectivity, not physical New Session or receipt-error interaction. Distribution follow-up is tracked in [Mac distribution](MACOS_CLIENT_DESIGN.md#distribution-and-software-updates).
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

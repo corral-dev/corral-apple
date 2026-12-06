@@ -70,7 +70,7 @@ final class Pane: NSView {
     var candidate: Candidate = .a
     var localMessages: [String] = []
     static let names = ["重做会话分屏顶栏", "修复断线后的会话恢复", "审查客户端发布流程", "优化长对话的阅读体验"]
-    static let projects = ["Corral", "Relay", "SessKit", "Corral"]
+    static let projects = ["Corral", "Relay", "SeshKit", "Corral"]
     static let runtimes = ["claude", "codex", "opencode", "pi"]
 
     init(index: Int, owner: Study) {

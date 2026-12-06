@@ -6,9 +6,9 @@ Lifecycle repair delivered in iPhone/iPad 1.0.210 (222), 2026-11-02; physical sc
 
 ## Symptom and ownership
 
-The iPhone session list shows the latest Claude reply, but opening that session shows the completed empty state — no loading spinner, no tool-only activity group. Report captured on Corral 1.0.209 (221), host Corral 0.24.357 with SessKit 0.2.21.
+The iPhone session list shows the latest Claude reply, but opening that session shows the completed empty state — no loading spinner, no tool-only activity group. Report captured on Corral 1.0.209 (221), host Corral 0.24.357 with SeshKit 0.2.21.
 
-SessKit owns native history decoding; Corral owns remote projection and client lifecycle/presentation. Do not patch SessKit or delete history merely because the detail is empty: this incident's source, remote projection and production Swift message decoder all retain the missing text.
+SeshKit owns native history decoding; Corral owns remote projection and client lifecycle/presentation. Do not patch SeshKit or delete history merely because the detail is empty: this incident's source, remote projection and production Swift message decoder all retain the missing text.
 
 ## Verified evidence
 

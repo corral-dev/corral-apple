@@ -277,6 +277,7 @@ struct MacRootView: View {
                 .toolbar { detailToolbar }
         }
         .navigationSplitViewStyle(.balanced)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacMouseNavigation { step in
             Task { await workspace.navigateHistory(by: step) }
         })
@@ -390,8 +391,8 @@ struct MacRootView: View {
             }
         }
         .sheet(isPresented: $showSearch) {
-            MacFulltextSearch(onOpen: { key in
-                try await workspace.openSearchResult(key)
+            MacFulltextSearch(onOpen: { key, target in
+                try await workspace.openSearchResult(key, target: target)
             }, state: workspace.navigation.host.search)
             .modifier(MacZoomContent())
         }
@@ -438,23 +439,29 @@ struct MacRootView: View {
     @ViewBuilder
     private var detailContent: some View {
         if let feed, workspace.hasDrawnPanes {
-            MacSplitArea(feed: feed, autoFocusKey: autoFocusKey)
-                .id(feed.host.hostID)
-        } else {
-            let hasNoSessions = feed?.listStore.windowSessions.isEmpty == true
-            ContentUnavailableView {
-                Label(
-                    hasNoSessions ? "mac.detail.empty_host.title" : "mac.detail.empty.title",
-                    systemImage: hasNoSessions ? "plus.bubble" : "rectangle.split.2x1"
-                )
-            } actions: {
-                Button("sessions.new") { startNewSession() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canCreateSession)
+            MacSplitArea(feed: feed, autoFocusKey: autoFocusKey) {
+                AnyView(emptyDetailView)
             }
-            .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(.systemGroupedBackground))
+            .id(feed.host.hostID)
+        } else {
+            emptyDetailView
         }
+    }
+
+    private var emptyDetailView: some View {
+        let hasNoSessions = feed?.listStore.windowSessions.isEmpty == true
+        return Color(.systemGroupedBackground)
+            .overlay {
+                MacEmptyWorkspaceView(
+                    hasNoSessions: hasNoSessions,
+                    canCreateSession: canCreateSession,
+                    showQuotasAction: subswapPluginAvailable,
+                    onNewSession: startNewSession,
+                    onSearch: { showSearch = true },
+                    onShowQuotas: { showQuotas = true }
+                )
+                .opacity(showNewSession || showSearch || showQuotas ? 0 : 1)
+            }
     }
 
     private var focusedAgentPaneMode: MacWorkspace.PaneMode? {
@@ -584,7 +591,7 @@ struct MacRootView: View {
                     }
                 }
             } label: {
-                Label("mac.pane.add", systemImage: "rectangle.split.2x1")
+                Label("mac.pane.add", systemImage: "plus.rectangle.on.rectangle")
             }
             .help(Text("mac.pane.add.help"))
             .disabled(!canCreateSession)
@@ -602,12 +609,6 @@ struct MacRootView: View {
                 }
                 .help(Text("quotas.title"))
             }
-            Button {
-                openWindow(id: "settings")
-            } label: {
-                Label("mac.settings.open", systemImage: "gearshape")
-            }
-            .help(Text("mac.settings.open"))
         }
     }
 
@@ -978,6 +979,165 @@ struct MacRootView: View {
         } catch {
             pairingError = ConnectionFailureMessage.text(for: error)
         }
+    }
+}
+
+/// Calm, centered empty state for the detail workspace when no pane is open.
+private struct MacEmptyWorkspaceView: View {
+    @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.controlActiveState) private var activeState
+
+    let hasNoSessions: Bool
+    let canCreateSession: Bool
+    let showQuotasAction: Bool
+    let onNewSession: () -> Void
+    let onSearch: () -> Void
+    let onShowQuotas: () -> Void
+
+    private var prominentForeground: Color {
+        activeState == .inactive ? .primary : Palette.onAccent
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            emblem
+                .padding(.bottom, Space.lg * interfaceScale)
+
+            VStack(spacing: Space.sm * interfaceScale) {
+                Text(hasNoSessions ? "mac.detail.empty_host.title" : "mac.detail.empty.title")
+                    .interfaceFont(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Palette.inkHeading)
+                    .multilineTextAlignment(.center)
+
+                Text("mac.detail.empty.description")
+                    .interfaceFont(.subheadline)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(2 * interfaceScale)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 320 * interfaceScale)
+            }
+            .padding(.bottom, Space.xl * interfaceScale)
+
+            Button(action: onNewSession) {
+                HStack(spacing: 6 * interfaceScale) {
+                    Image(systemName: "plus")
+                        .interfaceFont(.system(size: 12, weight: .semibold))
+                    Text("sessions.new")
+                        .interfaceFont(.system(size: 13, weight: .medium))
+                }
+                .padding(.horizontal, Space.sm * interfaceScale)
+                .padding(.vertical, 2 * interfaceScale)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Palette.accent)
+            .foregroundStyle(prominentForeground)
+            .controlSize(.large)
+            .disabled(!canCreateSession)
+
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
+                .frame(width: 248 * interfaceScale, height: 1)
+                .padding(.vertical, Space.xl * interfaceScale)
+
+            VStack(spacing: 2 * interfaceScale) {
+                EmptyWorkspaceActionRow(
+                    icon: "magnifyingglass",
+                    title: "mac.search.title",
+                    shortcut: "⌘F",
+                    action: onSearch
+                )
+                if showQuotasAction {
+                    EmptyWorkspaceActionRow(
+                        icon: "gauge.with.dots.needle.67percent",
+                        title: "quotas.title",
+                        shortcut: "⇧⌘U",
+                        action: onShowQuotas
+                    )
+                }
+            }
+            .frame(width: 248 * interfaceScale)
+        }
+        .padding(Space.xxl * interfaceScale)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var emblem: some View {
+        Group {
+            if let icon = NSApp.applicationIconImage {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 56 * interfaceScale, height: 56 * interfaceScale)
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.14),
+                        radius: 12 * interfaceScale,
+                        y: 4 * interfaceScale
+                    )
+            } else {
+                RoundedRectangle(cornerRadius: Radius.lg * interfaceScale, style: .continuous)
+                    .fill(Palette.accent.opacity(colorScheme == .dark ? 0.16 : 0.1))
+                    .frame(width: 52 * interfaceScale, height: 52 * interfaceScale)
+                    .overlay {
+                        Image(systemName: "rectangle.split.2x1")
+                            .interfaceFont(.system(size: 22, weight: .medium))
+                            .foregroundStyle(Palette.accent)
+                    }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct EmptyWorkspaceActionRow: View {
+    @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    let icon: String
+    let title: LocalizedStringKey
+    let shortcut: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Space.sm * interfaceScale) {
+                Image(systemName: icon)
+                    .interfaceFont(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isHovering ? Palette.inkPrimary : Palette.inkSecondary)
+                    .frame(width: 16 * interfaceScale)
+                Text(title)
+                    .interfaceFont(.system(size: 13))
+                    .foregroundStyle(isHovering ? Palette.inkHeading : Palette.inkSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: Space.sm * interfaceScale)
+                Text(verbatim: shortcut)
+                    .interfaceFont(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .padding(.horizontal, 6 * interfaceScale)
+                    .padding(.vertical, 2 * interfaceScale)
+                    .background(
+                        Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045),
+                        in: RoundedRectangle(cornerRadius: 5 * interfaceScale, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5 * interfaceScale, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.1 : 0.08), lineWidth: 0.5)
+                    )
+            }
+            .padding(.horizontal, Space.sm * interfaceScale)
+            .padding(.vertical, 7 * interfaceScale)
+            .background(
+                Color.primary.opacity(isHovering ? (colorScheme == .dark ? 0.06 : 0.045) : 0),
+                in: RoundedRectangle(cornerRadius: Radius.sm * interfaceScale, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Radius.sm * interfaceScale, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovering)
     }
 }
 

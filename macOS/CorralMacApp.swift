@@ -158,7 +158,7 @@ struct CorralMacApp: App {
         .defaultLaunchBehavior(.presented)
         .windowToolbarStyle(.unified)
         .commands {
-            MacCommands(center: commands)
+            MacCommands(center: commands, settingsState: settingsState)
             MacZoomCommands(zoom: zoom)
             #if CORRAL_DIRECT_DOWNLOAD
             MacUpdateCommands()
@@ -273,7 +273,14 @@ final class MacCommandCenter {
 /// combination stays with the agent in terminal view.
 struct MacCommands: Commands {
     let center: MacCommandCenter
+    let settingsState: MacSettingsState
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    private var isSettingsWindowKey: Bool {
+        guard settingsState.isVisible, let keyWindow = NSApp.keyWindow else { return false }
+        return keyWindow === settingsState.window
+    }
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
@@ -284,9 +291,15 @@ struct MacCommands: Commands {
             Button("sessions.new") { center.newSessionRequest += 1 }
                 .keyboardShortcut("n", modifiers: .command)
                 .disabled(!center.canCreateSession)
-            Button("mac.pane.close") { center.closePaneRequest += 1 }
+            Button("mac.pane.close") {
+                if isSettingsWindowKey {
+                    dismissWindow(id: "settings")
+                } else {
+                    center.closePaneRequest += 1
+                }
+            }
                 .keyboardShortcut("w", modifiers: .command)
-                .disabled(!center.hasFocusedPane)
+                .disabled(!center.hasFocusedPane && !settingsState.isVisible)
             Divider()
             Button("mac.pair_machine") { center.pairRequest += 1 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -374,7 +387,7 @@ private struct MacWindowMinWidthContainer<Content: View>: View {
 
     var body: some View {
         content()
-            .frame(minWidth: minimumWidth, minHeight: 480)
+            .frame(minWidth: minimumWidth, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
             .onPreferenceChange(WindowMinimumWidthKey.self) { required in
                 let next = max(baseMinimumWidth, required)
                 if abs(minimumWidth - next) >= 0.5 { minimumWidth = next }

@@ -3,7 +3,7 @@ import SwiftUI
 /// Pure wave timing and spatial envelope for the focused Mac pane title.
 /// Kept free of SwiftUI views so timing and intensity math can be unit-tested
 /// deterministically.
-enum MacActiveTitleWaveMath {
+nonisolated enum MacActiveTitleWaveMath {
     /// Total loop period: a calm 1.6 s left-to-right sweep followed by a 1.6 s rest.
     static let cycleDuration: TimeInterval = 3.2
     static let sweepDuration: TimeInterval = 1.6
@@ -116,7 +116,7 @@ private struct MacActiveTitleWaveModifier: ViewModifier {
                 content
                     .textRenderer(MacActiveTitleWaveRenderer(sweepProgress: fixedPhase))
             } else if shouldAnimate {
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                TimelineView(MacActiveTitleWaveSchedule(origin: activationDate)) { timeline in
                     let elapsed = max(0, timeline.date.timeIntervalSince(activationDate))
                     let progress = MacActiveTitleWaveMath.sweepProgress(elapsed: elapsed)
                     content
@@ -135,6 +135,46 @@ private struct MacActiveTitleWaveModifier: ViewModifier {
             if state == .key && isActive {
                 activationDate = .now
             }
+        }
+    }
+}
+
+/// Emits 30 Hz ticks only during the active sweep phase and sleeps through the
+/// rest phase with a single settled frame instead of redrawing at 60 FPS idle.
+private nonisolated struct MacActiveTitleWaveSchedule: TimelineSchedule {
+    let origin: Date
+    private static let frameInterval: TimeInterval = 1.0 / 30.0
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> Entries {
+        Entries(origin: origin, current: startDate, lowFrequency: mode == .lowFrequency)
+    }
+
+    nonisolated struct Entries: Sequence, IteratorProtocol {
+        let origin: Date
+        var current: Date
+        let lowFrequency: Bool
+
+        mutating func next() -> Date? {
+            let emitted = current
+            let elapsed = Swift.max(0, emitted.timeIntervalSince(origin))
+            let cycle = MacActiveTitleWaveMath.cycleDuration
+            let sweep = MacActiveTitleWaveMath.sweepDuration
+            let cycleIndex = floor(elapsed / cycle)
+            let cycleStart = origin.addingTimeInterval(cycleIndex * cycle)
+            let sweepEnd = cycleStart.addingTimeInterval(sweep)
+            let nextCycleStart = cycleStart.addingTimeInterval(cycle)
+
+            if lowFrequency {
+                current = nextCycleStart
+                return emitted
+            }
+            if emitted < sweepEnd {
+                let candidate = emitted.addingTimeInterval(frameInterval)
+                current = candidate < sweepEnd ? candidate : sweepEnd
+            } else {
+                current = nextCycleStart
+            }
+            return emitted
         }
     }
 }

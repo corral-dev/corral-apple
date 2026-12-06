@@ -4,7 +4,7 @@
 
 The installed Mac client 0.3.76 (80) crashed at 21:34:43 and 21:35:16 on 2026-10-11; a third 21:45 report has the identical exception and app offsets. The owner confirms the trigger was selecting a sidebar session. Matching arm64 release symbols resolve the main-thread frames to `ChatImageReference.normalize`, `references(in:)`, the image-reference cache and `MessageBubbleView`. The Swift Unicode-scalar assertion is reached through Foundation whitespace trimming.
 
-The parser is shared by iPhone and Mac. Corral owns this image-preview projection; it is not native session-history interpretation and does not belong in SessKit. The TUI does not call this Swift parser.
+The parser is shared by iPhone and Mac. Corral owns this image-preview projection; it is not native session-history interpretation and does not belong in SeshKit. The TUI does not call this Swift parser.
 
 ## Root cause and required behavior
 
@@ -29,4 +29,4 @@ Swift indices follow encoded storage rather than integer grapheme counts; substr
 
 The signed Mac app and DMG have accepted notarization submissions; download/update publication runs through the maintained detached pipeline. Its first tag push classified the private source repository as public because background environment filtering removed the authentication token. Authenticated visibility reports `private=True`; pushing the exact tag through the authenticated hook passes, and the publication resumption reads the hook's token from Keychain in-process. No gate bypass, warning suppression or history rewrite is used. Public export is separately sanitized and scanned with the public profile.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

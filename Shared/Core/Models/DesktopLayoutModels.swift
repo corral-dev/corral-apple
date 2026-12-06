@@ -165,13 +165,20 @@ nonisolated struct FulltextLine: Decodable, Sendable, Hashable {
     let text: String
     /// Highlight ranges as character offsets into `text`.
     let spans: [[Int]]
+    let ts: Double?
+    let msgIndex: Int?
 
-    enum CodingKeys: String, CodingKey { case role, text, spans }
+    enum CodingKeys: String, CodingKey {
+        case role, text, spans, ts
+        case msgIndex = "msg_index"
+    }
 
-    init(role: String, text: String, spans: [[Int]]) {
+    init(role: String, text: String, spans: [[Int]], ts: Double? = nil, msgIndex: Int? = nil) {
         self.role = role
         self.text = text
         self.spans = spans
+        self.ts = ts
+        self.msgIndex = msgIndex
     }
 
     init(from decoder: Decoder) throws {
@@ -179,5 +186,19 @@ nonisolated struct FulltextLine: Decodable, Sendable, Hashable {
         role = container.decodeFlexibleString(forKey: .role)
         text = container.decodeFlexibleString(forKey: .text)
         spans = (try? container.decodeIfPresent([[Int]].self, forKey: .spans)) ?? []
+        ts = container.decodeFlexibleDouble(forKey: .ts)
+        let rawIndex = try? container.decodeIfPresent(Int.self, forKey: .msgIndex)
+        msgIndex = rawIndex
     }
+}
+
+/// Target metadata carried from a full-text search hit into the opened conversation
+/// so the client can scroll directly to the matched message.
+nonisolated struct FulltextJumpTarget: Hashable, Sendable {
+    let line: FulltextLine?
+    let query: String
+}
+
+nonisolated struct LocateMessageResponse: Decodable, Sendable {
+    let seq: Int?
 }

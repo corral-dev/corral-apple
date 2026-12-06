@@ -17,7 +17,7 @@ struct MacTerminalPane: View {
     var onPromptOutcome: (UUID, TerminalPromptOutcome) -> Void = { _, _ in }
 
     @State private var isStarting = false
-    @State private var startAttempted = false
+    @State private var relaunchAttempt = 0
     @State private var startTask: Task<Void, Never>?
     @State private var handledPromptRequest: UUID?
 
@@ -57,6 +57,11 @@ struct MacTerminalPane: View {
             guard isPresented, isReady, needsStart else { return }
             triggerStart()
         }
+        .onChange(of: stream?.phase) { _, phase in
+            if phase == .live {
+                relaunchAttempt = 0
+            }
+        }
         .onChange(of: isPresented) { _, presented in
             if !presented { cancelStart() }
         }
@@ -65,7 +70,7 @@ struct MacTerminalPane: View {
         }
         .onChange(of: session.key) { _, _ in
             cancelStart()
-            startAttempted = false
+            relaunchAttempt = 0
         }
         .onDisappear { cancelStart() }
         .task(id: PaneConnectionKey(sessionKey: session.key, client: appModel.clientIdentity, ready: isPresented && isReady && session.hosted)) {
@@ -109,11 +114,11 @@ struct MacTerminalPane: View {
 
     private var isReadonly: Bool { SessionActionsMenu.isReadonly(access: appModel.connectedAccess) }
 
-    /// Opening the view starts a session that is not running, once. A stream
-    /// that ends before it ever went live is the same opening (stale summary).
+    /// Any stopped or ended session in terminal view auto-resumes natively
+    /// (owner ruling 2026-12-05: no "This session isn't running / Restart" UI).
     private var needsStart: Bool {
-        guard !startAttempted, !isStarting, !isReadonly else { return false }
-        if let stream { return stream.phase == .ended && !sawLive }
+        guard !isStarting, !isReadonly else { return false }
+        if let stream { return stream.phase == .ended }
         return !session.hosted && !session.live
     }
 
@@ -123,34 +128,17 @@ struct MacTerminalPane: View {
         stream == nil && !isStarting && session.live && !session.hosted
     }
 
-    /// Only after the agent ended under an attempted start or while watched:
-    /// relaunching on its own would undo the user's exit. Any other stream
-    /// stays mounted (it reports its grid while attaching), whatever the
-    /// possibly stale list summary says.
-    private var showsRestartPrompt: Bool {
-        guard !isStarting else { return false }
-        if let stream, stream.phase == .ended {
-            return sawLive || startAttempted
-        }
-        return stream == nil && !session.hosted && !session.live && startAttempted
-    }
-
-    /// Everything but a stopped/external pane draws into the emulator, including
-    /// a stream still attaching (it reports its grid while attaching).
+    /// Keep the emulator mounted whenever not running elsewhere or actively restarting.
     private func showsEmulator(_ stream: RemoteTerminalStream) -> Bool {
-        !runsElsewhere && !showsRestartPrompt && !isStarting
+        !runsElsewhere && stream.phase != .ended && !isStarting
     }
 
     @ViewBuilder
     private var status: some View {
         if runsElsewhere {
             runningElsewhereNote
-        } else if isReadonly && !session.hosted && !session.live && stream == nil {
-            notRunningReadonlyNote
-        } else if showsRestartPrompt {
-            restartPrompt
         } else if let stream, !isStarting {
-            if (stream.phase == .connecting && (!hasScreen || !isReady)) || Self.inspectWaiting {
+            if (stream.phase != .live && (!hasScreen || !isReady || stream.phase == .ended)) || Self.inspectWaiting {
                 waitingIndicator
             }
         } else {
@@ -177,12 +165,6 @@ struct MacTerminalPane: View {
         .background(.regularMaterial, in: .rect(cornerRadius: Radius.lg * interfaceScale))
     }
 
-    private var notRunningReadonlyNote: some View {
-        ContentUnavailableView {
-            Label("terminal.not_running.title", systemImage: "terminal")
-        }
-    }
-
     private var runningElsewhereNote: some View {
         ContentUnavailableView {
             Label("terminal.running_elsewhere.title", systemImage: "macwindow.on.rectangle")
@@ -191,36 +173,15 @@ struct MacTerminalPane: View {
         }
     }
 
-    private var restartPrompt: some View {
-        VStack(spacing: Space.md * interfaceScale) {
-            Image(systemName: "terminal")
-                .interfaceFont(.system(size: 34, weight: .regular))
-                .foregroundStyle(.secondary)
-            Text("terminal.not_running.title")
-                .interfaceFont(.headline)
-            Text("terminal.not_running.description")
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button("terminal.restart") { triggerStart(force: true) }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .disabled(isStarting || isReadonly)
-        }
-        .interfacePadding(Space.xxl)
-    }
-
-    private func triggerStart(force: Bool = false) {
-        guard !isStarting, !isReadonly, isPresented, isReady else { return }
-        if force { startAttempted = false }
-        guard force || needsStart else { return }
+    private func triggerStart() {
+        guard !isStarting, !isReadonly, isPresented, isReady, needsStart else { return }
         startTask?.cancel()
         let key = session.key
         let clientID = appModel.clientIdentity
-        // Detached from the SwiftUI `.task` identity because flipping
-        // `startAttempted = true` flips `needsStart` to false.
+        let initialBackoffAttempt = relaunchAttempt
         startTask = Task { @MainActor in
             defer { startTask = nil }
-            await start(key: key, clientID: clientID, force: force)
+            await start(key: key, clientID: clientID, initialBackoffAttempt: initialBackoffAttempt)
         }
     }
 
@@ -229,17 +190,22 @@ struct MacTerminalPane: View {
         startTask = nil
     }
 
-    private func start(key: String, clientID: ObjectIdentifier?, force: Bool) async {
+    private func start(key: String, clientID: ObjectIdentifier?, initialBackoffAttempt: Int) async {
         guard !isStarting, !isReadonly, isPresented, isReady,
               session.key == key, appModel.clientIdentity == clientID else { return }
-        startAttempted = true
         isStarting = true
         defer { isStarting = false }
-        var attempt = 0
+        if initialBackoffAttempt > 0 {
+            let delay = RemoteRecoveryPolicy.backoffDuration(attempt: initialBackoffAttempt - 1)
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, isPresented, isReady, !isReadonly,
+                  session.key == key, appModel.clientIdentity == clientID else { return }
+        }
+        var attempt = initialBackoffAttempt
         while !Task.isCancelled, isPresented, isReady, !isReadonly,
               session.key == key, appModel.clientIdentity == clientID {
-            if !force && ((session.hosted && stream?.phase != .ended) || session.live) {
-                if session.hosted, let client = appModel.client {
+            if session.hosted, stream?.phase != .ended {
+                if let client = appModel.client {
                     workspace.terminals.open(session.key, client: client)
                 }
                 return
@@ -249,33 +215,21 @@ struct MacTerminalPane: View {
                 debugTrace("terminal start attempt \(attempt + 1) failed: \(error)")
                 #endif
                 guard !Task.isCancelled, isPresented, isReady, !isReadonly,
-                      session.key == key, appModel.clientIdentity == clientID else {
-                    startAttempted = false
-                    return
-                }
-                switch RemoteRecoveryPolicy.classify(error) {
-                case .retryable:
-                    let delay = RemoteRecoveryPolicy.backoffDuration(attempt: attempt)
-                    attempt += 1
-                    try? await Task.sleep(for: delay)
-                    continue
-                case .notFound, .permanent:
-                    return
-                }
+                      session.key == key, appModel.clientIdentity == clientID else { return }
+                let delay = RemoteRecoveryPolicy.backoffDuration(attempt: attempt)
+                attempt += 1
+                relaunchAttempt = attempt
+                try? await Task.sleep(for: delay)
+                continue
             }
-            // Closed mid-resume: allow a later reopen to start cleanly instead
-            // of sticking in attempted-but-never-started.
-            guard isPresented, isReady, session.key == key, appModel.clientIdentity == clientID else {
-                startAttempted = false
-                return
-            }
+            guard isPresented, isReady, session.key == key, appModel.clientIdentity == clientID else { return }
+            relaunchAttempt = attempt + 1
             if let client = appModel.client { workspace.terminals.restart(session.key, client: client) }
             #if DEBUG
             debugTrace("terminal started session; phase=\(String(describing: stream?.phase))")
             #endif
             return
         }
-        startAttempted = false
     }
 
     private var isReady: Bool { appModel.connectionState == .connected && appModel.client != nil }

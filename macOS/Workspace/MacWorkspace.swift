@@ -449,7 +449,7 @@ final class MacWorkspace {
 
     /// Search can find history outside the current list window. Resolve and
     /// retain its summary before the split area attempts to render the pane.
-    func openSearchResult(_ key: String) async throws -> Bool {
+    func openSearchResult(_ key: String, target: FulltextJumpTarget? = nil) async throws -> Bool {
         let request = UUID()
         navigation.requestID = request
         guard let session = try await resolveNavigationSession(key), let feed,
@@ -457,6 +457,18 @@ final class MacWorkspace {
         feed.listStore.revealSession(session)
         open(session.key, sessions: feed.listStore.windowSessions, takeKeys: true)
         navigation.reveal(session.key)
+        if let target {
+            let loaded = paneSurfaces.existingEntry(for: session.key)?.store?.visibleMessages ?? []
+            let seq = await FulltextSearchLocator.locateMessageSeq(
+                key: session.key,
+                target: target,
+                client: appModel?.client,
+                loadedMessages: loaded
+            )
+            if let seq, navigation.requestID == request {
+                scrollToPrompt("message-\(seq)", in: session.key)
+            }
+        }
         return true
     }
 

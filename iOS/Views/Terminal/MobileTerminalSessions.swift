@@ -107,6 +107,11 @@ final class MobileTerminalSessions {
                 }
             }
             var attempt = 0
+            if force, let existing = self?.terminals[key], existing.stream.phase == .ended {
+                try? await Task.sleep(for: RemoteRecoveryPolicy.backoffDuration(attempt: 0))
+                guard !Task.isCancelled, let self, let client, self.resumeClients[key] == clientID,
+                      client.state != .disconnected else { return }
+            }
             while !Task.isCancelled, let self, let client,
                   self.resumeClients[key] == clientID, client.state != .disconnected {
                 if !force, let existing = self.terminals[key],
@@ -125,16 +130,9 @@ final class MobileTerminalSessions {
                 } catch {
                     guard !Task.isCancelled, self.resumeClients[key] == clientID,
                           client.state != .disconnected else { return }
-                    switch RemoteRecoveryPolicy.classify(error) {
-                    case .retryable:
-                        let delay = RemoteRecoveryPolicy.backoffDuration(attempt: attempt)
-                        attempt += 1
-                        try? await Task.sleep(for: delay)
-                        continue
-                    case .notFound, .permanent:
-                        self.failedStartKeys.insert(key)
-                        return
-                    }
+                    let delay = RemoteRecoveryPolicy.backoffDuration(attempt: attempt)
+                    attempt += 1
+                    try? await Task.sleep(for: delay)
                 }
             }
         }

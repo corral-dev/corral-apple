@@ -25,7 +25,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "扫描开发机上的配对二维码，把这台手机接到你的电脑。"
+            "value" : "扫描电脑上的配对二维码以连接开发机。"
           }
         }
       }
@@ -42,7 +42,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "同一局域网下直连开发机，不经公共中继。"
+            "value" : "用于在局域网内直连开发机，无需经过公共中继。"
           }
         }
       }

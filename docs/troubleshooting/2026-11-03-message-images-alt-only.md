@@ -2,7 +2,7 @@
 
 ## Status and ownership
 
-Confirmed source-level initialization defect, investigated 2026-11-03; the owner then requested a root fix with regression protection and a Mac release. The initialization repair and native regression tests pass; delivery and physical screen acceptance are recorded separately below. Corral's Apple detail initialization owns this defect, not SessKit, image creation or Markdown syntax. The owner capture shows a Claude assistant reply with image labels (comparison, A1, A2, A3) but no images or loading placeholders.
+Confirmed source-level initialization defect, investigated 2026-11-03; the owner then requested a root fix with regression protection and a Mac release. The initialization repair and native regression tests pass; delivery and physical screen acceptance are recorded separately below. Corral's Apple detail initialization owns this defect, not SeshKit, image creation or Markdown syntax. The owner capture shows a Claude assistant reply with image labels (comparison, A1, A2, A3) but no images or loading placeholders.
 
 ## Initial investigation evidence
 
@@ -26,7 +26,7 @@ Apple documents [`imageURL`](https://developer.apple.com/documentation/foundatio
 
 Reuse the existing `SessionDetailView` draft restoration, `ChatImageLoader` and `ChatImageAttachment`, with the native hosting-test pattern from `Tests/MessageBubbleLayoutTests.swift`. Keep public SwiftUI `@State` and native text attachments; introduce no replacement renderer, controls or navigation. Internal initialization-order repair, not a change to framework semantics: initialize the detail's local collaborators independently of whether its conversation store was injected or created locally. Preserve the container's ownership of loading, watch/unwatch and store lifetime; do not create a second store or restart history subscriptions to obtain a loader. Retain host/session/client isolation, draft restoration and cache behavior.
 
-A regression must mount the real `SessionDetailView` with an injected store — not only parse Markdown or mount `ChatView` with a manually supplied loader — verify inline attachments and host preview loading, then inspect the same message in installed iPhone/iPad and Mac clients. Also cover draft restoration and client replacement, which the early return skips. Do not patch SessKit, rewrite the assistant's references, or weaken the host's message-reference containment check.
+A regression must mount the real `SessionDetailView` with an injected store — not only parse Markdown or mount `ChatView` with a manually supplied loader — verify inline attachments and host preview loading, then inspect the same message in installed iPhone/iPad and Mac clients. Also cover draft restoration and client replacement, which the early return skips. Do not patch SeshKit, rewrite the assistant's references, or weaken the host's message-reference containment check.
 
 ## Implemented repair and verification
 

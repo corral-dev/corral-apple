@@ -1,4 +1,8 @@
+import AppKit
 import SwiftUI
+enum ChatMarkdown {
+    static func applyLinkFont(to _: NSMutableAttributedString, in _: NSRange) {}
+}
 enum Palette {
     static let accent = Color.accentColor
     static let onAccent = Color.white

@@ -2,6 +2,7 @@ import Foundation
 
 public nonisolated enum CLIChannel: String, Codable, Sendable, Equatable {
     case brew
+    case script
     case pipx
     case pip
     case dev

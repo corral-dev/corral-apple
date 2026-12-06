@@ -110,4 +110,4 @@ Public exports replace the private Keychain access-group literal with an adapter
 
 A public-source merge may advance `main` after preparation while retaining exactly the same full Git tree. Resume may push that descendant main, but the release tag and assets remain bound to the original prepared public commit. Verify both ancestry and full tree identity; any changed file still invalidates the prepared public identity. Never rewrite a published tag or retarget prepared application bytes to resolve publication contention.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

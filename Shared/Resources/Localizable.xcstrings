@@ -1645,6 +1645,38 @@
         }
       }
     },
+    "composer.effort_section": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reasoning Effort"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思维链强度"
+          }
+        }
+      }
+    },
+    "composer.expand_pasted_text": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand as text"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开为纯文本"
+          }
+        }
+      }
+    },
     "composer.file_host_unsupported": {
       "extractionState": "manual",
       "localizations": {
@@ -1930,6 +1962,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "粘贴"
+          }
+        }
+      }
+    },
+    "composer.model_section": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型"
           }
         }
       }
@@ -2443,6 +2491,22 @@
         }
       }
     },
+    "hosts.prefer_direct.help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect directly over your local network when reachable, falling back to relay otherwise."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "局域网可达时优先直连，否则自动回退至中继连接。"
+          }
+        }
+      }
+    },
     "hosts.unpair": {
       "extractionState": "manual",
       "localizations": {
@@ -2494,6 +2558,22 @@
         }
       }
     },
+    "mac.detail.empty.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pick a session from the sidebar, or start a new one across Claude, Codex, OpenCode, Cursor, Pi, and Antigravity."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从侧边栏选择一个会话，或在 Claude、Codex、OpenCode、Cursor、Pi 与 Antigravity 中新建会话。"
+          }
+        }
+      }
+    },
     "mac.detail.empty.title": {
       "extractionState": "manual",
       "localizations": {
@@ -2524,6 +2604,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始第一个会话"
+          }
+        }
+      }
+    },
+    "mac.filter.quick.help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cycle filter: Focus (needs attention or recent) → Active (running) → All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "循环切换筛选：专注（待处理或近期）→ 活跃（运行中）→ 全部"
           }
         }
       }
@@ -4089,6 +4185,22 @@
         }
       }
     },
+    "mac.settings.new_session_view.help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat View renders a structured conversation; Agent Terminal attaches directly to the live CLI."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话视图展示结构化消息；助手终端直接接入实时 CLI 界面。"
+          }
+        }
+      }
+    },
     "mac.settings.open": {
       "localizations": {
         "en": {
@@ -4117,6 +4229,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "退出"
+          }
+        }
+      }
+    },
+    "mac.sidebar.empty_filtered.clear": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Filters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除筛选"
+          }
+        }
+      }
+    },
+    "mac.sidebar.empty_filtered.search_all": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Message Text (⌘F)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全文搜索消息 (⌘F)"
+          }
+        }
+      }
+    },
+    "mac.sidebar.empty_filtered.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Matching Sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的会话"
           }
         }
       }
@@ -9755,54 +9915,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "重置为 100%"
-          }
-        }
-      }
-    },
-    "composer.expand_pasted_text": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Expand as text"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展开为纯文本"
-          }
-        }
-      }
-    },
-    "composer.model_section": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "模型"
-          }
-        }
-      }
-    },
-    "composer.effort_section": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reasoning Effort"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "思维链强度"
           }
         }
       }

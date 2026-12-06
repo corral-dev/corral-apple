@@ -2,6 +2,10 @@ import AppKit
 import Observation
 import SwiftUI
 
+enum ChatMarkdown {
+    static func applyLinkFont(to _: NSMutableAttributedString, in _: NSRange) {}
+}
+
 // The fixture substitutes only transport/product inputs, not the native cache.
 @MainActor final class ConversationStore {
     var clientIdentity: ObjectIdentifier? { nil }

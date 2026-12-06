@@ -79,6 +79,7 @@ struct MacSidebarFilters: View {
                     Text(verbatim: quickCountText).monospacedDigit().opacity(0.75)
                 } action: { advanceQuickFilter() }
                 .fixedSize()
+                .help(Text("mac.filter.quick.help"))
                 .accessibilityLabel(Text(LocalizedStringKey(quickFilter.titleKey)))
                 .accessibilityValue(Text(verbatim: quickCountText))
                 .accessibilityIdentifier("corral.filter.attention")

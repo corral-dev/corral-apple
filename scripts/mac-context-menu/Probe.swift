@@ -1,6 +1,10 @@
 import AppKit
 import SwiftTerm
 
+enum ChatMarkdown {
+    static func applyLinkFont(to _: NSMutableAttributedString, in _: NSRange) {}
+}
+
 @MainActor
 private final class SessionMenuHost: NSView, MacSessionContextMenuProviding {
     let sessionName: String

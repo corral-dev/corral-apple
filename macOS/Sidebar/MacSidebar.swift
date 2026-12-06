@@ -22,6 +22,7 @@ struct MacSidebar: View {
     @State private var orderBox = OrderBox()
     @State private var clock = SessionClock()
     @State private var selectedKeys: Set<String> = []
+    @State private var sectionDock = MacSidebarSectionDockState()
     @State private var pendingRevealSerial: Int?
     @State private var acknowledgedRevealSerial = 0
     @State private var revealGuardUntil: Date?
@@ -153,8 +154,6 @@ struct MacSidebar: View {
                 }
                 #endif
             }
-            .searchable(text: Binding(get: { filter }, set: updateFilter), placement: .sidebar,
-                        prompt: Text("mac.sidebar.filter"))
             .onChange(of: hasActiveScope) { _, active in
                 if !active { sectionExpansion.clearFiltered() }
             }
@@ -176,56 +175,10 @@ struct MacSidebar: View {
                 let next = keepingCurrentSession(selectedKeys)
                 if selectedKeys != next { selectedKeys = next }
             }
-            .safeAreaBar(edge: .top, spacing: 0) {
-                MacSidebarFilters(
-                    sessions: sessions,
-                    quickFilter: $quickFilter,
-                    runtimes: $runtimeFilter,
-                    projects: $projectFilter,
-                    hostRuntimes: effectiveHostRuntimes
-                )
-                    .id(feed.host.id)
-                    .modifier(MacZoomContent())
-                    .interfacePadding(.horizontal, Space.md)
-                    .interfacePadding(.vertical, 6)
-            }
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                VStack(spacing: Space.sm * interfaceScale) {
-                    if selectedKeys.count > 1 || workspace.batch.isRunning {
-                        HStack(spacing: Space.sm * interfaceScale) {
-                            if workspace.batch.isRunning {
-                                ProgressView().controlSize(.small)
-                                Text("mac.sessions.progress \(workspace.batch.completed) \(workspace.batch.total)")
-                            } else {
-                                Text("mac.sessions.selected \(selectedKeys.count)")
-                            }
-                            Spacer(minLength: 0)
-                            Menu {
-                                sessionMenu(selectedSessions)
-                            } label: {
-                                Label("mac.sessions.actions", systemImage: "ellipsis.circle")
-                            }
-                            .fixedSize()
-                            .accessibilityIdentifier("corral.session.selection-actions")
-                            .disabled(workspace.batch.isRunning)
-                            Button { clearBatchSelection() } label: {
-                                Label("mac.sessions.clear_selection", systemImage: "xmark")
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .help(Text("mac.sessions.clear_selection"))
-                        }
-                        .interfaceFont(.system(size: 12))
-                        Divider()
-                    }
-                    HStack(spacing: Space.sm * interfaceScale) {
-                        MachineSwitcher(onPair: onPair)
-                        Spacer(minLength: 0)
-                    }
+                if feed.isLoading && sessions.isEmpty || (feed.loadError != nil && sessions.isEmpty) {
+                    sidebarFooter
                 }
-                .modifier(MacZoomContent())
-                .interfacePadding(.horizontal, Space.md)
-                .interfacePadding(.vertical, 12)
             }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -253,6 +206,58 @@ struct MacSidebar: View {
         } else {
             list
         }
+    }
+
+    private var sidebarFooter: some View {
+        VStack(spacing: Space.sm * interfaceScale) {
+            if selectedKeys.count > 1 || workspace.batch.isRunning {
+                HStack(spacing: Space.sm * interfaceScale) {
+                    if workspace.batch.isRunning {
+                        ProgressView().controlSize(.small)
+                        Text("mac.sessions.progress \(workspace.batch.completed) \(workspace.batch.total)")
+                    } else {
+                        Text("mac.sessions.selected \(selectedKeys.count)")
+                    }
+                    Spacer(minLength: 0)
+                    Menu {
+                        sessionMenu(selectedSessions)
+                    } label: {
+                        Label("mac.sessions.actions", systemImage: "ellipsis.circle")
+                    }
+                    .fixedSize()
+                    .accessibilityIdentifier("corral.session.selection-actions")
+                    .disabled(workspace.batch.isRunning)
+                    Button { clearBatchSelection() } label: {
+                        Label("mac.sessions.clear_selection", systemImage: "xmark")
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help(Text("mac.sessions.clear_selection"))
+                }
+                .interfaceFont(.system(size: 12))
+                Divider()
+            }
+            HStack(spacing: Space.sm * interfaceScale) {
+                MachineSwitcher(onPair: onPair)
+                Spacer(minLength: 0)
+                Button {
+                    commands.openSettings()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .interfaceFont(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 28 * interfaceScale, height: 28 * interfaceScale)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .help(Text("mac.settings.open"))
+                .accessibilityLabel(Text("mac.settings.open"))
+            }
+        }
+        .modifier(MacZoomContent())
+        .interfacePadding(.horizontal, Space.md)
+        .interfacePadding(.vertical, 12)
     }
 
     private var sidebarLayout: DesktopLayout {
@@ -290,6 +295,34 @@ struct MacSidebar: View {
         }()
         return ScrollViewReader { proxy in
         VStack(spacing: 0) {
+        MacSidebarHeaderContainer {
+            VStack(spacing: Space.sm * interfaceScale) {
+                MacSidebarSearchField(
+                    text: Binding(get: { filter }, set: updateFilter),
+                    prompt: String(localized: "mac.sidebar.filter"),
+                    onSubmit: {
+                        let candidate = selectedKeys.first(where: { visible.contains($0) }) ?? visible.first
+                        guard let key = candidate else { return }
+                        selectedKeys = [key]
+                        workspace.open(key, sessions: sessions, takeKeys: true)
+                    }
+                )
+                .frame(height: 28 * interfaceScale)
+                MacSidebarFilters(
+                    sessions: sessions,
+                    quickFilter: $quickFilter,
+                    runtimes: $runtimeFilter,
+                    projects: $projectFilter,
+                    hostRuntimes: effectiveHostRuntimes
+                )
+                .id(feed.host.id)
+            }
+            .interfacePadding(.horizontal, Space.md)
+            .interfacePadding(.top, 4)
+            .interfacePadding(.bottom, 8)
+        }
+        Divider()
+            .opacity(0.55)
         List(selection: selectionBinding(for: sections, expanded: expanded)) {
             ForEach(sections) { section in
                 Section(isExpanded: expansion(for: section)) {
@@ -298,26 +331,13 @@ struct MacSidebar: View {
                     }
                 } header: {
                     Button { toggleSection(section) } label: {
-                        HStack(spacing: Space.sm * interfaceScale) {
-                            Text(verbatim: title(for: section))
-                                .interfaceFont(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Palette.inkSecondary)
-                                .fixedSize()
-                            VStack(spacing: 0) {
-                                Divider()
-                                    .overlay(Color(nsColor: .separatorColor).opacity(0.65))
-                            }
-                                .frame(maxWidth: .infinity)
-                            Text(verbatim: section.items.count.formatted())
-                                .interfaceFont(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(Palette.inkTertiary)
-                                .fixedSize()
-                        }
-                        .interfaceFrame(height: MacSidebarMetrics.sectionHeight)
+                        MacSidebarSectionHeaderContent(
+                            title: title(for: section),
+                            count: section.items.count,
+                            interfaceScale: interfaceScale
+                        )
                         // Native headers extend 14 pt beyond session content, independent of text zoom.
                         .padding(.trailing, 14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("corral.date-section.\(section.id)")
@@ -325,6 +345,68 @@ struct MacSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .background(
+            MacSidebarSectionDockBridge(
+                state: sectionDock,
+                descriptors: sections.map {
+                    .init(
+                        id: $0.id,
+                        isPinned: $0.kind == .pinned,
+                        isToday: $0.kind == .bucket(.today),
+                        isExpanded: expanded.contains($0.id),
+                        itemCount: $0.items.count
+                    )
+                },
+                rowHeight: MacSidebarSectionDockStack.baseRowHeight * interfaceScale
+            )
+        )
+        .overlay(alignment: .top) {
+            MacSidebarSectionDockStack(
+                edge: .top,
+                sections: dockedSections(for: sectionDock.topIDs, from: sections),
+                title: title(for:),
+                interfaceScale: interfaceScale,
+                onJump: jumpToSection(_:)
+            )
+        }
+        .overlay(alignment: .bottom) {
+            MacSidebarSectionDockStack(
+                edge: .bottom,
+                sections: dockedSections(for: sectionDock.bottomIDs, from: sections),
+                title: title(for:),
+                interfaceScale: interfaceScale,
+                onJump: jumpToSection(_:)
+            )
+        }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            sidebarFooter
+        }
+        .overlay {
+            if sections.isEmpty && hasActiveScope {
+                ContentUnavailableView {
+                    Label("mac.sidebar.empty_filtered.title", systemImage: "line.3.horizontal.decrease.circle")
+                } actions: {
+                    VStack(spacing: Space.xs * interfaceScale) {
+                        Button("mac.sidebar.empty_filtered.clear") {
+                            updateFilter("")
+                            quickFilter = .all
+                            runtimeFilter.removeAll()
+                            projectFilter.removeAll()
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.primary)
+                        if !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("mac.sidebar.empty_filtered.search_all") {
+                                commands.searchRequest += 1
+                            }
+                            .buttonStyle(.borderless)
+                            .interfaceFont(.caption)
+                        }
+                    }
+                }
+                .controlSize(.small)
+            }
+        }
         .contextMenu(forSelectionType: String.self) { keys in
             sessionMenu(orderedSessions(for: keys))
         }
@@ -694,6 +776,27 @@ struct MacSidebar: View {
 
     private func toggleSection(_ section: DesktopSidebarProjection.Section) {
         expansion(for: section).wrappedValue.toggle()
+    }
+
+    private func dockedSections(
+        for ids: [String],
+        from sections: [DesktopSidebarProjection.Section]
+    ) -> [DesktopSidebarProjection.Section] {
+        guard !ids.isEmpty else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, $0) })
+        return ids.compactMap { byID[$0] }
+    }
+
+    private func jumpToSection(_ section: DesktopSidebarProjection.Section) {
+        let wasExpanded = expansion(for: section).wrappedValue
+        if !wasExpanded {
+            sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                sectionDock.scrollToSection(section.id)
+            }
+        } else {
+            sectionDock.scrollToSection(section.id)
+        }
     }
 
     private func expansion(for section: DesktopSidebarProjection.Section) -> Binding<Bool> {
@@ -1237,6 +1340,155 @@ private struct MacSidebarFocusBridge: View {
     }
 }
 
+
+/// Ensures the sidebar header (search field + quick filters) always begins
+/// below `window.contentLayoutRect.maxY` (the bottom of the traffic lights and
+/// unified toolbar), even on macOS 27 where full-height sidebars start at y = 0.
+private struct MacSidebarHeaderContainer<Content: View>: View {
+    @State private var titlebarClearance: CGFloat = 0
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .padding(.top, titlebarClearance)
+            .background {
+                TitlebarClearanceProbe { clearance in
+                    if abs(titlebarClearance - clearance) >= 0.5 {
+                        titlebarClearance = clearance
+                    }
+                }
+            }
+    }
+}
+
+private struct TitlebarClearanceProbe: NSViewRepresentable {
+    let onChange: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.onChange = onChange
+        nsView.measure()
+    }
+
+    final class ProbeView: NSView {
+        var onChange: ((CGFloat) -> Void)?
+        private var lastReported: CGFloat = -1
+        nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil {
+                for token in observers { NotificationCenter.default.removeObserver(token) }
+                observers.removeAll()
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            for token in observers { NotificationCenter.default.removeObserver(token) }
+            observers.removeAll()
+            guard let window else { return }
+            let names: [Notification.Name] = [
+                NSWindow.didResizeNotification,
+                NSWindow.didEnterFullScreenNotification,
+                NSWindow.didExitFullScreenNotification,
+                NSWindow.didChangeScreenNotification,
+            ]
+            for name in names {
+                observers.append(
+                    NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.measure() }
+                    }
+                )
+            }
+            DispatchQueue.main.async { [weak self] in self?.measure() }
+        }
+
+        override func layout() {
+            super.layout()
+            measure()
+        }
+
+        func measure() {
+            guard let window, bounds.height > 0 else { return }
+            let topInWindow = convert(bounds, to: nil).maxY
+            let layoutTop = window.contentLayoutRect.maxY
+            let clearance = max(0, (topInWindow - layoutTop).rounded())
+            guard abs(clearance - lastReported) >= 0.5 else { return }
+            lastReported = clearance
+            DispatchQueue.main.async { [weak self] in
+                self?.onChange?(clearance)
+            }
+        }
+
+        deinit {
+            for token in observers { NotificationCenter.default.removeObserver(token) }
+        }
+    }
+}
+
+/// Native AppKit sidebar search field placed inside the sidebar header bar.
+/// Avoids macOS 27's `.searchable(placement: .sidebar)` collision with the
+/// unified titlebar traffic lights and sidebar toolbar buttons.
+private struct MacSidebarSearchField: NSViewRepresentable {
+    @Environment(\.interfaceScale) private var interfaceScale
+    @Binding var text: String
+    let prompt: String
+    var onSubmit: () -> Void = {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = prompt
+        field.delegate = context.coordinator
+        field.controlSize = .regular
+        field.font = .systemFont(ofSize: 13 * interfaceScale)
+        field.sendsSearchStringImmediately = true
+        field.sendsWholeSearchString = false
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        context.coordinator.parent = self
+        if field.placeholderString != prompt { field.placeholderString = prompt }
+        let targetFont = NSFont.systemFont(ofSize: 13 * interfaceScale)
+        if field.font != targetFont { field.font = targetFont }
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: MacSidebarSearchField
+
+        init(parent: MacSidebarSearchField) { self.parent = parent }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSSearchField else { return }
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                parent.onSubmit()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                if !parent.text.isEmpty {
+                    parent.text = ""
+                }
+                control.window?.makeFirstResponder(nil)
+                return true
+            }
+            return false
+        }
+    }
+}
+
 /// Paired-machine switcher at the bottom of the sidebar: current machine over
 /// its live connection route, every other paired machine and pairing.
 struct MachineSwitcher: View {
@@ -1262,18 +1514,30 @@ struct MachineSwitcher: View {
             Button("mac.pair_machine", action: onPair)
             Button("mac.machine_settings") { commands.openSettings(pane: .machines) }
         } label: {
-            HStack(spacing: Space.sm * interfaceScale) {
-                MachineIconTile(size: 26)
+            HStack(spacing: 6 * interfaceScale) {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .interfaceFrame(width: 32, height: 32)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1 * interfaceScale) {
-                    Text(verbatim: appModel.selectedHost?.displayName ?? "")
-                        .interfaceFont(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    HStack(spacing: 4 * interfaceScale) {
+                        Text(verbatim: appModel.selectedHost?.displayName ?? "")
+                            .interfaceFont(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .interfaceFont(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
                     ConnectionBanner(state: appModel.connectionState, transport: appModel.activeTransport)
                 }
             }
             .contentShape(Rectangle())
         }
+        .fixedSize(horizontal: true, vertical: false)
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)

@@ -4,10 +4,9 @@
 Started by ``capture.py`` with a disposable ``HOME`` and state directories; it
 never reads the developer's real assistant history, pairing state, tmux panes
 or relay. It writes native-format history files for Claude Code, Codex and Pi,
-creates a fresh host identity, mints a pairing code, prints one JSON line with
-the pairing link and session keys, then serves until terminated.
-
-Run with the CLI's Python environment and ``cli/src`` on ``PYTHONPATH``.
+uses the pure-Rust ``corral`` CLI to create a fresh host identity, mints a
+pairing code, prints one JSON line with the pairing link and session keys, then
+serves via ``corral serve`` until terminated.
 """
 
 from __future__ import annotations
@@ -15,6 +14,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -22,12 +24,13 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Isolation is set by the caller before this interpreter starts, because SessKit
-# resolves runtime history paths from HOME at import time. Refuse to run otherwise.
+# Isolation is set by the caller before this interpreter starts, because runtimes
+# resolve history paths from HOME. Refuse to run otherwise.
 _REQUIRED_ENV = ("HOME", "CORRAL_CACHE_DIR", "CORRAL_STATE_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
 _FORBIDDEN_ENV = ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_DATA_DIR", "PI_CODING_AGENT_DIR")
 
 HOST_NAME = "Studio Mac"
+SOCKET_NAME = "corral-keepalive"
 
 
 def _check_isolation() -> Path:
@@ -119,80 +122,89 @@ SESSIONS = [
             ("assistant", "The guide is in `docs/getting-started.md` with three short sections and copyable commands."),
         ],
     },
+    {
+        "runtime": "codex", "project": "docs-site", "age": 32 * 3600, "title": "Add API examples to the reference",
+        "turns": [
+            ("user", "Add curl examples to each auth endpoint."),
+            ("assistant", "Added request and response examples for `/login`, `/refresh`, and `/logout`."),
+        ],
+    },
 ]
 
 
-def _claude_rows(sid: str, cwd: str, title: str, turns: list, start: float) -> list[dict]:
-    rows: list[dict] = []
-    parent = None
-    ts = start
-    base = {"isSidechain": False, "userType": "external", "cwd": cwd, "sessionId": sid,
-            "version": "2.1.0", "gitBranch": "main"}
-    for turn in turns:
-        ts += 20
+def _claude_rows(sid: str, cwd: str, title: str, turns: list[tuple], start: float) -> list[dict]:
+    rows: list[dict] = [{"type": "custom-title", "customTitle": title, "sessionId": sid}]
+    parent: str | None = None
+    for index, turn in enumerate(turns):
+        ts = start + index * 20
+        uid = str(uuid.uuid4())
         if turn[0] == "user":
-            row = {**base, "parentUuid": parent, "type": "user", "uuid": str(uuid.uuid4()),
-                   "timestamp": _iso(ts), "message": {"role": "user", "content": turn[1]}}
-            rows.append(row)
-            parent = row["uuid"]
+            msg = {"role": "user", "content": turn[1]}
+            row_type = "user"
         elif turn[0] == "assistant":
-            row = {**base, "parentUuid": parent, "type": "assistant", "uuid": str(uuid.uuid4()),
-                   "timestamp": _iso(ts), "message": {
-                       "id": f"msg_{uuid.uuid4().hex[:20]}", "type": "message", "role": "assistant",
-                       "model": "claude-opus-4-1", "content": [{"type": "text", "text": turn[1]}],
-                       "stop_reason": "end_turn"}}
-            rows.append(row)
-            parent = row["uuid"]
+            msg = {"role": "assistant", "content": [{"type": "text", "text": turn[1]}]}
+            row_type = "assistant"
         else:
             _, name, tool_input, output = turn
-            call_id = f"toolu_{uuid.uuid4().hex[:20]}"
-            use = {**base, "parentUuid": parent, "type": "assistant", "uuid": str(uuid.uuid4()),
-                   "timestamp": _iso(ts), "message": {
-                       "id": f"msg_{uuid.uuid4().hex[:20]}", "type": "message", "role": "assistant",
-                       "model": "claude-opus-4-1",
-                       "content": [{"type": "tool_use", "id": call_id, "name": name, "input": tool_input}],
-                       "stop_reason": "tool_use"}}
-            result = {**base, "parentUuid": use["uuid"], "type": "user", "uuid": str(uuid.uuid4()),
-                      "timestamp": _iso(ts + 2), "message": {"role": "user", "content": [
-                          {"tool_use_id": call_id, "type": "tool_result", "content": output, "is_error": False}]},
-                      "toolUseResult": {"stdout": output, "stderr": "", "interrupted": False}}
-            rows += [use, result]
-            parent = result["uuid"]
-    rows.append({"type": "ai-title", "aiTitle": title, "sessionId": sid})
+            call_id = f"toolu_{uuid.uuid4().hex[:12]}"
+            rows.append({
+                "type": "assistant", "uuid": uid, "parentUuid": parent,
+                "sessionId": sid, "cwd": cwd, "timestamp": _iso(ts),
+                "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": call_id, "name": name, "input": tool_input},
+                ]},
+            })
+            parent = uid
+            uid = str(uuid.uuid4())
+            ts += 2
+            msg = {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call_id, "content": output, "is_error": False},
+            ]}
+            row_type = "user"
+        rows.append({
+            "type": row_type, "uuid": uid, "parentUuid": parent,
+            "sessionId": sid, "cwd": cwd, "timestamp": _iso(ts),
+            "message": msg,
+        })
+        parent = uid
     return rows
 
 
-def _codex_rows(sid: str, cwd: str, turns: list, start: float) -> list[dict]:
-    rows: list[dict] = [{"timestamp": _iso(start), "type": "session_meta", "payload": {
-        "id": sid, "timestamp": _iso(start), "cwd": cwd, "originator": "codex_cli_rs",
-        "cli_version": "0.50.0", "source": "cli", "thread_source": "user", "model_provider": "openai"}}]
-    ts = start
-    for turn in turns:
-        ts += 20
-        if turn[0] in ("user", "assistant"):
-            kind = "input_text" if turn[0] == "user" else "output_text"
+def _codex_rows(sid: str, cwd: str, turns: list[tuple], start: float) -> list[dict]:
+    rows: list[dict] = [{
+        "timestamp": _iso(start), "type": "session_meta",
+        "payload": {"id": sid, "timestamp": _iso(start), "cwd": cwd, "source": "cli"},
+    }]
+    for index, turn in enumerate(turns):
+        ts = start + (index + 1) * 20
+        if turn[0] == "user":
             rows.append({"timestamp": _iso(ts), "type": "response_item", "payload": {
-                "type": "message", "role": turn[0], "content": [{"type": kind, "text": turn[1]}]}})
+                "type": "message", "role": "user", "content": [{"type": "input_text", "text": turn[1]}],
+            }})
+        elif turn[0] == "assistant":
+            rows.append({"timestamp": _iso(ts), "type": "response_item", "payload": {
+                "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": turn[1]}],
+            }})
         else:
             _, name, tool_input, output = turn
-            call_id = f"call_{uuid.uuid4().hex[:16]}"
+            call_id = f"call_{uuid.uuid4().hex[:12]}"
             rows.append({"timestamp": _iso(ts), "type": "response_item", "payload": {
-                "type": "function_call", "name": name, "call_id": call_id,
-                "arguments": json.dumps({"command": ["bash", "-lc", tool_input["command"]]})}})
+                "type": "function_call", "name": name, "arguments": json.dumps(tool_input), "call_id": call_id,
+            }})
             rows.append({"timestamp": _iso(ts + 2), "type": "response_item", "payload": {
-                "type": "function_call_output", "call_id": call_id,
-                "output": json.dumps({"output": output, "metadata": {"exit_code": 0}})}})
-    rows.append({"timestamp": _iso(ts + 1), "type": "event_msg", "payload": {"type": "task_complete"}})
+                "type": "function_call_output", "call_id": call_id, "output": output,
+            }})
     return rows
 
 
-def _pi_rows(sid: str, cwd: str, title: str, turns: list, start: float) -> list[dict]:
-    rows: list[dict] = [{"type": "session", "version": 3, "id": sid, "timestamp": _iso(start), "cwd": cwd},
-                        {"type": "session_info", "id": uuid.uuid4().hex[:8], "name": title, "timestamp": _iso(start)}]
-    parent = rows[-1]["id"]
-    ts = start
-    for turn in turns:
-        ts += 20
+def _pi_rows(sid: str, cwd: str, title: str, turns: list[tuple], start: float) -> list[dict]:
+    rows: list[dict] = [
+        {"type": "session", "version": 3, "id": sid, "timestamp": _iso(start), "cwd": cwd},
+        {"type": "session_info", "id": uuid.uuid4().hex[:8], "parentId": None, "timestamp": _iso(start), "name": title},
+    ]
+    parent: str | None = None
+    for index, turn in enumerate(turns):
+        ts = start + (index + 1) * 20
         entry_id = uuid.uuid4().hex[:8]
         if turn[0] == "user":
             message = {"role": "user", "content": [{"type": "text", "text": turn[1]}], "timestamp": int(ts * 1000)}
@@ -345,63 +357,31 @@ raise SystemExit(2)
     return subswap
 
 
-def _isolate_tmux_sandbox() -> tempfile.TemporaryDirectory[str]:
-    """Point keepalive/liveness tmux sockets exclusively at a short isolated /tmp dir (parent + scan_worker)."""
-    sandbox = tempfile.TemporaryDirectory(prefix="cmux-", dir="/tmp")
-    tmux_root = sandbox.name
-    sitecustomize = Path(tmux_root) / "sitecustomize.py"
-    sitecustomize.write_text(
-        "import os\n"
-        "from pathlib import Path\n"
-        "_tdir = os.environ.get('CORRAL_DEMO_TMUX_DIR')\n"
-        "if _tdir:\n"
-        "    from corral import keepalive, liveness\n"
-        "    from corral.legacy_names import SOCKET_NAME\n"
-        "    _orig = keepalive.tmux_env\n"
-        "    def _iso_env(base=None):\n"
-        "        e = _orig(base)\n"
-        "        e['TMUX_TMPDIR'] = _tdir\n"
-        "        return e\n"
-        "    def _iso_exists(sock):\n"
-        "        return sock == SOCKET_NAME and (Path(_tdir) / f'tmux-{os.getuid()}' / sock).exists()\n"
-        "    keepalive.tmux_env = _iso_env\n"
-        "    liveness._socket_may_exist = _iso_exists\n"
-    )
-    os.environ["CORRAL_DEMO_TMUX_DIR"] = tmux_root
-    cur_pp = os.environ.get("PYTHONPATH", "")
-    os.environ["PYTHONPATH"] = f"{tmux_root}{os.pathsep}{cur_pp}" if cur_pp else tmux_root
-    from corral import keepalive, liveness
-    from corral.legacy_names import SOCKET_NAME
-
-    orig_tmux_env = keepalive.tmux_env
-
-    def _isolated_tmux_env(base=None):
-        env = orig_tmux_env(base)
-        env["TMUX_TMPDIR"] = tmux_root
-        return env
-
-    def _isolated_socket_exists(socket: str) -> bool:
-        return socket == SOCKET_NAME and (Path(tmux_root) / f"tmux-{os.getuid()}" / socket).exists()
-
-    keepalive.tmux_env = _isolated_tmux_env
-    liveness._socket_may_exist = _isolated_socket_exists
-    return sandbox
+def _resolve_corral_bin() -> str:
+    here = Path(__file__).resolve()
+    repo_root = here.parents[3]
+    for candidate in (
+        repo_root / "cli" / "corral-rs" / "target" / "release" / "corral-rs",
+        repo_root / "cli" / "corral-rs" / "target" / "debug" / "corral-rs",
+        Path.home() / ".local" / "bin" / "corral-rs",
+        Path.home() / ".local" / "bin" / "corral",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    found = shutil.which("corral-rs") or shutil.which("corral")
+    if not found:
+        sys.exit("demo_host: could not find corral-rs or corral binary")
+    return found
 
 
-def _start_live_codex_tmux(home: Path, keys: list[str], paths: dict[str, Path]) -> str | None:
+def _start_live_codex_tmux(home: Path, keys: list[str], paths: dict[str, Path], tmux_root: str) -> str | None:
     """Launch an isolated tmux pane displaying a synthetic live Codex TUI for capture."""
-    import shutil
-    import subprocess
-
     if not shutil.which("tmux") or len(keys) < 2:
         return None
     codex_key = keys[1]
     codex_sid = codex_key.split(":", 1)[1]
     rollout_path = str(paths[codex_key])
-    from corral import keepalive
-
-    keepalive._ensure_config_file()
-    name = keepalive.session_name("codex", codex_sid)
+    name = f"corral-codex-{codex_sid[:8]}"
     claim_dir = home / ".cache" / "corral" / "codex-claims"
     claim_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     claim_path = str(claim_dir / f"{codex_sid[:8]}.json")
@@ -434,10 +414,11 @@ def _start_live_codex_tmux(home: Path, keys: list[str], paths: dict[str, Path]) 
         "while True:\n"
         "    signal.pause()\n"
     )
+    tmux_env = {**os.environ, "TMUX_TMPDIR": tmux_root}
     subprocess.run(
-        [*keepalive.tmux_argv(), "new-session", "-d", "-s", name, "-x", "64", "-y", "28",
+        ["tmux", "-L", SOCKET_NAME, "new-session", "-d", "-s", name, "-x", "64", "-y", "28",
          sys.executable, str(tui_script)],
-        env=keepalive.tmux_env(),
+        env=tmux_env,
         check=True,
     )
     for _ in range(20):
@@ -447,50 +428,58 @@ def _start_live_codex_tmux(home: Path, keys: list[str], paths: dict[str, Path]) 
     return name
 
 
+def _corral_json(corral_bin: str, args: list[str], env: dict[str, str]) -> dict:
+    proc = subprocess.run(
+        [corral_bin, *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    return payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else payload
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, required=True, help="loopback/LAN port for the demo host")
     args = parser.parse_args()
     home = _check_isolation()
-    tmux_sandbox = _isolate_tmux_sandbox()
+    tmux_sandbox = tempfile.TemporaryDirectory(prefix="cmux-", dir="/tmp")
+    tmux_root = tmux_sandbox.name
+    os.environ["TMUX_TMPDIR"] = tmux_root
     _install_fake_subswap(home)
     keys, paths = write_fixtures_with_paths(home)
-    live_tmux = _start_live_codex_tmux(home, keys, paths)
+    live_tmux = _start_live_codex_tmux(home, keys, paths, tmux_root)
 
-    from corral import plugins
-    from corral.remote import config as remote_config
-    from corral.remote import crypto, pairing
-
-    plugins.ensure_default_official_plugins(sync_skills=False, ensure_dependencies=False)
-    state = remote_config.load_state()
-    state.host_name = HOST_NAME
-    state.relay_enabled = False
-    state.relay_url = ""
-    state.local_enabled = True
-    state.local_port = args.port
-    state.wanted = True
-    remote_config.save_state(state)
-    public_key = crypto.public_key_bytes(remote_config.load_or_create_identity())
-    code = crypto.new_pairing_code()
-    remote_config.write_pairing(code, 600)
-    url = pairing.build_payload(state, code, public_key, args.port)
+    corral_bin = _resolve_corral_bin()
+    env = {**os.environ, "TMUX_TMPDIR": tmux_root}
+    _corral_json(corral_bin, ["remote", "rename", HOST_NAME, "--json"], env)
+    _corral_json(corral_bin, ["remote", "on", "--no-relay", "--port", str(args.port), "--force", "--json"], env)
+    pair_data = _corral_json(corral_bin, ["remote", "pair", "--json"], env)
+    url = str(pair_data.get("url") or "")
     print(json.dumps({"pair_url": url, "session_keys": keys}), flush=True)
 
-    import asyncio
+    stop = False
 
-    from corral.remote.daemon import RemoteDaemon
+    def _on_signal(_signum, _frame):
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
 
     try:
-        asyncio.run(RemoteDaemon(remote_config.load_state()).run())
-    except KeyboardInterrupt:
-        pass
+        while not stop:
+            time.sleep(0.25)
     finally:
+        subprocess.run([corral_bin, "remote", "off", "--quiet"], env=env, check=False)
         if live_tmux:
-            import subprocess
-            from corral import keepalive
-
-            subprocess.run([*keepalive.tmux_argv(live_tmux), "kill-session", "-t", live_tmux],
-                           env=keepalive.tmux_env(), check=False)
+            subprocess.run(
+                ["tmux", "-L", SOCKET_NAME, "kill-session", "-t", live_tmux],
+                env=env,
+                check=False,
+            )
         tmux_sandbox.cleanup()
     return 0
 

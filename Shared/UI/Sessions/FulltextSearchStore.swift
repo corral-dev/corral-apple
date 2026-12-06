@@ -91,3 +91,84 @@ final class FulltextSearchStore {
         }
     }
 }
+
+/// Resolves a full-text search hit to a concrete `ChatMessage.seq` for scrolling
+/// across Mac, iPhone, and iPad: asks the host first (`session.locate_message`)
+/// so deep history outside the loaded tail resolves in one round-trip, then falls
+/// back to local matching over already-loaded messages.
+enum FulltextSearchLocator {
+    @MainActor
+    static func locateMessageSeq(
+        key: String,
+        target: FulltextJumpTarget,
+        client: RemoteClient?,
+        loadedMessages: [RichMessage]
+    ) async -> Int? {
+        if let client {
+            var params: [String: Any] = ["key": key]
+            if let line = target.line {
+                if !line.role.isEmpty { params["role"] = line.role }
+                if !line.text.isEmpty { params["text"] = line.text }
+                if let ts = line.ts { params["ts"] = ts }
+            }
+            let trimmedQuery = target.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedQuery.isEmpty { params["query"] = trimmedQuery }
+            if let response = try? await client.call(
+                WireProtocol.mSessionLocateMessage,
+                params: params,
+                as: LocateMessageResponse.self
+            ), let seq = response.seq, seq > 0 {
+                return seq
+            }
+        }
+        return localMatchSeq(target: target, messages: loadedMessages)
+    }
+
+    static func localMatchSeq(target: FulltextJumpTarget, messages: [RichMessage]) -> Int? {
+        let needle = (target.line?.text ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "…"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let keywords = target.query
+            .lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+        let roleFilter = (target.line?.role ?? "").lowercased()
+        let targetTS = target.line?.ts
+
+        var bestSeq: Int?
+        var bestTier = 0
+        var bestDelta = Double.greatestFiniteMagnitude
+
+        for message in messages.reversed() {
+            if !roleFilter.isEmpty, message.role.lowercased() != roleFilter { continue }
+            guard let body = message.chatBodyText, !body.isEmpty else { continue }
+            let lowered = body.lowercased()
+            var tier = 0
+            if !needle.isEmpty, lowered.contains(needle) {
+                tier = 3
+            } else if !keywords.isEmpty {
+                if keywords.allSatisfy({ lowered.contains($0) }) {
+                    tier = 2
+                } else if keywords.contains(where: { lowered.contains($0) }) {
+                    tier = 1
+                }
+            }
+            guard tier > 0 else { continue }
+            let delta: Double
+            if let targetTS, let msgTS = message.timestamp {
+                delta = abs(msgTS - targetTS)
+                if delta <= 2.0 { tier += 2 }
+            } else {
+                delta = Double.greatestFiniteMagnitude
+            }
+            if bestSeq == nil || tier > bestTier || (tier == bestTier && delta < bestDelta) {
+                bestSeq = message.seq
+                bestTier = tier
+                bestDelta = delta
+            }
+        }
+        return bestSeq
+    }
+}

@@ -306,6 +306,40 @@ final class ConversationTimelineTests: XCTestCase {
         XCTAssertFalse(applied.hasMoreHistory)
     }
 
+    func testTailGenerationChangeDropsStaleSentLocalEchoesButKeepsPending() throws {
+        var sentEcho = try message(seq: -3, role: "user", text: "/skill:agent-friendly-cli")
+        sentEcho.delivery = .sent
+        sentEcho.localAfterSeq = 135
+        var pendingDraft = try message(seq: -4, role: "user", text: "still sending")
+        pendingDraft.delivery = .pending
+        pendingDraft.localAfterSeq = 135
+        let local = try [
+            message(seq: 135, role: "assistant", text: "old tail"),
+            sentEcho,
+            pendingDraft,
+        ]
+        let incoming = try [
+            message(seq: 97, role: "user", text: "给我根治"),
+            message(seq: 98, role: "assistant", text: "已根治"),
+        ]
+        let applied = ConversationWatchApply.apply(
+            local: local,
+            localOldest: 135,
+            localNewest: 135,
+            localHasMore: false,
+            localGeneration: 1,
+            incoming: incoming,
+            incomingOldest: 97,
+            incomingNewest: 98,
+            incomingHasMore: true,
+            incomingGeneration: 1796477000000000,
+            resume: "tail"
+        )
+        XCTAssertFalse(applied.messages.contains(where: { $0.seq == -3 }))
+        XCTAssertTrue(applied.messages.contains(where: { $0.seq == -4 }))
+        XCTAssertEqual(applied.messages.filter { $0.seq > 0 }.map(\.seq), [97, 98])
+    }
+
     func testTailKeepsUnconsumedLocalPendingWithEarlierPages() throws {
         var pending = try message(seq: -1, role: "user", text: "发送中")
         pending.delivery = .pending

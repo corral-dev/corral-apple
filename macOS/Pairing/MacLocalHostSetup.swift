@@ -290,7 +290,9 @@ nonisolated enum MacHostCommand {
         return await Task.detached(priority: .utility) {
             let home = FileManager.default.homeDirectoryForCurrentUser
             var candidates: [URL] = [
+                // Pure-Rust standalone install (`install.sh` -> `~/.local/bin/corral`).
                 home.appending(path: ".local/bin/corral"),
+                // Legacy Python venv install path kept only as a fallback for older hosts.
                 home.appending(path: ".local/share/corral/venv/bin/corral"),
             ] + homebrewPrefixes.map { URL(fileURLWithPath: $0).appending(path: "bin/corral") }
             var seenPaths = Set(candidates.map(\.path))
@@ -334,19 +336,26 @@ nonisolated enum MacHostCommand {
         }
         let resolved = corral.resolvingSymlinksInPath().path
         let channel: CLIChannel?
-        if resolved.contains("/Cellar/") || resolved.contains("/homebrew/") || resolved.contains("/linuxbrew/") {
+        let editableLike: Bool
+        if resolved.contains("/target/debug/") || resolved.contains("/target/release/") {
+            channel = .dev
+            editableLike = true
+        } else if resolved.contains("/Cellar/") || resolved.contains("/homebrew/") || resolved.contains("/linuxbrew/") {
             channel = .brew
+            editableLike = false
         } else if resolved.contains("pipx/venvs") {
             channel = .pipx
+            editableLike = false
         } else {
             channel = nil
+            editableLike = false
         }
-        return (CLIStatusSnapshot(version: version, channel: channel, editableLike: false), false)
+        return (CLIStatusSnapshot(version: version, channel: channel, editableLike: editableLike), false)
     }
 
-    /// On macOS, `install.sh` self-bootstraps standalone `tmux` and an isolated
-    /// `uv`-managed Python 3.12 runtime without Homebrew or Xcode CLT, so only
-    /// `curl` is required.
+    /// On macOS, `install.sh` installs prebuilt pure-Rust `corral` binaries
+    /// (`corral-rs` + `corral-tui-rs`) and self-bootstraps static `tmux` with
+    /// zero Python, Homebrew, or Xcode CLT dependency, so only `curl` is required.
     static func hasScriptInstallPrerequisites() async -> Bool {
         if FileManager.default.isExecutableFile(atPath: "/usr/bin/curl") {
             return true
@@ -376,13 +385,12 @@ nonisolated enum MacHostCommand {
         let target = CLIVersionSyncPolicy.normalizedVersion(version)
         let script = """
         set -euo pipefail
-        if curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral-tui/v$1/install.sh" -o /tmp/corral-install-$$.sh 2>/dev/null; then
-          CORRAL_VERSION="v$1" bash /tmp/corral-install-$$.sh
-          status=$?
-          rm -f /tmp/corral-install-$$.sh
-          exit $status
+        tmp="$(mktemp -t corral-install.XXXXXX)"
+        trap 'rm -f "$tmp"' EXIT
+        if curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral-tui/v$1/install.sh" -o "$tmp" 2>/dev/null; then
+          CORRAL_VERSION="v$1" bash "$tmp"
+          exit $?
         fi
-        rm -f /tmp/corral-install-$$.sh
         curl -fsSL "https://raw.githubusercontent.com/corral-dev/corral-tui/main/install.sh" | bash
         """
         let output = try await run(
@@ -838,9 +846,9 @@ nonisolated enum MacHostCommand {
         guard pid > 1, pid != getpid() else { return }
         var tree = [pid]
         collectTree(pid, into: &tree)
-        for member in tree { kill(member, SIGTERM) }
+        for member in tree.reversed() { kill(member, SIGTERM) }
         usleep(500_000)
-        for member in tree where kill(member, 0) == 0 { kill(member, SIGKILL) }
+        for member in tree.reversed() where kill(member, 0) == 0 { kill(member, SIGKILL) }
     }
 
     private static func collectTree(_ pid: pid_t, into tree: inout [pid_t]) {

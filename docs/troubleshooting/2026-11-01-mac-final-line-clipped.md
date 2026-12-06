@@ -4,7 +4,7 @@
 
 The final line of a Mac chat message must stay fully readable at every supported pane width and text size; preserve native text selection, Markdown spacing and conversation-owned scrolling, and add no arbitrary bottom padding or composer change.
 
-The owner's 2026-11-01 capture shows the final Chinese sentence cut horizontally with free space before the composer; the message starts with a bold-only paragraph. A production-source TextKit probe reproduces a drawn height 8.0001 pt greater than the detached row measurement across widths 240–826 pt and body sizes 11.2–21 pt (at 14 pt / 594 pt: row measures 198 pt, native container uses 206.0001 pt). Client presentation, not SessKit extraction or remote delivery.
+The owner's 2026-11-01 capture shows the final Chinese sentence cut horizontally with free space before the composer; the message starts with a bold-only paragraph. A production-source TextKit probe reproduces a drawn height 8.0001 pt greater than the detached row measurement across widths 240–826 pt and body sizes 11.2–21 pt (at 14 pt / 594 pt: row measures 198 pt, native container uses 206.0001 pt). Client presentation, not SeshKit extraction or remote delivery.
 
 ## Cause and correction
 

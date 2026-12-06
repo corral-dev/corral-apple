@@ -1,0 +1,436 @@
+import AppKit
+import Observation
+import SwiftUI
+
+/// Live state and scroll controller for bidirectional vertical stacked sticky
+/// section headers in `MacSidebar`.
+///
+/// The top and bottom docks render as pure overlays on top of a **fixed-frame**
+/// `List(.sidebar)` so scrolling never resizes `List` or mutates `contentInsets`.
+@MainActor
+@Observable
+final class MacSidebarSectionDockState {
+    var topIDs: [String] = []
+    var bottomIDs: [String] = []
+
+    @ObservationIgnored weak var outlineView: NSOutlineView?
+    @ObservationIgnored weak var scrollView: NSScrollView?
+    @ObservationIgnored var sectionRowIndices: [String: Int] = [:]
+    @ObservationIgnored var orderedSectionIDs: [String] = []
+    @ObservationIgnored var rowHeight: CGFloat = MacSidebarMetrics.sectionHeight
+    @ObservationIgnored var pendingScrollTarget: String?
+
+    func scrollToSection(_ id: String) {
+        guard let outlineView, let scrollView else {
+            pendingScrollTarget = id
+            return
+        }
+        guard let row = sectionRowIndices[id], row >= 0, row < outlineView.numberOfRows else {
+            pendingScrollTarget = id
+            return
+        }
+        pendingScrollTarget = nil
+        let rowRect = outlineView.rect(ofRow: row)
+        guard !rowRect.isEmpty else { return }
+
+        // Keep leading sections (up to 3) cleanly docked above the target header
+        // so the target header lands visible right below them rather than underneath.
+        let leadingSlots: Int
+        if let idx = orderedSectionIDs.firstIndex(of: id) {
+            leadingSlots = min(idx, 3)
+        } else {
+            leadingSlots = 0
+        }
+        let clipView = scrollView.contentView
+        let minY = -scrollView.contentInsets.top
+        let desiredY = rowRect.minY - scrollView.contentInsets.top - CGFloat(leadingSlots) * rowHeight
+        let maxY = max(minY, outlineView.bounds.height - clipView.bounds.height + scrollView.contentInsets.bottom)
+        let targetY = min(max(minY, desiredY), maxY)
+        let origin = NSPoint(x: clipView.bounds.origin.x, y: targetY)
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            clipView.scroll(to: origin)
+            scrollView.reflectScrolledClipView(clipView)
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                clipView.animator().setBoundsOrigin(origin)
+            } completionHandler: { [weak scrollView, weak clipView] in
+                Task { @MainActor in
+                    guard let scrollView, let clipView else { return }
+                    scrollView.reflectScrolledClipView(clipView)
+                }
+            }
+        }
+    }
+}
+
+/// Shared native sidebar section header layout (`Title ─────── Count`), reused
+/// identically by inline `List` section headers and top/bottom stacked sticky
+/// section headers so scrolling never introduces a second visual style.
+struct MacSidebarSectionHeaderContent: View {
+    let title: String
+    let count: Int
+    let interfaceScale: CGFloat
+    var isHovered: Bool = false
+
+    var body: some View {
+        HStack(spacing: Space.sm * interfaceScale) {
+            Text(verbatim: title)
+                .font(.system(size: 12 * interfaceScale, weight: .semibold))
+                .foregroundStyle(isHovered ? Palette.inkPrimary : Palette.inkSecondary)
+                .fixedSize()
+            VStack(spacing: 0) {
+                Divider()
+                    .overlay(Color(nsColor: .separatorColor).opacity(0.65))
+            }
+            .frame(maxWidth: .infinity)
+            Text(verbatim: count.formatted())
+                .font(.system(size: 11 * interfaceScale).monospacedDigit())
+                .foregroundStyle(isHovered ? Palette.inkSecondary : Palette.inkTertiary)
+                .fixedSize()
+        }
+        .textCase(nil)
+        .controlSize(.regular)
+        .frame(height: MacSidebarMetrics.sectionHeight * interfaceScale)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Vertical stack of clickable sticky section headers overlaid at the top or
+/// bottom edge of `MacSidebar`, reusing `MacSidebarSectionHeaderContent` verbatim.
+struct MacSidebarSectionDockStack: View {
+    enum Edge { case top, bottom }
+
+    let edge: Edge
+    let sections: [DesktopSidebarProjection.Section]
+    let title: (DesktopSidebarProjection.Section) -> String
+    let interfaceScale: CGFloat
+    let onJump: (DesktopSidebarProjection.Section) -> Void
+
+    static let baseRowHeight: CGFloat = MacSidebarMetrics.sectionHeight
+
+    var body: some View {
+        if !sections.isEmpty {
+            VStack(spacing: 0) {
+                if edge == .bottom {
+                    Divider().opacity(0.35)
+                }
+                ForEach(sections) { section in
+                    DockRow(
+                        title: title(section),
+                        count: section.items.count,
+                        interfaceScale: interfaceScale,
+                        action: { onJump(section) }
+                    )
+                    .accessibilityIdentifier("corral.sticky-section.\(edge == .top ? "top" : "bottom").\(section.id)")
+                }
+                if edge == .top {
+                    Divider().opacity(0.35)
+                }
+            }
+            .background(.regularMaterial)
+        }
+    }
+
+    private struct DockRow: View {
+        let title: String
+        let count: Int
+        let interfaceScale: CGFloat
+        let action: () -> Void
+
+        @State private var isHovered = false
+
+        var body: some View {
+            Button(action: action) {
+                MacSidebarSectionHeaderContent(
+                    title: title,
+                    count: count,
+                    interfaceScale: interfaceScale,
+                    isHovered: isHovered
+                )
+                .padding(.leading, Space.md * interfaceScale)
+                .padding(.trailing, 14)
+                .background(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+        }
+    }
+}
+
+/// Observes the native `NSOutlineView` / `NSScrollView` backing `MacSidebar`'s
+/// `List(.sidebar)`, disables AppKit's redundant `floatsGroupRows`, and feeds
+/// exact section header geometry into `DesktopSidebarSectionDock.compute`.
+struct MacSidebarSectionDockBridge: NSViewRepresentable {
+    struct SectionDescriptor: Equatable {
+        let id: String
+        let isPinned: Bool
+        let isToday: Bool
+        let isExpanded: Bool
+        let itemCount: Int
+    }
+
+    let state: MacSidebarSectionDockState
+    let descriptors: [SectionDescriptor]
+    let rowHeight: CGFloat
+
+    func makeCoordinator() -> Coordinator { Coordinator(state: state) }
+
+    func makeNSView(context: Context) -> ObserverHostView {
+        let view = ObserverHostView()
+        view.coordinator = context.coordinator
+        context.coordinator.hostView = view
+        return view
+    }
+
+    func updateNSView(_ nsView: ObserverHostView, context: Context) {
+        let coord = context.coordinator
+        let changed = coord.descriptors != descriptors || coord.rowHeight != rowHeight
+        coord.hostView = nsView
+        coord.descriptors = descriptors
+        coord.rowHeight = rowHeight
+        state.orderedSectionIDs = descriptors.map(\.id)
+        state.rowHeight = rowHeight
+        coord.attachIfNeeded(from: nsView)
+        coord.scheduleRecompute()
+        if changed {
+            coord.scheduleSettledRecompute()
+        }
+    }
+
+    static func dismantleNSView(_ nsView: ObserverHostView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class ObserverHostView: NSView {
+        weak var coordinator: Coordinator?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            coordinator?.hostView = self
+            coordinator?.attachIfNeeded(from: self)
+            coordinator?.scheduleRecompute()
+            coordinator?.scheduleSettledRecompute()
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        let state: MacSidebarSectionDockState
+        var descriptors: [SectionDescriptor] = []
+        var rowHeight: CGFloat = MacSidebarMetrics.sectionHeight
+        weak var hostView: NSView?
+        private weak var observedClip: NSClipView?
+        private weak var observedOutline: NSOutlineView?
+        private weak var observedScroll: NSScrollView?
+        private var recomputePending = false
+        private var attachRetryCount = 0
+
+        init(state: MacSidebarSectionDockState) {
+            self.state = state
+        }
+
+        func attachIfNeeded(from host: NSView) {
+            guard host.window != nil else { return }
+            if let outline = observedOutline, outline.window != nil { return }
+            guard let outline = findSidebarOutline(near: host),
+                  let scroll = outline.enclosingScrollView else {
+                if attachRetryCount < 6 {
+                    attachRetryCount += 1
+                    let delay = 0.08 * Double(attachRetryCount)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self, let host = self.hostView else { return }
+                        self.attachIfNeeded(from: host)
+                        if self.observedOutline != nil {
+                            self.recomputeNow()
+                        }
+                    }
+                }
+                return
+            }
+            attachRetryCount = 0
+            detach()
+            // Prevent AppKit from drawing a second native floating copy of the active
+            // group header underneath our top stacked overlay.
+            if outline.floatsGroupRows {
+                outline.floatsGroupRows = false
+            }
+            let clip = scroll.contentView
+            clip.postsBoundsChangedNotifications = true
+            outline.postsFrameChangedNotifications = true
+            observedOutline = outline
+            observedScroll = scroll
+            observedClip = clip
+            state.outlineView = outline
+            state.scrollView = scroll
+
+            let nc = NotificationCenter.default
+            nc.addObserver(self, selector: #selector(handleBoundsChanged(_:)), name: NSView.boundsDidChangeNotification, object: clip)
+            nc.addObserver(self, selector: #selector(handleLayoutChanged(_:)), name: NSView.frameDidChangeNotification, object: clip)
+            nc.addObserver(self, selector: #selector(handleLayoutChanged(_:)), name: NSView.frameDidChangeNotification, object: outline)
+            nc.addObserver(self, selector: #selector(handleLayoutChanged(_:)), name: NSOutlineView.itemDidExpandNotification, object: outline)
+            nc.addObserver(self, selector: #selector(handleLayoutChanged(_:)), name: NSOutlineView.itemDidCollapseNotification, object: outline)
+        }
+
+        func detach() {
+            NotificationCenter.default.removeObserver(self)
+            observedClip = nil
+            observedOutline = nil
+            observedScroll = nil
+        }
+
+        @objc private func handleBoundsChanged(_ notification: Notification) {
+            // Recompute synchronously in the same CoreAnimation commit as scroll so
+            // overlay handoff is frame-locked with zero 1-frame lag or flicker.
+            recomputeNow()
+        }
+
+        @objc private func handleLayoutChanged(_ notification: Notification) {
+            scheduleRecompute()
+            scheduleSettledRecompute()
+        }
+
+        func scheduleRecompute() {
+            guard !recomputePending else { return }
+            recomputePending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.recomputePending = false
+                self.recomputeNow()
+            }
+        }
+
+        func scheduleSettledRecompute() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                self?.recomputeNow()
+            }
+        }
+
+        private func resolveSectionRows(in outline: NSOutlineView) -> [Int]? {
+            let rowCount = outline.numberOfRows
+            guard rowCount > 0, !descriptors.isEmpty else { return nil }
+
+            // 1. Primary: SwiftUI List(.sidebar) marks section headers as group items.
+            var groupRows: [Int] = []
+            groupRows.reserveCapacity(descriptors.count)
+            for r in 0..<rowCount {
+                if let item = outline.item(atRow: r),
+                   outline.delegate?.outlineView?(outline, isGroupItem: item) == true {
+                    groupRows.append(r)
+                }
+            }
+            if groupRows.count == descriptors.count {
+                return groupRows
+            }
+
+            // 2. Fallback: level-0 rows in hierarchical NSOutlineView.
+            var level0Rows: [Int] = []
+            level0Rows.reserveCapacity(descriptors.count)
+            for r in 0..<rowCount where outline.level(forRow: r) == 0 {
+                level0Rows.append(r)
+            }
+            if level0Rows.count == descriptors.count {
+                return level0Rows
+            }
+
+            // 3. Deterministic structure fallback from section expansion + item counts.
+            var computed: [Int] = []
+            computed.reserveCapacity(descriptors.count)
+            var cursor = 0
+            for desc in descriptors {
+                guard cursor < rowCount else { return nil }
+                computed.append(cursor)
+                cursor += 1 + (desc.isExpanded ? desc.itemCount : 0)
+            }
+            if cursor == rowCount {
+                return computed
+            }
+            return nil
+        }
+
+        private func recomputeNow() {
+            if observedOutline == nil || observedOutline?.window == nil, let host = hostView {
+                attachIfNeeded(from: host)
+            }
+            guard let outline = observedOutline, let scroll = observedScroll, outline.window != nil else {
+                return
+            }
+            if outline.floatsGroupRows {
+                outline.floatsGroupRows = false
+            }
+            guard !descriptors.isEmpty else {
+                if !state.topIDs.isEmpty { state.topIDs = [] }
+                if !state.bottomIDs.isEmpty { state.bottomIDs = [] }
+                state.sectionRowIndices = [:]
+                return
+            }
+            guard let sectionRows = resolveSectionRows(in: outline) else { return }
+
+            var metrics: [DesktopSidebarSectionDock.SectionMetrics] = []
+            metrics.reserveCapacity(descriptors.count)
+            var rowMap: [String: Int] = [:]
+            rowMap.reserveCapacity(descriptors.count)
+            for (idx, desc) in descriptors.enumerated() {
+                let row = sectionRows[idx]
+                rowMap[desc.id] = row
+                let rect = outline.rect(ofRow: row)
+                metrics.append(.init(
+                    id: desc.id,
+                    isPinned: desc.isPinned,
+                    isToday: desc.isToday,
+                    minY: Double(rect.minY),
+                    maxY: Double(rect.maxY)
+                ))
+            }
+            state.sectionRowIndices = rowMap
+
+            if let pending = state.pendingScrollTarget, rowMap[pending] != nil {
+                state.scrollToSection(pending)
+            }
+
+            let clip = scroll.contentView
+            let insets = scroll.contentInsets
+            let visibleMinY = Double(clip.bounds.minY + insets.top)
+            let viewportHeight = max(0.0, Double(clip.bounds.height - insets.top - insets.bottom))
+            let placement = DesktopSidebarSectionDock.compute(
+                sections: metrics,
+                visibleMinY: visibleMinY,
+                viewportHeight: viewportHeight,
+                rowHeight: Double(rowHeight)
+            )
+            if state.topIDs != placement.topIDs {
+                state.topIDs = placement.topIDs
+            }
+            if state.bottomIDs != placement.bottomIDs {
+                state.bottomIDs = placement.bottomIDs
+            }
+        }
+
+        private func findSidebarOutline(near view: NSView) -> NSOutlineView? {
+            var current: NSView? = view
+            while let node = current {
+                if let found = firstOutline(in: node) {
+                    return found
+                }
+                current = node.superview
+            }
+            if let root = view.window?.contentView {
+                return firstOutline(in: root)
+            }
+            return nil
+        }
+
+        private func firstOutline(in root: NSView) -> NSOutlineView? {
+            if let outline = root as? NSOutlineView { return outline }
+            for sub in root.subviews {
+                if let found = firstOutline(in: sub) { return found }
+            }
+            return nil
+        }
+    }
+}

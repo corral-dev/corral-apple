@@ -1,0 +1,15 @@
+{
+  "originHash" : "c24c4606506c9573c565a25a6074d838f920f944615bb478eb2c1961c320aae1",
+  "pins" : [
+    {
+      "identity" : "subswap-kit-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/x0c/subswap-kit-swift.git",
+      "state" : {
+        "revision" : "dc9c07624531d04b3e15ed1340cb4d52f560cd68",
+        "version" : "0.1.2"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -1,6 +1,7 @@
 import Foundation
 #if canImport(AppKit)
 import AppKit
+import UniformTypeIdentifiers
 #elseif canImport(UIKit)
 import UIKit
 #endif
@@ -51,6 +52,7 @@ enum MacPathLinks {
             range = extendOverSpaces(range, in: string, base: base)
             guard let url = target(for: string.substring(with: range), base: base) else { continue }
             mutable.addAttribute(.link, value: url, range: range)
+            ChatMarkdown.applyLinkFont(to: mutable, in: range)
         }
     }
 
@@ -58,7 +60,7 @@ enum MacPathLinks {
         /// External URL with a non-file scheme (http, https, mailto, corral, ...):
         /// leave to the system handler.
         case external
-        /// Existing local file: reveal selected in Finder.
+        /// Existing local file: open with default app (or reveal in Finder for executables/bundles).
         case revealFile(URL)
         /// Existing local directory: open in Finder.
         case openDirectory(URL)
@@ -119,7 +121,9 @@ enum MacPathLinks {
             return false
         case .revealFile(let url):
             #if os(macOS)
-            if !NSWorkspace.shared.open(url) {
+            if isExecutableOrBundle(url) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else if !NSWorkspace.shared.open(url) {
                 let parent = url.deletingLastPathComponent()
                 if FileManager.default.fileExists(atPath: parent.path) {
                     NSWorkspace.shared.open(parent)
@@ -136,6 +140,30 @@ enum MacPathLinks {
             return true
         }
     }
+
+    #if os(macOS)
+    private static let executableExtensions: Set<String> = [
+        "app", "command", "workflow", "action", "pkg", "mpkg",
+        "scpt", "scptd", "tool", "terminal", "prefpane", "saver",
+    ]
+
+    /// Avoids launching executables or app bundles directly from chat output.
+    private static func isExecutableOrBundle(_ url: URL) -> Bool {
+        if executableExtensions.contains(url.pathExtension.lowercased()) {
+            return true
+        }
+        guard let values = try? url.resourceValues(forKeys: [.contentTypeKey, .isApplicationKey]) else {
+            return false
+        }
+        if values.isApplication == true {
+            return true
+        }
+        if let type = values.contentType {
+            return type.conforms(to: .applicationBundle) || type.conforms(to: .unixExecutable)
+        }
+        return false
+    }
+    #endif
 
     /// Rewrites explicit Markdown file links (`file://` or scheme-less local
     /// paths, with optional `:line` or `#fragment`) to clean local `file://`

@@ -113,6 +113,7 @@ let package = Package(
                 "SessionQuickFilterTests.swift",
                 "SessionPresentationTests.swift",
                 "DesktopSidebarProjectionTests.swift",
+                "DesktopSidebarSectionDockTests.swift",
                 "SessionUserPromptsTests.swift",
                 "ComposerHistoryTests.swift",
                 "ConnectionFailureTextTests.swift",

@@ -294,7 +294,7 @@ private struct SelectableTextView: UIViewRepresentable {
         }
         view.linkTextAttributes = [
             .foregroundColor: tint,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineStyle: 0,
         ]
         view.tintColor = tint
         (view as? EdgeFadeTextView)?.onMoreBelowChange = onMoreBelowChange
@@ -845,7 +845,7 @@ private struct MacSelectableTextView: NSViewRepresentable {
         }
         let linkAttributes: [NSAttributedString.Key: Any] = [
             .foregroundColor: tint,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineStyle: 0,
             .cursor: NSCursor.pointingHand,
         ]
         if !(textView.linkTextAttributes.map { NSDictionary(dictionary: $0).isEqual(to: linkAttributes) } ?? false) {

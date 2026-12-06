@@ -61,5 +61,6 @@ Apple 的 Xcode 26.3 发布说明标明其 SDK 为 iOS 26.2；Apple 的系统要
 - `swift package describe` checks manifest membership only. Compilation, passing
   regressions, signed app builds, installation, and phone interaction require
   separate evidence.
+- **iOS 27.1 simulator `xcodebuild test` hang & locked `.derivedData-mac/build.db` (2026-12-06):** On hosts where only the `iPhone Duo (iOS 27.1)` simulator is installed, `xcodebuild test` against that simulator hangs after `IDESchemeActionDeviceRecord: versionAndBuild = 27.1 (24A94232), error = invalidDigitCount(94232)`. Run portable unit coverage via `swift test`, pass an isolated `DERIVED_DATA=/tmp/...` path when `.derivedData-mac/build.db` is locked by another build/agent, and build/install physical device artifacts via `DESTINATION="generic/platform=iOS"` + `devicectl`.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-06 -->

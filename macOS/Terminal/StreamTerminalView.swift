@@ -113,6 +113,24 @@ final class StreamTerminalView: SwiftTerm.TerminalView {
     }
     #endif
 
+    /// Coalesced mouse reports emitted synchronously within one AppKit event
+    /// (for example SwiftTerm emitting 4–6 SGR wheel reports inside one
+    /// `scrollWheel` call) so the entire event travels in one `terminal.input`
+    /// RPC instead of splitting 1 + (N-1) across two round trips.
+    private var pendingMouseReportBytes: [UInt8] = []
+    private var pendingMouseReportType: NSEvent.EventType?
+    private var pendingMouseReportFlushScheduled = false
+
+    private func flushPendingMouseReports() {
+        pendingMouseReportFlushScheduled = false
+        guard !pendingMouseReportBytes.isEmpty else { return }
+        let bytes = pendingMouseReportBytes
+        let type = pendingMouseReportType
+        pendingMouseReportBytes.removeAll(keepingCapacity: true)
+        pendingMouseReportType = nil
+        onMouseReport?(bytes[...], type)
+    }
+
     /// SwiftTerm 1.99 sends parser replies and mouse reports through this one
     /// callback (keyboard input uses TerminalViewDelegate). Replies arise only
     /// while host output is parsed, synchronously on the main thread; tmux
@@ -123,13 +141,23 @@ final class StreamTerminalView: SwiftTerm.TerminalView {
         guard Thread.isMainThread else { return }
         MainActor.assumeIsolated {
             guard !feedingHost, onMouseReport != nil else { return }
-            let bytes = Array(data)
             #if DEBUG
             let type = inspectionMouseEventType ?? NSApp.currentEvent?.type
             #else
             let type = NSApp.currentEvent?.type
             #endif
-            DispatchQueue.main.async { [weak self] in self?.onMouseReport?(bytes[...], type) }
+            if !pendingMouseReportBytes.isEmpty && pendingMouseReportType != type {
+                let bytes = pendingMouseReportBytes
+                let prevType = pendingMouseReportType
+                pendingMouseReportBytes.removeAll(keepingCapacity: true)
+                DispatchQueue.main.async { [weak self] in self?.onMouseReport?(bytes[...], prevType) }
+            }
+            pendingMouseReportType = type
+            pendingMouseReportBytes.append(contentsOf: data)
+            if !pendingMouseReportFlushScheduled {
+                pendingMouseReportFlushScheduled = true
+                DispatchQueue.main.async { [weak self] in self?.flushPendingMouseReports() }
+            }
         }
     }
 

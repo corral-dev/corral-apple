@@ -6,7 +6,7 @@ Opening a session in the native Mac client sometimes shows an empty (white) conv
 
 ## Reopened: switching and zoom rendering (owner report, 2026-10-13)
 
-The owner reports recurring blank panes and overlapping text after session switching and zoom/resize, and requests a rendering refactor. The earlier re-anchor probe is insufficient evidence of resolution. Investigate row ownership, actual glyph bounds versus allocated row frames, and layout transactions across visible/dormant pane transitions. Preserve native selection, history position, latest following, message spacing, tool/question controls and bounded history work. Do not infer correctness from any drawable glyph or a passing build. This is Corral presentation ownership, not SessKit history interpretation.
+The owner reports recurring blank panes and overlapping text after session switching and zoom/resize, and requests a rendering refactor. The earlier re-anchor probe is insufficient evidence of resolution. Investigate row ownership, actual glyph bounds versus allocated row frames, and layout transactions across visible/dormant pane transitions. Preserve native selection, history position, latest following, message spacing, tool/question controls and bounded history work. Do not infer correctness from any drawable glyph or a passing build. This is Corral presentation ownership, not SeshKit history interpretation.
 
 Current hypotheses (not established causes): a retained NSTextView is returned to multiple SwiftUI representable lifetimes; synchronous document restyling can precede row remeasurement; estimated lazy geometry and repeated latest anchoring may interact. Extend production-mounted regression coverage before selecting the refactor. WindowServer capture is currently rejected; native geometry evidence must remain separate from screenshot acceptance.
 
@@ -62,4 +62,4 @@ Mac 0.3.88 (92), built from `21a3f86`, is installed at `/Applications/Corral.app
 - iPhone: shares the file and kept its separate `#if os(iOS)` branch in this 2026-10-13 commit; its content-shrinkage and idle `maxOffsetY` clamping defects were later resolved in `51ea5e8` (2026-12-02, [Conversation alignment](../UI_DESIGN_KNOWLEDGE_BASE.md#conversation-alignment-wechat-style-2026-09-14)).
 - TUI: no lazy conversation stack; not applicable.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

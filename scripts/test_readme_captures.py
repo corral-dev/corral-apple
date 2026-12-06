@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the README capture privacy gate and that every fictional session parses.
 
-The fixtures go through the CLI's real SessKit parsers in a disposable HOME;
+The fixtures go through the CLI's real SeshKit parsers in a disposable HOME;
 the GUI capture itself needs an awake display and runs through capture.py.
 """
 from pathlib import Path
@@ -37,13 +37,13 @@ with tempfile.TemporaryDirectory(prefix="corral-readme-test-") as directory:
                                     capture_output=True, text=True).stdout
     env["PYTHONPATH"] = str(ROOT / "scripts" / "readme-captures")
     keys = json.loads(run("-c", script))
-    listed = json.loads(run("-m", "sesskit", "list", "--limit", "50"))["data"]
+    listed = json.loads(run("-m", "seshkit", "list", "--limit", "50"))["data"]
     listed = listed.get("sessions", listed) if isinstance(listed, dict) else listed
     titles = {s["title"] for s in listed}
     expected = {spec["title"] for spec in __import__("demo_host").SESSIONS}
     assert titles == expected, titles
     for key in keys:
-        events = json.loads(run("-m", "sesskit", "share", key))["data"]
+        events = json.loads(run("-m", "seshkit", "share", key))["data"]
         events = events.get("events", events) if isinstance(events, dict) else events
         kinds = [e.get("kind") or e.get("type") for e in events]
         assert "user_message" in kinds and "assistant_message" in kinds, (key, kinds)

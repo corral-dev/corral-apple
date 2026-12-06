@@ -4,7 +4,7 @@ Status: native iPhone and Mac clients are available as a public source beta. The
 
 ## Product rule: every Apple client is a remote client
 
-iPhone, iPad and Mac Corral apps are clients of a Corral host (`corral remote`). They pair with, connect to, list, read and send input to sessions that run on the host. A client never starts, hosts or resumes an agent process on its own device, even when the client device is a Mac that could run one. "New session", "fork" and "hand off" remain host requests (`session.new` / `session.copy` / `session.handoff`). A native Mac client therefore needs no local runtime adapters, tmux or SessKit; desktop agent management stays the CLI/TUI's job.
+iPhone, iPad and Mac Corral apps are clients of a Corral host (`corral remote`). They pair with, connect to, list, read and send input to sessions that run on the host. A client never starts, hosts or resumes an agent process on its own device, even when the client device is a Mac that could run one. "New session", "fork" and "hand off" remain host requests (`session.new` / `session.copy` / `session.handoff`). A native Mac client therefore needs no local runtime adapters, tmux or SeshKit; desktop agent management stays the CLI/TUI's job.
 
 When host identity migration merges two follow-up queues for the same session, the merged queue remains paused if either source was paused. Only an explicit Resume or Send now may release that pause; resolving an alias must not undo Stop or dispatch the paused instructions. This applies to both Apple clients. The remaining queue behavior and presentation are specified in the [composer follow-up queue](../UI_DESIGN_KNOWLEDGE_BASE.md#composer-follow-up-queue-owner-request-2026-11-25).
 
@@ -113,4 +113,4 @@ The Apple client repository holds the iPhone app, the Mac app, the notification 
 - The rename runs only when no other task has uncommitted edits in the repository; it must never move another task's in-flight files.
 - Done 2026-10-05 (`84844f8`): Mac 0.3.14 (18) and iPhone 1.0.112 (122) built from the new layout and installed. Untracked links from the old names (`Corral/ios`, and `Corral`, `CorralMac`, `CorralNSE`, `CorralTests` inside `apple/`) are kept only so sessions started before the move keep working; delete them once no running task uses the old paths. The old remote URL `corral-ios` does not redirect.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

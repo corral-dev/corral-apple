@@ -29,8 +29,6 @@ struct AgentTerminalPane: View {
     private var hasScreen: Bool { sawLive || terminal?.view.hasScreen == true }
     private var isResuming: Bool { terminals.isResuming(session.key, client: appModel.client) }
     private var resumed: Bool { terminals.hasResumed(session.key, client: appModel.client) }
-    private var startFailed: Bool { terminals.hasFailedStart(session.key, client: appModel.client) }
-    private var startAttempted: Bool { resumed || startFailed }
 
     var body: some View {
         ZStack {
@@ -110,11 +108,11 @@ struct AgentTerminalPane: View {
     private var isReady: Bool { appModel.connectionState == .connected && appModel.client != nil }
     private var isReadonly: Bool { SessionActionsMenu.isReadonly(access: appModel.connectedAccess) }
 
-    /// Match Mac: a stopped session on entry, including a stale first attach,
-    /// starts once. Never undo the user's exit after showing a live terminal.
+    /// Any stopped or ended session in terminal view auto-resumes natively
+    /// (owner ruling 2026-12-05: no "This session isn't running / Restart" UI).
     private var needsStart: Bool {
-        guard !startAttempted, !isResuming else { return false }
-        if let stream { return stream.phase == .ended && !sawLive }
+        guard !isResuming else { return false }
+        if let stream { return stream.phase == .ended }
         return !session.hosted && !session.live && !resumed
     }
 
@@ -122,16 +120,8 @@ struct AgentTerminalPane: View {
         stream == nil && !isResuming && session.live && !session.hosted && !resumed
     }
 
-    private var showsRestartPrompt: Bool {
-        guard !isResuming else { return false }
-        if let stream, stream.phase == .ended {
-            return isReadonly || sawLive || startAttempted
-        }
-        return !session.hosted && !resumed && !session.live && (isReadonly || startAttempted)
-    }
-
     private var showsEmulator: Bool {
-        !runsElsewhere && !showsRestartPrompt && !isResuming
+        !runsElsewhere && stream?.phase != .ended && !isResuming
     }
 
     private func openTerminal() {
@@ -159,22 +149,8 @@ struct AgentTerminalPane: View {
             } description: {
                 Text("terminal.running_elsewhere.description")
             }
-        } else if showsRestartPrompt {
-            ContentUnavailableView {
-                Label("terminal.not_running.title", systemImage: "terminal")
-            } description: {
-                if !isReadonly {
-                    Text("terminal.not_running.description")
-                }
-            } actions: {
-                if !isReadonly {
-                    Button("session.actions.resume") { resume(force: true) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!isReady || isResuming)
-                }
-            }
         } else if let stream {
-            if stream.phase == .connecting && (!hasScreen || !isReady) {
+            if stream.phase != .live && (!hasScreen || !isReady || stream.phase == .ended) {
                 waitingIndicator
             }
         } else {
@@ -190,7 +166,7 @@ struct AgentTerminalPane: View {
         .background(.regularMaterial, in: .rect(cornerRadius: Radius.lg))
     }
 
-    private func resume(force: Bool = false) {
+    private func resume(force: Bool = true) {
         guard isActive, isReady, !isReadonly, !isResuming, let client = appModel.client else { return }
         terminals.resume(
             session.key,

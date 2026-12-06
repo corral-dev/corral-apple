@@ -55,6 +55,10 @@ struct MacUpdateSettings: View {
                     ProgressView().controlSize(.small)
                     Text("mac.updates.cli_installing \(version)")
                         .foregroundStyle(.secondary)
+                case .upgradeAvailable:
+                    Text("mac.updates.cli_needs_sync")
+                        .foregroundStyle(.secondary)
+                    Button("action.retry") { cliSync.syncNow() }
                 case .upgrading(_, let target):
                     ProgressView().controlSize(.small)
                     Text("mac.updates.cli_upgrading \(target)")

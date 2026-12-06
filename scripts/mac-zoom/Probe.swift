@@ -10,34 +10,48 @@ struct Probe {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("zoom.json")
+        let waitForZoom = { (targetURL: URL, expected: Int) -> Bool in
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                if MacInterfaceZoom(fileURL: targetURL).percentage == expected { return true }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            return MacInterfaceZoom(fileURL: targetURL).percentage == expected
+        }
         let zoom = MacInterfaceZoom(fileURL: url)
         precondition(zoom.percentage == 100)
         for _ in 0..<100 { zoom.increase() }
         precondition(zoom.percentage == 150 && !zoom.canIncrease)
-        precondition(MacInterfaceZoom(fileURL: url).percentage == 150)
+        precondition(waitForZoom(url, 150))
         for _ in 0..<100 { zoom.decrease() }
         precondition(zoom.percentage == 80 && !zoom.canDecrease)
         zoom.reset()
-        precondition(MacInterfaceZoom(fileURL: url).percentage == 100)
+        precondition(waitForZoom(url, 100))
         zoom.setPercentage(Int.max)
         precondition(zoom.percentage == 150)
         zoom.setPercentage(Int.min)
         precondition(zoom.percentage == 80)
         zoom.setPercentage(126)
         precondition(zoom.percentage == 130)
+        precondition(waitForZoom(url, 130))
         try Data("corrupt".utf8).write(to: url)
         precondition(MacInterfaceZoom(fileURL: url).percentage == 100)
         try JSONEncoder().encode(-500).write(to: url)
         precondition(MacInterfaceZoom(fileURL: url).percentage == 80)
         let parent = directory.appendingPathComponent("file-not-directory")
         try Data().write(to: parent)
-        let unwritable = MacInterfaceZoom(fileURL: parent.appendingPathComponent("zoom.json"))
+        let unwritableURL = parent.appendingPathComponent("zoom.json")
+        let unwritable = MacInterfaceZoom(fileURL: unwritableURL)
         unwritable.increase()
+        let failDeadline = Date().addingTimeInterval(2.0)
+        while !unwritable.persistenceFailed && Date() < failDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
         precondition(unwritable.percentage == 110 && unwritable.persistenceFailed)
         try FileManager.default.removeItem(at: parent)
         unwritable.setPercentage(110)
         precondition(!unwritable.persistenceFailed)
-        precondition(MacInterfaceZoom(fileURL: parent.appendingPathComponent("zoom.json")).percentage == 110)
+        precondition(waitForZoom(unwritableURL, 110))
         print("PASS zoom bounds, normalization, persistent restart, corrupt fallback and save-failure recovery")
 
         MacMenuTypography.shared.configure(zoom: zoom)

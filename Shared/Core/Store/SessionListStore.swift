@@ -534,6 +534,9 @@ final class SessionListStore {
             return
         }
         recordsByKey[oldKey] = nil
+        if let readMtime = locallyReadMtime.removeValue(forKey: oldKey) {
+            locallyReadMtime[newKey] = max(locallyReadMtime[newKey] ?? 0, readMtime)
+        }
         revisionByKey[newKey] = max(revisionByKey[newKey] ?? 0, revisionByKey[oldKey] ?? 0)
         revisionByKey[oldKey] = nil
         listKeys = Self.uniqueKeys(listKeys.map { $0 == oldKey ? newKey : $0 })
@@ -652,6 +655,7 @@ private extension SessionSummary {
         let isUnreadMarker = marker?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unread"
         return SessionSummary(
             key: key, runtime: runtime, sessionID: sessionID, shortID: shortID,
+            corralID: corralID,
             title: title, cwd: cwd, cwdDisplay: cwdDisplay, mtime: mtime, time: time,
             sizeKB: sizeKB, status: status, live: live, hosted: hosted,
             attention: attention == .unread ? .none : attention,

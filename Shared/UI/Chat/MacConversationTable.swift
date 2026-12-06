@@ -396,12 +396,12 @@ struct MacConversationTable: NSViewRepresentable {
         private static var copyLocalizedCache: (localeID: String, copied: String, copyMarkdown: String)?
         private static let userLinkAttributes: [NSAttributedString.Key: Any] = [
             .foregroundColor: NSColor(Palette.userBubbleForeground),
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineStyle: 0,
             .cursor: NSCursor.pointingHand,
         ]
         private static let assistantLinkAttributes: [NSAttributedString.Key: Any] = [
             .foregroundColor: NSColor(Palette.accent),
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineStyle: 0,
             .cursor: NSCursor.pointingHand,
         ]
         private static let defaultSelectedTextAttributes: [NSAttributedString.Key: Any] = [

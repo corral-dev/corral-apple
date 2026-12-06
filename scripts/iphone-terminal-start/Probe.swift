@@ -197,6 +197,11 @@ struct TerminalColorScheme {
                 }
             }
             var attempt = 0
+            if force, let existing = self?.terminals[key], existing.stream.phase == .ended {
+                try? await Task.sleep(for: RemoteRecoveryPolicy.backoffDuration(attempt: 0))
+                guard !Task.isCancelled, let self, let client, self.resumeClients[key] == clientID,
+                      client.state != .disconnected else { return }
+            }
             while !Task.isCancelled, let self, let client,
                   self.resumeClients[key] == clientID, client.state != .disconnected {
                 if !force, let existing = self.terminals[key],
@@ -215,16 +220,9 @@ struct TerminalColorScheme {
                 } catch {
                     guard !Task.isCancelled, self.resumeClients[key] == clientID,
                           client.state != .disconnected else { return }
-                    switch RemoteRecoveryPolicy.classify(error) {
-                    case .retryable:
-                        let delay = RemoteRecoveryPolicy.backoffDuration(attempt: attempt)
-                        attempt += 1
-                        try? await Task.sleep(for: delay)
-                        continue
-                    case .notFound, .permanent:
-                        self.failedStartKeys.insert(key)
-                        return
-                    }
+                    let delay = RemoteRecoveryPolicy.backoffDuration(attempt: attempt)
+                    attempt += 1
+                    try? await Task.sleep(for: delay)
                 }
             }
         }
@@ -379,10 +377,14 @@ struct Fixture: View {
             presentation.presented = false; settle()
             presentation.presented = true; settle()
             check(model.client?.calls == 1, "reveal does not duplicate resume")
-            RemoteTerminalStream.instances.last?.phase = .ended; settle()
-            check(model.client?.calls == 1, "watched exit does not auto-restart")
+            RemoteTerminalStream.instances.last?.phase = .ended; settle(0.6)
+            // Owner ruling 2026-12-05: ended sessions in terminal view auto-resume natively.
+            check(model.client?.calls == 2 && model.client?.completed == 2,
+                  "watched exit auto-resumes natively with backoff")
         }
         scenario("stale hosted entry", session: SessionSummary(hosted: true)) { model, _, _ in
+            // Force-resuming an ended stream waits one initial backoff (400ms) + 50ms RPC.
+            settle(0.25)
             check(model.client?.calls == 1 && model.client?.completed == 1, "ended first attach recovers once")
             check(RemoteTerminalStream.instances.last?.phase == .live, "stale attach replaced by live stream")
         }
@@ -526,14 +528,24 @@ struct Fixture: View {
             let stream = terminals.terminal(for: "stopped-relocate-2", client: model.client)?.stream
             check(stream?.phase == .live, "relocated stopped session reaches live terminal")
         }
-        scenario("permanent resume failure does not loop", session: SessionSummary(key: "perm-fail", hosted: false), configure: { model, _, _ in
+        scenario("resume failure backs off without hot-looping and stops on disconnect", session: SessionSummary(key: "perm-fail", hosted: false), configure: { model, _, _ in
             model.client?.permanentFailure = true
-        }) { model, terminals, _ in
-            settle(0.3)
-            check(model.client?.calls == 1 && model.client?.completed == 0,
-                  "permanent resume failure attempts once without looping")
-            check(terminals.hasFailedStart("perm-fail", client: model.client),
-                  "permanent resume failure records failed start for restart prompt")
+        }) { model, _, _ in
+            // Owner ruling 2026-12-05: no restartPrompt UI; failures back off (400ms -> 800ms -> ...)
+            // instead of hot-looping, and cancel cleanly on disconnect.
+            let initialCalls = model.client?.calls ?? 0
+            check(initialCalls >= 1 && initialCalls <= 2 && model.client?.completed == 0,
+                  "failure backs off instead of hot-looping (initialCalls=\(initialCalls))")
+            settle(0.5)
+            let afterBackoff = model.client?.calls ?? 0
+            check(afterBackoff >= initialCalls && afterBackoff <= initialCalls + 2 && model.client?.completed == 0,
+                  "sustained failure stays bounded by exponential backoff (afterBackoff=\(afterBackoff))")
+            model.client?.state = .disconnected
+            settle(0.1)
+            let afterDisconnect = model.client?.calls ?? 0
+            settle(0.95)
+            check(model.client?.calls == afterDisconnect,
+                  "disconnect stops backoff retries cleanly")
         }
     }
 }

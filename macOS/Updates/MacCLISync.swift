@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// Keeps the companion `corral` CLI installed and synchronized with `Corral.app`'s
-/// version on non-sandboxed macOS builds. Never touches `dev` editable installs or
+/// version on non-sandboxed macOS builds. Never touches `dev` workspace builds or
 /// downgrades a newer CLI.
 @MainActor
 @Observable
@@ -16,6 +16,7 @@ final class MacCLISync {
         case ahead(cliVersion: String)
         case devInstall(version: String)
         case installing(targetVersion: String)
+        case upgradeAvailable(from: String, to: String)
         case upgrading(from: String, to: String)
         case needsHomebrew
         case failed(String)
@@ -215,7 +216,7 @@ final class MacCLISync {
         case .upgrade(let targetVersion, let channel, let viaVersionFlag):
             let currentVersion = inspected.snapshot?.version ?? "0.0.0"
             guard allowMutate, let corralURL else {
-                status = .upgrading(from: currentVersion, to: targetVersion)
+                status = .upgradeAvailable(from: currentVersion, to: targetVersion)
                 return
             }
             await performUpgrade(

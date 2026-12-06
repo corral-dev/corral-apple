@@ -21,6 +21,8 @@ struct SessionSplitContext {
     var openCreated: (_ route: SessionRoute) -> Void = { _ in }
     /// Opens a conversation directly in the requested mode (e.g. Agent Terminal).
     var openMode: (_ route: SessionRoute, _ mode: SessionDetailMode) -> Void = { _, _ in }
+    /// Opens a full-text search hit and scrolls the conversation to the matched message.
+    var openSearchResult: (_ route: SessionRoute, _ target: FulltextJumpTarget?) -> Void = { _, _ in }
     var showSettings: () -> Void
     var showPairing: () -> Void
     var showQuotas: () -> Void
@@ -254,6 +256,9 @@ struct SessionListView: View {
             placement: isCompact ? .automatic : .navigationBarDrawer(displayMode: .always),
             prompt: Text("sessions.search")
         )
+        .onSubmit(of: .search) {
+            openHighlightedOrFirstSearchResult()
+        }
         .modifier(SessionListSystemSearchPlacement(enabled: isCompact))
         .focusedSceneValue(\.corralSearchSessions, CorralCommandAction(id: host.hostID) {
             isSearchPresented = true
@@ -513,6 +518,10 @@ struct SessionListView: View {
         } else {
             List(selection: listSelectionBinding) {
                 ForEach(rows) { row in
+                    let jumpTarget = FulltextJumpTarget(
+                        line: row.match.lines.first,
+                        query: listStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
                     SessionListItem(
                         session: row.session,
                         onPin: { Task { await togglePin(row.session) } },
@@ -520,12 +529,18 @@ struct SessionListView: View {
                         onDelete: { target in Task { await deleteSession(target) } },
                         onOpen: isCompact ? {
                             retainSearchResult(row.session)
-                            split.open(SessionRoute(key: row.session.key), false)
+                            split.openSearchResult(SessionRoute(key: row.session.key), jumpTarget)
                         } : nil,
                         contextActions: contextActions(for: row.session)
                     ) {
                         FulltextResultRow(session: row.session, match: row.match)
                     }
+                    .simultaneousGesture(
+                        TapGesture(count: 2).onEnded {
+                            retainSearchResult(row.session)
+                            split.openSearchResult(SessionRoute(key: row.session.key), jumpTarget)
+                        }
+                    )
                     .listRowBackground(listBackground)
                     .onAppear { retainSearchResult(row.session) }
                 }
@@ -543,6 +558,30 @@ struct SessionListView: View {
             .contentMargins(.top, Space.sm, for: .scrollContent)
             .contentMargins(.bottom, searchBarClearance, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)
+            .onKeyPress(.return) {
+                openHighlightedOrFirstSearchResult()
+                return .handled
+            }
+        }
+    }
+
+    private func openHighlightedOrFirstSearchResult() {
+        let query = listStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if showsFulltext {
+            let rows = fulltextRows
+            guard !rows.isEmpty else { return }
+            let selectedKey = split.selection.wrappedValue?.key
+            let targetRow = rows.first { $0.session.key == selectedKey } ?? rows[0]
+            retainSearchResult(targetRow.session)
+            let jumpTarget = FulltextJumpTarget(line: targetRow.match.lines.first, query: query)
+            split.openSearchResult(SessionRoute(key: targetRow.session.key), jumpTarget)
+        } else {
+            let visible = visibleSections.flatMap(\.sessions)
+            guard !visible.isEmpty else { return }
+            let selectedKey = split.selection.wrappedValue?.key
+            let session = visible.first { $0.key == selectedKey } ?? visible[0]
+            retainSearchResult(session)
+            split.open(SessionRoute(key: session.key), false)
         }
     }
 

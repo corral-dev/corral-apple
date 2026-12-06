@@ -42,7 +42,7 @@ The impact intensity is a provisional Corral tuning value, normalized rather tha
 | A fresh question needs an answer in the current conversation | One light tap accompanying the newly visible question card, only under the foreground rules below | Use the request's stable identity. Multiple questions in one request produce one arrival tap. An ordinary question is not a warning |
 | The current assistant turn finishes / unexpectedly stops | Success for verified completion; warning for verified interruption, once per turn, only under the foreground rules below | Completion is the assistant turn's result, not proof that its promised work passed acceptance. The final answer/status remains visible. Never infer this from a process disappearing or stream silence |
 
-Foreground arrival/completion feedback is conditional on reliable event identity; it is not a prerequisite for the initial user-action implementation. If the phone cannot distinguish a fresh request or terminal turn from restored history, keep that event silent until the data path provides that evidence. This design does not authorize changes to SessKit or the remote protocol.
+Foreground arrival/completion feedback is conditional on reliable event identity; it is not a prerequisite for the initial user-action implementation. If the phone cannot distinguish a fresh request or terminal turn from restored history, keep that event silent until the data path provides that evidence. This design does not authorize changes to SeshKit or the remote protocol.
 
 Always quiet: launch, opening/returning between pages, ordinary scrolling, search typing, keyboard focus, tab changes, opening/closing sheets, expanding activity details, streaming text, tool progress, automatic title/list updates, connection racing, background sync and reconnect snapshots. Disabled or cancelled actions do not vibrate. Attachment picking and standard long-press menus retain native behavior.
 
@@ -83,7 +83,7 @@ One main-actor [UIKit feedback service](../../Shared/UI/Design/HapticFeedback.sw
 
 Callbacks cover accepted text/image batches and question submissions, changed question/filter choices, confirmed pairing/create/clone/handoff/pin/stop/delete/unpair outcomes, explicit failures and the custom history-pull threshold. Network uncertainty produces a warning, authoritative rejection produces an error, and cancellation stays silent. Existing native copy menus have no extra app feedback; no new pasteboard action was introduced.
 
-There is no app-specific haptic setting or stored enablement value. User-action feedback runs by default; unsolicited question/terminal cues remain silent until event identity and notification arbitration are verified. This scope does not change SessKit or the remote protocol.
+There is no app-specific haptic setting or stored enablement value. User-action feedback runs by default; unsolicited question/terminal cues remain silent until event identity and notification arbitration are verified. This scope does not change SeshKit or the remote protocol.
 
 ## Validation and delivery evidence
 
@@ -118,4 +118,4 @@ Record the source commit, installed version, event/attempt identity, outcome and
 
 These references support API scope and semantic principles. The Corral event matrix, intensity starting point, suppression budget and current-session eligibility are product design choices requiring real-device acceptance.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

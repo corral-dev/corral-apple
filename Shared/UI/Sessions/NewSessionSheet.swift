@@ -5,6 +5,7 @@ import AppKit
 
 struct NewSessionSheet: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
 
@@ -22,6 +23,7 @@ struct NewSessionSheet: View {
     @State private var customProject: ProjectEntry?
     @State private var localCorral: URL?
     @State private var isChoosingFolder = false
+    @State private var fittedProjectCount: Int?
     #endif
     @State private var unconfirmedCreation: PendingSessionCreation?
     @State private var errorMessage: String?
@@ -117,8 +119,12 @@ struct NewSessionSheet: View {
     }
 
     #if os(macOS)
-    /// Manual assistant/project choices first, then remembered one-click
-    /// combinations. Assistant and project selections are single-choice.
+    private static let macDialogWidth: CGFloat = 560
+    private static let macProjectChipMaxLabelWidth: CGFloat = 156
+    private static let macProjectMaxRows = 2
+
+    /// Manual assistant/project choices and primary actions first, followed by
+    /// a secondary bottom tray for remembered one-click combinations.
     private var macContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("session.new.title")
@@ -187,26 +193,16 @@ struct NewSessionSheet: View {
             }
             .disabled(options.isLoading || isCreating || isChoosingFolder)
             .interfacePadding(.horizontal, Space.xl)
-            .interfacePadding(.bottom, Space.lg)
+            .interfacePadding(.bottom, Space.md)
+
+            macFooter
 
             if !recentCombos.isEmpty {
                 Divider()
-                    .interfacePadding(.horizontal, Space.xl)
-                // Remembered starts remain usable without waiting for the catalog.
-                VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
-                    macFieldLabel("session.new.quick")
-                    MacFilterChoices {
-                        ForEach(recentCombos) { quickStartButton($0) }
-                    }
-                }
-                .interfacePadding(.horizontal, Space.xl)
-                .interfacePadding(.vertical, Space.lg)
+                macQuickStartTray
             }
-
-            Divider()
-            macFooter
         }
-        .interfaceFrame(width: 560)
+        .interfaceFrame(width: Self.macDialogWidth)
         .focusEffectDisabled()
         .task {
             guard !MacHostCommand.isSandboxed,
@@ -217,35 +213,54 @@ struct NewSessionSheet: View {
         }
     }
 
+    /// Remembered starts sit in a visually quieter bottom tray below Cancel / Start
+    /// and remain usable without waiting for the catalog.
+    private var macQuickStartTray: some View {
+        VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+            Text("session.new.quick")
+                .interfaceFont(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            MacFilterChoices {
+                ForEach(recentCombos) { quickStartButton($0) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .interfacePadding(.horizontal, Space.xl)
+        .interfacePadding(.top, Space.md)
+        .interfacePadding(.bottom, Space.lg)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.035))
+    }
+
     /// Kept separate from the rest of the dialog: one long modifier chain in
     /// this position made the accessibility overloads ambiguous (Xcode 27.2).
+    private var selectedProjectIsInQuickRow: Bool {
+        quickProjects.contains { $0.path == options.selectedProject }
+    }
+
+    @ViewBuilder
     private var projectChoices: some View {
-        HStack(spacing: 6 * interfaceScale) {
-            if options.isReady && !options.isLoading && macProjects.isEmpty, let open = popoverOpenFolder {
-                Button(action: open) {
-                    Label("session.new.project.choose_folder", systemImage: "folder")
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("corral.newSession.openFolder")
-            } else {
-                MacFilterChoices {
-                    ForEach(quickProjects) { project in
-                        MacQuickFilterButton(selected: project.path == options.selectedProject) {
-                            Text(verbatim: project.displayName)
-                        } action: {
-                            options.selectedProject = project.path
-                        }
+        if options.isReady && !options.isLoading && macProjects.isEmpty, let open = popoverOpenFolder {
+            Button(action: open) {
+                Label("session.new.project.choose_folder", systemImage: "folder")
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("corral.newSession.openFolder")
+        } else {
+            MacNewSessionProjectFlow(
+                horizontalSpacing: 6 * interfaceScale,
+                verticalSpacing: Space.sm * interfaceScale
+            ) {
+                ForEach(quickProjects) { project in
+                    macProjectButton(project)
                         .help(Text(verbatim: project.path))
-                    }
                 }
-                // Keep the current project visible outside the scrolling quick
-                // set, just like the sidebar's pinned picker entry.
-                MacQuickFilterButton(selected: selectedProject != nil) {
+                // Highlight the trailing picker only when the chosen project is
+                // outside the visible quick set; otherwise show a neutral More button.
+                MacQuickFilterButton(selected: selectedProject != nil && !selectedProjectIsInQuickRow) {
                     projectSummaryLabel
                 } action: {
                     showProjects = true
                 }
-                .layoutPriority(1)
                 .accessibilityLabel(Text("session.new.project"))
                 .accessibilityValue(projectSummaryLabel.title)
                 .accessibilityIdentifier("corral.newSession.project")
@@ -257,6 +272,38 @@ struct NewSessionSheet: View {
                     )
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                MacNewSessionProjectFitLayout(
+                    maxRows: Self.macProjectMaxRows,
+                    horizontalSpacing: 6 * interfaceScale
+                ) {
+                    ForEach(projectCandidates) { project in
+                        macProjectButton(project)
+                    }
+                    MacQuickFilterButton(selected: selectedProject != nil && !selectedProjectIsInQuickRow) {
+                        projectSummaryLabel
+                    } action: {}
+                    Color.clear
+                        .onGeometryChange(for: Int.self) { Int($0.size.width.rounded()) } action: { count in
+                            if fittedProjectCount != count { fittedProjectCount = count }
+                        }
+                }
+                .hidden()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func macProjectButton(_ project: ProjectEntry) -> some View {
+        MacQuickFilterButton(selected: project.path == options.selectedProject) {
+            Text(verbatim: project.displayName)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: Self.macProjectChipMaxLabelWidth * interfaceScale)
+        } action: {
+            options.selectedProject = project.path
         }
     }
 
@@ -344,10 +391,18 @@ struct NewSessionSheet: View {
             .foregroundStyle(.secondary)
     }
 
-    /// Selection never reorders or expands the recent quick set; the pinned
-    /// summary exposes every selection, including choices from More.
+    private var projectCandidates: [ProjectEntry] {
+        Array(options.projects.filter { !$0.path.isEmpty }.prefix(24))
+    }
+
+    /// Selection never reorders or expands the recent quick set; pack up to two
+    /// wrapped rows using exact measured button widths so row two stays full.
     private var quickProjects: [ProjectEntry] {
-        Array(options.projects.filter { !$0.path.isEmpty }.prefix(SessionListFiltering.recentLimit))
+        let candidates = projectCandidates
+        guard let fittedProjectCount else {
+            return Array(candidates.prefix(10))
+        }
+        return Array(candidates.prefix(min(fittedProjectCount, candidates.count)))
     }
 
     private var selectedProject: ProjectEntry? {
@@ -355,11 +410,11 @@ struct NewSessionSheet: View {
     }
 
     private var projectSummaryLabel: ProjectFilterSummaryLabel {
-        let project = selectedProject
+        let project = selectedProjectIsInQuickRow ? nil : selectedProject
         return ProjectFilterSummaryLabel(
             selected: project.map { [$0.path.isEmpty ? .noProject : .project(path: $0.path)] } ?? [],
             options: project.map { [SessionProjectOption(path: $0.path, label: $0.displayName)] } ?? [],
-            maximumNameWidth: 108 * interfaceScale
+            maximumNameWidth: 92 * interfaceScale
         )
     }
 
@@ -376,6 +431,7 @@ struct NewSessionSheet: View {
             Spacer(minLength: Space.md * interfaceScale)
             if isCreating { ProgressView().interfaceControlSize(.small) }
             Button("action.cancel") { dismiss() }
+                .tint(.primary)
                 .keyboardShortcut(.cancelAction)
             Button("session.new.start") { Task { await create() } }
                 .buttonStyle(.borderedProminent)
@@ -454,10 +510,11 @@ struct NewSessionSheet: View {
     }
 
     private var mobileQuickProjects: [ProjectEntry] {
-        var projects = Array(options.projects.filter { !$0.path.isEmpty }.prefix(3))
+        let limit = 6
+        var projects = Array(options.projects.filter { !$0.path.isEmpty }.prefix(limit))
         if !projects.contains(where: { $0.path == options.selectedProject }),
            let selected = options.projects.first(where: { $0.path == options.selectedProject }) {
-            if projects.count == 3 { projects.removeLast() }
+            if projects.count == limit { projects.removeLast() }
             projects.append(selected)
         }
         return projects
@@ -682,3 +739,100 @@ struct NewSessionSheet: View {
 enum NewSessionRoute: Hashable {
     case projects
 }
+
+#if os(macOS)
+/// Wrapping flow layout for the Mac New Session project pills and trailing More picker.
+private struct MacNewSessionProjectFlow: Layout {
+    var horizontalSpacing: CGFloat
+    var verticalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrangement(width: proposal.width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = arrangement(width: bounds.width, subviews: subviews)
+        for (subview, frame) in zip(subviews, layout.frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(frame.size)
+            )
+        }
+    }
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+        let idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let naturalWidth = idealSizes.reduce(0) { $0 + $1.width }
+            + CGFloat(max(0, subviews.count - 1)) * horizontalSpacing
+        let available = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? naturalWidth
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for (subview, ideal) in zip(subviews, idealSizes) {
+            let size = subview.sizeThatFits(ProposedViewSize(width: min(ideal.width, available), height: nil))
+            if x > 0 && x + size.width > available + 0.5 {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            frames.append(CGRect(x: x, y: y, width: size.width, height: size.height))
+            x += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (CGSize(width: available, height: y + rowHeight), frames)
+    }
+}
+
+/// Hidden measurement layout that counts how many candidate project pills fit
+/// across `maxRows` rows alongside the trailing More pill using real SwiftUI sizes.
+private struct MacNewSessionProjectFitLayout: Layout {
+    var maxRows: Int
+    var horizontalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: 1)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 2 else { return }
+        let candidateCount = subviews.count - 2
+        let moreWidth = subviews[candidateCount].sizeThatFits(.unspecified).width
+        let available = max(0, bounds.width)
+        var fitted = 0
+        var row = 0
+        var x: CGFloat = 0
+        let lastRowLimit = max(0, available - moreWidth - horizontalSpacing)
+
+        for index in 0..<candidateCount {
+            let chipWidth = min(subviews[index].sizeThatFits(.unspecified).width, available)
+            let rowLimit = row == maxRows - 1 ? lastRowLimit : available
+            let nextX = x == 0 ? chipWidth : x + horizontalSpacing + chipWidth
+            if nextX <= rowLimit + 0.5 {
+                fitted += 1
+                x = nextX
+            } else if row + 1 < maxRows {
+                row += 1
+                if chipWidth <= lastRowLimit + 0.5 {
+                    fitted += 1
+                    x = chipWidth
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+
+        for index in 0...candidateCount {
+            subviews[index].place(at: bounds.origin, anchor: .topLeading, proposal: .zero)
+        }
+        subviews[candidateCount + 1].place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: CGFloat(fitted), height: 1)
+        )
+    }
+}
+#endif

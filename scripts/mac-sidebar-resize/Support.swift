@@ -2,12 +2,14 @@ import AppKit
 import SwiftUI
 import Observation
 
-struct RichMessage { let seq: Int; let text: String?; let role: String; var chatBodyText: String? { text } }
+struct RichMessage { let seq: Int; let text: String?; let role: String; var isStreaming = false; var chatBodyText: String? { text } }
 enum ChatMarkdown {
     static let referenceBodyPointSize: CGFloat = 14
-    static func attributed(_ text: String) -> AttributedString { AttributedString(text) }
+    static func attributed(_ text: String, cache: Bool = true, streaming: Bool = false) -> AttributedString { AttributedString(text) }
+    static func applyLinkFont(to _: NSMutableAttributedString, in _: NSRange) {}
 }
 enum Palette {
+    static let inkPrimary = Color.primary
     static let accent = Color.accentColor
     static let userBubbleForeground = Color.primary
 }

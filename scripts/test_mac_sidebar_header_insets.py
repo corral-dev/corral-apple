@@ -23,6 +23,10 @@ with tempfile.TemporaryDirectory(prefix="corral-sidebar-header-") as directory:
     generated = Path(directory) / "ProductionHeader.swift"
     generated.write_text("""import AppKit
 import SwiftUI
+enum Palette {
+    static let inkSecondary = Color.secondary
+    static let inkTertiary = Color.secondary
+}
 struct HeaderSection {
     let title: String
     let items: [Int]

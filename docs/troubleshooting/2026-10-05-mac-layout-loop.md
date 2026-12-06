@@ -40,4 +40,4 @@ The installed Release opened the exact reported working conversation through nat
 
 The semantic action route uses Apple's [accessibility action API](https://developer.apple.com/documentation/applicationservices/1462091-axuielementperformaction) and selected/size attributes; it requires existing accessibility permission. It does not inject pointer events.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

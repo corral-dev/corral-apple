@@ -7,7 +7,7 @@ struct MacFulltextSearch: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
-    var onOpen: (String) async throws -> Bool
+    var onOpen: (String, FulltextJumpTarget?) async throws -> Bool
     var state: MacSearchState
 
     private var query: String {
@@ -49,16 +49,22 @@ struct MacFulltextSearch: View {
                     ProgressView().interfaceControlSize(.small)
                 }
                 Button {
-                    dismissSearch()
+                    if !query.isEmpty {
+                        editQuery("")
+                        fieldFocused = true
+                    } else {
+                        dismissSearch()
+                    }
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .interfaceFont(.title3)
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.borderless)
+                .tint(.primary)
                 // Escape stays with onExitCommand, after any input method.
-                .help(Text("action.dismiss"))
-                .accessibilityLabel(Text("action.dismiss"))
+                .help(query.isEmpty ? Text("action.dismiss") : Text("action.clear"))
+                .accessibilityLabel(query.isEmpty ? Text("action.dismiss") : Text("action.clear"))
             }
             .interfacePadding(Space.md)
             Divider()
@@ -135,8 +141,8 @@ struct MacFulltextSearch: View {
                 ScrollViewReader { proxy in
                 List(selection: Binding(get: { selection }, set: { selection = $0 })) {
                     ForEach(result.matches) { match in
-                        Button { openMatch(match.key) } label: { matchRow(match) }
-                            .buttonStyle(.plain)
+                        matchRow(match)
+                            .contentShape(Rectangle())
                             .disabled(openingKey != nil)
                             .tag(match.key).id(match.key)
                             .background(MacSearchScrollBookmark(state: state))
@@ -148,6 +154,12 @@ struct MacFulltextSearch: View {
                     }
                 }
                 .listStyle(.inset)
+                .contextMenu(forSelectionType: String.self) { _ in
+                } primaryAction: { keys in
+                    if let key = keys.first ?? selection {
+                        openMatch(key)
+                    }
+                }
                 .onKeyPress(.return) { openSelection(); return .handled }
                 .focusEffectDisabled()
                 .onChange(of: selection) { _, key in
@@ -197,6 +209,11 @@ struct MacFulltextSearch: View {
                 }
                 ForEach(Array(match.lines.enumerated()), id: \.offset) { _, line in
                     snippet(line, runtime: match.session?.runtime)
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) {
+                            selection = match.key
+                            openMatch(match.key, line: line)
+                        }
                 }
             }
         }
@@ -299,12 +316,17 @@ struct MacFulltextSearch: View {
     private func openSelection() {
         if searchStore.errorMessage != nil { retrySearch(); return }
         guard let matches = searchStore.result?.matches, !matches.isEmpty else { return }
-        let key = matches.first { $0.key == selection }?.key ?? matches[0].key
-        openMatch(key)
+        let match = matches.first { $0.key == selection } ?? matches[0]
+        openMatch(match.key, line: match.lines.first)
     }
 
-    private func openMatch(_ key: String) {
+    private func openMatch(_ key: String, line: FulltextLine? = nil) {
         guard openingKey == nil else { return }
+        let resolvedLine = line ?? searchStore.result?.matches.first(where: { $0.key == key })?.lines.first
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: FulltextJumpTarget? = (resolvedLine != nil || !trimmedQuery.isEmpty)
+            ? FulltextJumpTarget(line: resolvedLine, query: trimmedQuery)
+            : nil
         // Opening wins over a running search: cancel the search first so
         // Return never looks dead while results stream in.
         if searchStore.isSearching { searchStore.cancelPending() }
@@ -320,7 +342,7 @@ struct MacFulltextSearch: View {
                 #if DEBUG
                 let started = Date()
                 #endif
-                if try await onOpen(key), !Task.isCancelled {
+                if try await onOpen(key, target), !Task.isCancelled {
                     #if DEBUG
                     if inspectionClaimed {
                         writeInspection(["open_ms": Date().timeIntervalSince(started) * 1000,

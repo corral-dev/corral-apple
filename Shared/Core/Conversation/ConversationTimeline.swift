@@ -401,7 +401,10 @@ nonisolated enum ConversationWatchApply: Sendable {
             && localGeneration != incomingGeneration
 
         if generationChanged {
-            let merged = ConversationMessageMerge.combining(locals, with: incoming)
+            // Already-sent local echoes hold `localAfterSeq` from the retired generation;
+            // keeping them across a generation reset can pin old messages after the new tail.
+            let survivingLocals = locals.filter { $0.delivery != .sent }
+            let merged = ConversationMessageMerge.combining(survivingLocals, with: incoming)
             return ConversationWatchApplyResult(
                 messages: merged,
                 oldestSequence: incomingOldest > 0 ? incomingOldest : oldestOfficial(in: merged),

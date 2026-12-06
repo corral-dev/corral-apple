@@ -242,6 +242,21 @@ nonisolated enum ChatMarkdown: Sendable {
                 text[range].mergeAttributes(attrs)
             }
         }
+        for (link, linkRange) in text.runs[\.link].reversed() where link != nil {
+            let subRuns = Array(text[linkRange].runs[\.inlinePresentationIntent])
+            for (inlineIntent, subRange) in subRuns.reversed() {
+                let isStrong = inlineIntent?.contains(.stronglyEmphasized) == true
+                let isItalic = inlineIntent?.contains(.emphasized) == true
+                let isCode = inlineIntent?.contains(.code) == true
+                text[subRange].font = linkFont(
+                    size: bodySize,
+                    isStrong: isStrong,
+                    isItalic: isItalic,
+                    isCode: isCode,
+                    strongWeight: strongWeight
+                )
+            }
+        }
     }
 
     /// Re-applies a heading or table-header font size/weight across `range`
@@ -627,5 +642,68 @@ nonisolated enum ChatMarkdown: Sendable {
         traits.insert(.bold)
         return PlatformFont(descriptor: base.fontDescriptor.withSymbolicTraits(traits), size: size)
         #endif
+    }
+
+    /// Clickable hyperlink typography: no underline; distinguished from body
+    /// prose via rounded medium/semibold font (and semibold monospaced for
+    /// linked inline code) across both macOS and iOS.
+    static func linkFont(
+        size: CGFloat,
+        isStrong: Bool = false,
+        isItalic: Bool = false,
+        isCode: Bool = false,
+        strongWeight: PlatformFont.Weight = .semibold
+    ) -> PlatformFont {
+        if isCode {
+            return PlatformFont.monospacedSystemFont(ofSize: size * 0.89, weight: .semibold)
+        }
+        let weight: PlatformFont.Weight = isStrong ? strongWeight : .medium
+        let base = PlatformFont.systemFont(ofSize: size, weight: weight)
+        #if canImport(UIKit)
+        var descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
+        if isItalic {
+            var traits = descriptor.symbolicTraits
+            traits.insert(.traitItalic)
+            if let italicDescriptor = descriptor.withSymbolicTraits(traits) {
+                descriptor = italicDescriptor
+            }
+        }
+        return PlatformFont(descriptor: descriptor, size: size)
+        #else
+        var descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
+        if isItalic {
+            var traits = descriptor.symbolicTraits
+            traits.insert(.italic)
+            descriptor = descriptor.withSymbolicTraits(traits)
+        }
+        return PlatformFont(descriptor: descriptor, size: size) ?? base
+        #endif
+    }
+
+    /// Applies the clickable hyperlink font to an already-built attributed
+    /// range (such as auto-detected local path links) while preserving its
+    /// existing size, monospaced/italic traits, and strong weight.
+    static func applyLinkFont(to mutable: NSMutableAttributedString, in range: NSRange) {
+        guard range.length > 0 else { return }
+        mutable.enumerateAttribute(.font, in: range, options: []) { value, subRange, _ in
+            let existing = (value as? PlatformFont) ?? PlatformFont.systemFont(ofSize: referenceBodyPointSize)
+            let traits = existing.fontDescriptor.symbolicTraits
+            #if canImport(UIKit)
+            let isMono = traits.contains(.traitMonoSpace)
+            let isBold = traits.contains(.traitBold)
+            let isItalic = traits.contains(.traitItalic)
+            #else
+            let isMono = traits.contains(.monoSpace)
+            let isBold = traits.contains(.bold)
+            let isItalic = traits.contains(.italic)
+            #endif
+            let styled = linkFont(
+                size: isMono ? existing.pointSize / 0.89 : existing.pointSize,
+                isStrong: isBold,
+                isItalic: isItalic,
+                isCode: isMono
+            )
+            mutable.addAttribute(.font, value: styled, range: subRange)
+        }
     }
 }

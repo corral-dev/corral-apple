@@ -119,4 +119,4 @@ programmatic-navigation bounce guard). See `IOS_OPTIMIZATION_PROGRAM.md`
   the `SessionSplitView.init()` ticket-consumption bug and owner verified
   notification-tap navigation working on the paired iPhone.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

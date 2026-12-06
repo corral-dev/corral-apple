@@ -5,11 +5,29 @@ import SwiftUI
 /// `SwiftUI.Canvas` batch-drawn edges with port anchors, phase containers, and
 /// floating macOS 26 Liquid Glass HUD controls.
 struct MacWorkflowCanvasView: View {
+    let detail: HostWorkflowDetail
+    let graph: WorkflowGraphSnapshot
+    let isReadonly: Bool
+
+    var body: some View {
+        let layout = WorkflowGraphLayout.compute(
+            snapshot: graph,
+            expandedGroupIDs: detail.expandedGroupIDs,
+            collapsedGroupIDs: detail.collapsedGroupIDs
+        )
+        MacWorkflowCanvasViewport(detail: detail, graph: graph, layout: layout, isReadonly: isReadonly)
+    }
+}
+
+/// Isolates high-frequency pan/zoom viewport state from `WorkflowGraphLayout.compute`
+/// so trackpad gestures never recompute the DAG layout on every frame.
+private struct MacWorkflowCanvasViewport: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let detail: HostWorkflowDetail
     let graph: WorkflowGraphSnapshot
+    let layout: WorkflowGraphLayout.Result
     let isReadonly: Bool
 
     @State private var zoom: CGFloat = 1.0
@@ -28,11 +46,6 @@ struct MacWorkflowCanvasView: View {
     }
 
     var body: some View {
-        let layout = WorkflowGraphLayout.compute(
-            snapshot: graph,
-            expandedGroupIDs: detail.expandedGroupIDs,
-            collapsedGroupIDs: detail.collapsedGroupIDs
-        )
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 MacWorkflowFormatting.canvasBackground(colorScheme: colorScheme)
@@ -1206,7 +1219,8 @@ private struct MacWorkflowViewportGesture: NSViewRepresentable {
         }
 
         private func isPointInside(_ windowPoint: NSPoint, eventWindow: NSWindow?) -> Bool {
-            guard let window, window === eventWindow else { return false }
+            guard !isHiddenOrHasHiddenAncestor, let window, window === eventWindow,
+                  window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
             let local = convert(windowPoint, from: nil)
             return bounds.contains(local)
         }

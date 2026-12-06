@@ -58,6 +58,8 @@ private struct SessionSplitView: View {
     @State private var autoFocusKey: String?
     @State private var modeRequestCounter = 0
     @State private var requestedMode: SessionModeRequest?
+    @State private var pendingScrollRequest: ChatScrollRequest?
+    @State private var searchLocateTask: Task<Void, Never>?
     @State private var showSettings = false
     @State private var showQuotas = false
     @State private var newSessionRequest = 0
@@ -114,6 +116,7 @@ private struct SessionSplitView: View {
                     open: { select($0, focusComposer: $1, driveCompactColumn: true, armBounceGuard: false) },
                     openCreated: { select($0, focusComposer: true, isCreated: true, driveCompactColumn: true, armBounceGuard: false) },
                     openMode: { select($0, focusComposer: false, initialMode: $1, driveCompactColumn: true, armBounceGuard: false) },
+                    openSearchResult: { openSearchResult($0, target: $1) },
                     showSettings: { showSettings = true },
                     showPairing: onPair,
                     showQuotas: { showQuotas = true },
@@ -225,6 +228,32 @@ private struct SessionSplitView: View {
         PushRegistrar.shared.updateAppIconBadge(feed.listStore.appIconBadgeCount)
     }
 
+    private func openSearchResult(_ route: SessionRoute, target: FulltextJumpTarget?) {
+        searchLocateTask?.cancel()
+        pendingScrollRequest = nil
+        select(
+            route,
+            focusComposer: false,
+            initialMode: target != nil ? .chat : nil,
+            driveCompactColumn: true,
+            armBounceGuard: false
+        )
+        guard let target else { return }
+        let targetKey = route.key
+        let client = appModel.client
+        let loaded = presentation.store?.visibleMessages ?? []
+        searchLocateTask = Task {
+            let seq = await FulltextSearchLocator.locateMessageSeq(
+                key: targetKey,
+                target: target,
+                client: client,
+                loadedMessages: loaded
+            )
+            guard !Task.isCancelled, selection?.key == targetKey, let seq else { return }
+            pendingScrollRequest = ChatScrollRequest(messageID: "message-\(seq)")
+        }
+    }
+
     private func select(
         _ route: SessionRoute?,
         focusComposer: Bool,
@@ -233,6 +262,10 @@ private struct SessionSplitView: View {
         driveCompactColumn: Bool = true,
         armBounceGuard: Bool = true
     ) {
+        if selection?.key != route?.key {
+            searchLocateTask?.cancel()
+            pendingScrollRequest = nil
+        }
         if let pending = pendingNotificationRequest, route?.key != pending.sessionKey {
             clearPendingNotificationState(cancelPendingOpen: true)
         } else if let missing = missingNotificationKey, route?.key != missing {
@@ -527,6 +560,7 @@ private struct SessionSplitView: View {
                 },
                 metadataStore: feed.listStore,
                 injectedStore: store,
+                scrollRequest: selection?.key == session.key ? pendingScrollRequest : nil,
                 onDidCreateSession: { created in
                     feed.listStore.patchSession(created)
                     feed.listStore.rememberOpened(created)

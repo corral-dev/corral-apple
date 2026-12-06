@@ -126,6 +126,8 @@ nonisolated enum WireProtocol {
     static let mSearch = "search"
     /// Conversation-body search with hit lines (desktop clients).
     static let mSearchFulltext = "search.fulltext"
+    /// Resolve a search hit snippet/timestamp to its `session.messages` seq.
+    static let mSessionLocateMessage = "session.locate_message"
     static let mRuntimesList = "runtimes.list"
     static let mQuotasSnapshot = "quotas.snapshot"
     static let mQuotasWatch = "quotas.watch"

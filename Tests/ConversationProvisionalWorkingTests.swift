@@ -78,4 +78,17 @@ final class ConversationProvisionalWorkingTests: XCTestCase {
         XCTAssertNil(store.provisionalWorkingSince)
         XCTAssertEqual(store.displayAttention, .none)
     }
+
+    func testAttentionEventUpdatesLiveFlag() async {
+        let store = store()
+        XCTAssertTrue(store.isLive)
+        await store.handle(RemoteEvent(channel: "session:claude:provisional", data: [
+            "kind": "attention", "session": "claude:provisional", "attention": "none", "live": false,
+        ]))
+        XCTAssertFalse(store.isLive, "attention event with live=false must update ConversationStore.isLive")
+        await store.handle(RemoteEvent(channel: "session:claude:provisional", data: [
+            "kind": "attention", "session": "claude:provisional", "attention": "working", "live": true,
+        ]))
+        XCTAssertTrue(store.isLive, "attention event with live=true must restore ConversationStore.isLive")
+    }
 }

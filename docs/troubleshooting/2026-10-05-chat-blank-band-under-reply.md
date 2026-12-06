@@ -40,4 +40,4 @@ The Mac bubble text (`Shared/UI/Chat/SelectableAttributedText.swift`, macOS bran
 - Do not paper over the band with extra scroll-to-bottom retries.
 - Do not force a full `ensureLayout` on every `layout()`; that was a diagnostic and costs a full relayout per pass.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

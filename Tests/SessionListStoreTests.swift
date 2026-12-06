@@ -1096,4 +1096,61 @@ final class SessionListStoreTests: XCTestCase {
             }
         }
     }
+
+    func testMarkReadPreservesCorralIDAndSurvivesProvisionalToCanonicalMigration() {
+        let store = SessionListStore()
+        let provisional = SessionSummary(
+            key: "pi:prov1234",
+            runtime: "pi",
+            sessionID: "prov1234",
+            shortID: "prov1234",
+            corralID: "pi:prov1234",
+            title: "Pi Session",
+            cwd: "/tmp/proj",
+            cwdDisplay: "/tmp/proj",
+            mtime: 1_796_500_100.0,
+            time: "just now",
+            sizeKB: 1.0,
+            status: "✅已完成",
+            live: true,
+            hosted: true,
+            attention: .unread,
+            marker: "unread"
+        )
+        store.updateSessions([provisional])
+        store.markReadLocally(key: provisional.key)
+        let afterRead = store.session(for: provisional.key)
+        XCTAssertEqual(afterRead?.corralID, "pi:prov1234", "clearingUnread must preserve corralID")
+        XCTAssertEqual(afterRead?.attention, AttentionKind.none)
+        XCTAssertFalse(SessionPresentation.hasUnread(for: afterRead!))
+
+        // Migrate provisional -> canonical, then receive a stale list snapshot at the SAME mtime
+        // still marked unread; migrated locallyReadMtime must suppress red-dot resurrection!
+        store.migrateSession(from: "pi:prov1234", to: "pi:canon-uuid-5678")
+        let staleCanonical = SessionSummary(
+            key: "pi:canon-uuid-5678",
+            runtime: "pi",
+            sessionID: "canon-uuid-5678",
+            shortID: "canon-uu",
+            corralID: "pi:canon-uu",
+            title: "Pi Session",
+            cwd: "/tmp/proj",
+            cwdDisplay: "/tmp/proj",
+            mtime: 1_796_500_100.0,
+            time: "just now",
+            sizeKB: 1.0,
+            status: "✅已完成",
+            live: true,
+            hosted: true,
+            attention: .unread,
+            marker: "unread"
+        )
+        store.applyListResponse(SessionsListResponse(sessions: [staleCanonical], version: "v2"))
+        let canonicalAfter = store.session(for: "pi:canon-uuid-5678")
+        XCTAssertEqual(canonicalAfter?.corralID, "pi:canon-uu")
+        XCTAssertFalse(
+            SessionPresentation.hasUnread(for: canonicalAfter!),
+            "migrated locallyReadMtime must prevent stale unread snapshot from resurrecting red dot"
+        )
+    }
 }

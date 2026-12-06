@@ -201,7 +201,7 @@ Private raw study material: `~/.config/corral/development/chat-diagrams-20261024
 
 ## Implementation boundaries and acceptance
 
-This is Corral presentation ownership: SessKit's native history interpretation, completion evidence and normalized source are unchanged, no new diagram parsing belongs in `cli/scan`, no transport-side rendering is added and no raw-history repair is implied.
+This is Corral presentation ownership: SeshKit's native history interpretation, completion evidence and normalized source are unchanged, no new diagram parsing belongs in `cli/scan`, no transport-side rendering is added and no raw-history repair is implied.
 
 Implement in bounded increments while delivering both Apple clients together when shared production UI changes:
 

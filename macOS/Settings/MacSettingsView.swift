@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import SwiftUI
 import UserNotifications
@@ -11,6 +12,7 @@ final class MacSettingsState {
     private static let storageKey = "corral.mac.settingsPane"
 
     var isVisible = false
+    @ObservationIgnored weak var window: NSWindow?
     var pane: MacSettingsPane {
         didSet {
             guard pane != oldValue else { return }
@@ -60,9 +62,11 @@ struct MacSettingsSidebar: View {
     var body: some View {
         List(MacSettingsPane.allCases, selection: $state.pane) { pane in
             pane.sidebarLabel
+                .background(NativeSidebarSelection(isSelected: state.pane == pane))
                 .tag(pane)
         }
         .listStyle(.sidebar)
+        .toolbar(removing: .sidebarToggle)
     }
 }
 
@@ -118,18 +122,67 @@ struct MacSettingsView: View {
                 )
         } detail: {
             MacSettingsDetail(state: state)
+                .tint(Palette.accent)
                 .navigationTitle(state.pane.titleKey)
         }
         .navigationSplitViewStyle(.balanced)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.windowBackgroundColor))
         .background {
-            Button("") { dismissWindow(id: "settings") }
-                .keyboardShortcut(.escape, modifiers: [])
-                .hidden()
+            Group {
+                MacSettingsWindowAnchor(state: state)
+                Button("") { dismissWindow(id: "settings") }
+                    .keyboardShortcut(.escape, modifiers: [])
+                Button("") { dismissWindow(id: "settings") }
+                    .keyboardShortcut("w", modifiers: .command)
+            }
+            .hidden()
         }
         .onAppear { state.isVisible = true }
-        .onDisappear { state.isVisible = false }
+        .onDisappear {
+            state.isVisible = false
+            state.window = nil
+        }
+    }
+}
+
+private struct MacSettingsWindowAnchor: NSViewRepresentable {
+    let state: MacSettingsState
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.state = state
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.state = state
+        nsView.syncWindow()
+    }
+
+    static func dismantleNSView(_ nsView: AnchorView, coordinator: ()) {
+        nsView.clearWindow()
+    }
+
+    final class AnchorView: NSView {
+        weak var state: MacSettingsState?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncWindow()
+        }
+
+        func syncWindow() {
+            if let window {
+                state?.window = window
+            }
+        }
+
+        func clearWindow() {
+            if state?.window === window {
+                state?.window = nil
+            }
+        }
     }
 }
 
@@ -179,6 +232,7 @@ private struct MacDisplaySettingsSection: View {
                 Text("mac.pane.terminal").tag(MacWorkspace.PaneMode.terminal)
             }
             .pickerStyle(.segmented)
+            .help(Text("mac.settings.new_session_view.help"))
         }
     }
 }
@@ -211,6 +265,7 @@ private struct MacConnectionSettingsSection: View {
         @Bindable var model = appModel
         Section("settings.connection") {
             Toggle("hosts.prefer_direct", isOn: $model.preferDirectConnection)
+                .help(Text("hosts.prefer_direct.help"))
         }
     }
 }
@@ -264,9 +319,11 @@ private struct MacNotificationSettings: View {
 
 private struct MacMachinesSettings: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(MacCommandCenter.self) private var commands
     @State private var selectedHostID: String?
     @State private var customName = ""
     @State private var fingerprint = ""
+    @State private var copiedFingerprint = false
     @State private var confirmUnpair = false
 
     private var selectedHost: HostInfo? {
@@ -276,8 +333,11 @@ private struct MacMachinesSettings: View {
     var body: some View {
         Form {
             if appModel.hosts.isEmpty {
-                Text("hosts.empty.title")
-                    .foregroundStyle(.secondary)
+                Section {
+                    Text("hosts.empty.title")
+                        .foregroundStyle(.secondary)
+                    Button("mac.pair_machine") { commands.pairRequest += 1 }
+                }
             } else {
                 Section {
                     Picker("mac.settings.machine", selection: Binding(
@@ -295,17 +355,39 @@ private struct MacMachinesSettings: View {
                             .onSubmit { saveCustomName(host) }
                             .help(Text("hosts.custom_name.default_value \(host.name)"))
                     }
+                    Button("mac.pair_machine") { commands.pairRequest += 1 }
                 }
                 if let host = selectedHost {
                     Section("mac.settings.device_fingerprint") {
-                        Text(verbatim: fingerprint.isEmpty ? "…" : fingerprint)
-                            .interfaceFont(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(alignment: .center, spacing: Space.sm) {
+                            Text(verbatim: fingerprint.isEmpty ? "…" : fingerprint)
+                                .interfaceFont(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: Space.sm)
+                            if !fingerprint.isEmpty {
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(fingerprint, forType: .string)
+                                    copiedFingerprint = true
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(1.5))
+                                        copiedFingerprint = false
+                                    }
+                                } label: {
+                                    Image(systemName: copiedFingerprint ? "checkmark" : "doc.on.doc")
+                                }
+                                .buttonStyle(.borderless)
+                                .tint(.primary)
+                                .help(copiedFingerprint ? Text("action.copied") : Text("action.copy"))
+                                .accessibilityLabel(copiedFingerprint ? Text("action.copied") : Text("action.copy"))
+                            }
+                        }
                     }
                     Section {
                         LabeledContent {
                             Button("hosts.unpair", role: .destructive) { confirmUnpair = true }
+                                .tint(.red)
                         } label: {
                             Text(verbatim: host.displayName)
                         }
@@ -371,7 +453,6 @@ private struct MacSettingsAboutRow: View {
             Button("mac.updates.check") { updater.checkForUpdates() }
                 .disabled(!updater.canCheckForUpdates)
             #endif
-            Button("mac.settings.quit") { NSApp.terminate(nil) }
         }
     }
 }

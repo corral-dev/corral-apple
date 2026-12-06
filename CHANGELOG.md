@@ -6,6 +6,24 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.20 (215)
+
+### English
+
+- Added bidirectional stacked sticky sidebar section headers rendered as fixed-frame overlays, a fixed Corral app icon in the sidebar footer switcher, and the simplified calligraphic cowboy hat brand icon.
+- Packed New Session quick-project chips on Mac using exact measured button widths to keep both rows full, and rendered the empty workspace fallback instead of a blank white split when no panes are drawn.
+- Synced live flags on attention events, preserved `corralID` and read state across migration, hardened terminal prompt locating lifecycle cleanup, and added the `.script` CLI channel for pure-Rust CLI synchronization.
+
+### 简体中文
+
+- 新增固定框架叠层渲染的双向堆叠吸顶侧边栏分组头、侧边栏底部固定 Corral 应用图标，以及全新简化手写牛仔帽品牌图标。
+- 优化 Mac 新建会话弹窗的快捷项目按钮排版，按实测宽度紧密填充两行；无绘制分屏时展示空工作区占位视图，避免白屏。
+- 同步关注事件中的存活标记、在迁移时保留 `corralID` 与已读状态、加固终端提示词定位状态清理，并新增 `.script` 通道以适配纯 Rust CLI 同步。
+
+## Mac 1.0.19 (214) / iPhone 1.0.236 (263)
+
+Mac 1.0.19 was not published; its changes ship in Mac 1.0.20 (215). iPhone 1.0.236 (263) shipped.
+
 ## Mac 1.0.18 (213)
 
 ### English

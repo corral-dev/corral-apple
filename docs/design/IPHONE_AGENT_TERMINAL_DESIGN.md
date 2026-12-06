@@ -4,6 +4,30 @@ Status: agent-terminal mode adopted 2026-10-14 and implemented; physical menu an
 
 The October 18 retained-buffer repair waits for the stream/presentation lifecycle, keeps full sequence/generation identity, silently retires stale lookups after ordinary input, and expands only real retained terminal history. Native snapshots preserve soft wraps and other readers during broadcast resync. iPhone startup/lifecycle checks, including a pre-stream prompt and no replay after hide/show, pass; the former request-only SwiftUI task fails that regression. A physical sheet-selection-to-target check is still pending. The shared [repair evidence](https://github.com/corral-dev/corral-tui/blob/main/docs/EMBEDDED_TERMINAL_KNOWLEDGE_BASE.md#retained-buffer-repair-and-evidence-2026-10-18) records the unresolved overwritten-alternate-screen limit.
 
+
+## Contents
+
+- [Product behavior](#product-behavior)
+- [Terminal keypad](#terminal-keypad)
+- [Inspected references and applicability](#inspected-references-and-applicability)
+- [Stopped-session startup reference (2026-10-17)](#stopped-session-startup-reference-2026-10-17)
+- [Acceptance](#acceptance)
+- [Implementation and verification (2026-10-14)](#implementation-and-verification-2026-10-14)
+- [Delivery evidence (2026-10-14)](#delivery-evidence-2026-10-14)
+- [More-menu correction verification (2026-10-14)](#more-menu-correction-verification-2026-10-14)
+- [Icon-and-label refinement verification (2026-10-14)](#icon-and-label-refinement-verification-2026-10-14)
+- [Chat-to-terminal bottom-gap fix (2026-10-15)](#chat-to-terminal-bottom-gap-fix-2026-10-15)
+- [Startup and header parity regression (2026-10-17)](#startup-and-header-parity-regression-2026-10-17)
+- [First terminal frame recovery (2026-10-24)](#first-terminal-frame-recovery-2026-10-24)
+- [Self-healing terminal panes without failure/Retry UI (2026-11-16)](#self-healing-terminal-panes-without-failureretry-ui-2026-11-16)
+- [Unified mobile menus, mode wording and session JSON export (owner request, 2026-11-19)](#unified-mobile-menus-mode-wording-and-session-json-export-owner-request-2026-11-19)
+- [Adaptive TUI top and bottom chrome background (owner request, 2026-11-22)](#adaptive-tui-top-and-bottom-chrome-background-owner-request-2026-11-22)
+- [Per-session remembered display mode (owner request, 2026-11-22)](#per-session-remembered-display-mode-owner-request-2026-11-22)
+- [Long-lived mobile terminals and instant return (owner report, 2026-11-23)](#long-lived-mobile-terminals-and-instant-return-owner-report-2026-11-23)
+- [Mobile pinch-to-zoom for Chat and TUI modes (owner request, 2026-11-23)](#mobile-pinch-to-zoom-for-chat-and-tui-modes-owner-request-2026-11-23)
+- [Stopped-session resume relocation and foreground/reconnect freeze fix (owner reports, 2026-11-26)](#stopped-session-resume-relocation-and-foregroundreconnect-freeze-fix-owner-reports-2026-11-26)
+- [Keyboard focus during terminal presentation (2026-11-29)](#keyboard-focus-during-terminal-presentation-2026-11-29)
+
 ## Product behavior
 
 The owner approved restoring chat/terminal switching inside an iPhone agent session. This supersedes the 2026-09-10 hidden agent-terminal decision. The project shell remains a separate feature.
@@ -43,7 +67,7 @@ Edge-alignment revision (2026-11-24, `e3f7eca`, `1.0.226 (246)`): all seven `Ter
 
 An ordinary one-finger vertical drag scrolls terminal content. It must not begin a text selection, focus the keyboard, or synthesize Up/Down keys that can change the input draft/history. Normal-buffer history retains the native scroll view's tracking and inertia. When the foreground writable agent requests mouse reporting, translate the drag and its bounded momentum into genuine terminal wheel events, never mouse-button press/drag events. A fullscreen application without mouse reporting cannot expose overwritten history through local scrollback; do not invent an arrow-key fallback.
 
-Long-pressing text explicitly starts the existing local word/expression selection and Copy menu. Selection handles extend the selection, including the component's edge scrolling. Copy or a tap outside the selection clears it and restores scrolling. Selection is transient: hiding/leaving the terminal clears it. Reading above the live edge remains stable during incoming output, and reaching the bottom resumes following it. Add no persistent interaction preference or mode control. Apply the same touch policy to the iPhone project terminal, which uses the same UIKit component. This is Corral client input/presentation ownership, not SessKit parsing.
+Long-pressing text explicitly starts the existing local word/expression selection and Copy menu. Selection handles extend the selection, including the component's edge scrolling. Copy or a tap outside the selection clears it and restores scrolling. Selection is transient: hiding/leaving the terminal clears it. Reading above the live edge remains stable during incoming output, and reaching the bottom resumes following it. Add no persistent interaction preference or mode control. Apply the same touch policy to the iPhone project terminal, which uses the same UIKit component. This is Corral client input/presentation ownership, not SeshKit parsing.
 
 Inspected component references: `ShellTerminalHost` and SwiftTerm 1.20.0's [UIKit gestures](https://github.com/migueldeicaza/SwiftTerm/blob/5d14406844143538cd8f8851d2d8a67c1fe443e5/Sources/SwiftTerm/iOS/iOSTerminalView.swift) and [Mac wheel handling](https://github.com/migueldeicaza/SwiftTerm/blob/5d14406844143538cd8f8851d2d8a67c1fe443e5/Sources/SwiftTerm/Mac/MacTerminalView.swift). The UIKit `mouseModeChanged` installs a pan that forwards button press/motion, which is unsuitable as the default phone browsing gesture. Reuse its native `UIScrollView`, local selection, handles, Copy and terminal wheel encoder. Reuse the Mac wheel's encoding/line accumulation, without its alternate-screen arrow fallback. Keep mouse clicks separate from scrolling.
 
@@ -63,7 +87,7 @@ Official references: [SwiftTerm 1.20.0 UIKit implementation](https://github.com/
 
 ## Stopped-session startup reference (2026-10-17)
 
-Inspected `macOS/Terminal/MacTerminalPane.swift` (`needsStart`, `startAttempted`, `sawLive`, `start`) and the phone `AgentTerminalPane`. Reuse the Mac one-time automatic startup and stale-first-attach recovery, preserving the phone foreground/scene, access, and client-identity guards. This is Corral runtime-launch/product behavior, not SessKit history interpretation. Use the existing native `View.task(id:priority:_:)`, `ProgressView`, and `ContentUnavailableView`; no replacement control or new navigation is needed. Apple's [task lifecycle contract](https://developer.apple.com/documentation/swiftui/view/task(id:name:priority:file:line:_:)) cancels work when identity changes, so the guarded resume operation must not be cancelled by its own starting-state change. Installed Xcode 27.2 SDK availability is checked before implementation.
+Inspected `macOS/Terminal/MacTerminalPane.swift` (`needsStart`, `startAttempted`, `sawLive`, `start`) and the phone `AgentTerminalPane`. Reuse the Mac one-time automatic startup and stale-first-attach recovery, preserving the phone foreground/scene, access, and client-identity guards. This is Corral runtime-launch/product behavior, not SeshKit history interpretation. Use the existing native `View.task(id:priority:_:)`, `ProgressView`, and `ContentUnavailableView`; no replacement control or new navigation is needed. Apple's [task lifecycle contract](https://developer.apple.com/documentation/swiftui/view/task(id:name:priority:file:line:_:)) cancels work when identity changes, so the guarded resume operation must not be cancelled by its own starting-state change. Installed Xcode 27.2 SDK availability is checked before implementation.
 
 ## Acceptance
 
@@ -75,7 +99,7 @@ SessionDetailView keeps Chat mounted and mounts one AgentTerminalPane after the 
 
 Pre-release evidence: all 387 portable Core tests, five client-diagnostic tests, seven native Mac lifecycle groups and 21 host raw-terminal tests pass. Generic iOS Debug and Mac Debug builds pass; full logs are retained privately under the task's development directory. The initial new unused-result warning was fixed. The changed terminal component's trait callback deprecation was removed. Other diagnostics remain individually assessed in [Performance KB](../PERFORMANCE_KNOWLEDGE_BASE.md#new-session-delivery-diagnostic-review): native Markdown attribute Sendable diagnostics, serial camera queue captures and their AVFoundation import suggestion, and missing App Intents metadata when no intents are declared.
 
-Physical limitations: the paired iPhone was initially unavailable; it later became paired/available but still requires its passcode and its screenshot is black. The paired iPad requires its passcode and its screenshot is black; it was not substituted for iPhone acceptance. The Mac window screenshot helper reports missing capture permission/window availability. No physical keyboard, Chinese IME, rotation, selection, reconnect, five-runtime UI, or screen appearance pass is claimed from builds/tests. macOS retains its own terminal shell and TUI uses its existing live pane; host/protocol behavior is shared and no SessKit/parser change is required.
+Physical limitations: the paired iPhone was initially unavailable; it later became paired/available but still requires its passcode and its screenshot is black. The paired iPad requires its passcode and its screenshot is black; it was not substituted for iPhone acceptance. The Mac window screenshot helper reports missing capture permission/window availability. No physical keyboard, Chinese IME, rotation, selection, reconnect, five-runtime UI, or screen appearance pass is claimed from builds/tests. macOS retains its own terminal shell and TUI uses its existing live pane; host/protocol behavior is shared and no SeshKit/parser change is required.
 
 ## Delivery evidence (2026-10-14)
 
@@ -249,4 +273,4 @@ Verification: all eight `TerminalFunctionKeypadTests` passed on iOS 27.1. A sepa
 
 The signed generic iOS Release from `d813fe1` (`1.0.228`, `CURRENT_PROJECT_VERSION=250`) was installed through `ios-deliver`; CoreDevice independently read back build 250 on the iPhone. Debug and Release added no terminal diagnostics; see [existing compiler diagnostics](../PERFORMANCE_KNOWLEDGE_BASE.md#compiler-diagnostics-2026-10-07) for the Markdown, pairing scanner, and App Intents warnings. The phone was in use in another app, so launch and same-gesture physical acceptance were not performed.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

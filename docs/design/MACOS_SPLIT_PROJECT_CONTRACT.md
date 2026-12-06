@@ -12,4 +12,4 @@ Existing host layouts can contain historical mixed-project groups. Opening such 
 
 Acceptance: with project A's agent and a focused project B terminal in one Mac split, quick Add Pane creates in A; Add Pane has no New Session in Split entry; a project B session cannot join A's split through the sidebar; A sessions can. Inspect the opened Mac window and the host layout/session values. TUI multi-selection with mixed A/B projects must not create a group; same-project selection can. A stored mixed group must not display mixed panes when opened or restored.
 
-<!-- 该文档整理/压缩于 2026-10-20 -->
+<!-- 该文档整理/压缩于 2026-12-05 -->

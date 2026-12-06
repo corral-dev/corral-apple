@@ -31,12 +31,13 @@ enum ChatMarkdown {
     static let referenceBodyPointSize: CGFloat = 14
     static func attributed(_ text: String) -> AttributedString { AttributedString(text) }
     static func attributed(_ text: String, cache: Bool, streaming: Bool = false) -> AttributedString { AttributedString(text) }
+    static func applyLinkFont(to _: NSMutableAttributedString, in _: NSRange) {}
 }
 #endif
  enum Palette {
  static let accent = Color.accentColor
  static let userBubbleForeground = Color.primary
- static let assistantBubble = Color(nsColor: .controlBackgroundColor)
+ static let assistantBubble = Color(white: 0.94)
  /// Fixture-only stand-ins for the asset-catalog bubble colors (absent from
  /// the probe bundle): row heights never depend on fill colors.
  static let userBubble = Color(nsColor: .selectedControlColor)
