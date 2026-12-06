@@ -224,6 +224,10 @@ struct SessionDetailView: View {
         }
         #endif
         .sheet(isPresented: $showUserPrompts, onDismiss: {
+            if promptStatus?.kind == .locating {
+                promptStatus = nil
+                terminalPromptRequest = nil
+            }
             // Jump once the sheet is gone, so the landing is seen, not hidden behind it.
             guard let pendingPromptJump else { return }
             self.pendingPromptJump = nil
@@ -331,6 +335,9 @@ struct SessionDetailView: View {
                 #if os(iOS)
                 liveChatZoomScale = nil
                 #endif
+            } else {
+                promptStatus = nil
+                terminalPromptRequest = nil
             }
         }
         .onChange(of: sessionKey) { oldKey, _ in

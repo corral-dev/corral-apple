@@ -6,6 +6,18 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.21 (216) / iPhone 1.0.237 (264)
+
+### English
+
+- Added a subtle grayscale veil over inactive Mac split panes (`MacInactivePaneVeil`) matching the TUI's contrast-preserving dimming so the active pane stands out at a glance.
+- Cleared stuck terminal prompt locating states immediately when streams are unavailable, superseded by Jump to latest, or when switching modes/closing the sheet.
+
+### 简体中文
+
+- 为 Mac 非活跃分屏新增轻柔灰度遮罩（`MacInactivePaneVeil`），与 TUI 保持一致的对比度弱化效果，一眼区分当前活跃分屏。
+- 当终端流不可用、被「跳到最新」覆盖、切换视图模式或关闭弹窗时，立即清理卡住的提示词定位状态。
+
 ## Mac 1.0.20 (215)
 
 ### English

@@ -221,6 +221,11 @@ private struct MacRetainedPaneSlot: View, Equatable {
                                    isPresented: visible, estimatedSize: estimatedSize)
                 }
             }
+            .overlay {
+                if visible {
+                    MacInactivePaneVeil(key: key)
+                }
+            }
             .modifier(PaneEntrance(key: key, entering: entering))
         }
         .background {
@@ -256,6 +261,33 @@ private struct MacPaneInteractionSlot: View {
             },
             activate: { workspace.focus(key) }
         )
+    }
+}
+
+/// Isolates per-pane focus observation for the inactive-split grayscale veil so
+/// focusing one pane never invalidates `MacRetainedPanes` or dormant hosts.
+private struct MacInactivePaneVeil: View {
+    @Environment(MacWorkspace.self) private var workspace
+    @Environment(\.colorScheme) private var colorScheme
+    let key: String
+
+    var body: some View {
+        let isDimmed = workspace.paneSignal(for: key).composerRecedes
+        Rectangle()
+            .fill(veilColor)
+            .opacity(isDimmed ? 1 : 0)
+            .animation(MacMotion.state, value: isDimmed)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    /// Subtle grayscale veil matching the TUI's contrast-preserving inactive split
+    /// dimming: clearly identifies the active pane at a glance while keeping
+    /// neighboring conversations and terminal output crisp and readable.
+    private var veilColor: Color {
+        colorScheme == .dark
+            ? Color.black.opacity(0.18)
+            : Color(white: 0.45).opacity(0.085)
     }
 }
 

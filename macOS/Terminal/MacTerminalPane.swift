@@ -90,9 +90,17 @@ struct MacTerminalPane: View {
                                          presented: isPresented, ready: stream?.phase == .live)) {
             guard isPresented, let request = promptRequest, handledPromptRequest != request.id else { return }
             await Task.yield()
+            guard !Task.isCancelled else { return }
+            // A terminal that cannot become live here (running elsewhere, or ended without auto-start)
+            // must fail promptly instead of leaving the clicked row spinning until locatingLimit.
+            if runsElsewhere || (stream?.phase == .ended && !needsStart) {
+                handledPromptRequest = request.id
+                onPromptOutcome(request.id, .failed)
+                return
+            }
             // The outcome reaches only the clicked row's status; the terminal
             // itself never shows popups, banners or fallback controls.
-            guard !Task.isCancelled, let stream, stream.phase == .live else { return }
+            guard let stream, stream.phase == .live else { return }
             let outcome = await stream.navigatePrompt(seq: request.seq, historyGeneration: request.generation,
                                                       text: request.text)
             if !Task.isCancelled { handledPromptRequest = request.id }
@@ -102,7 +110,10 @@ struct MacTerminalPane: View {
             // Chat is untouched; only a presented terminal has live output to
             // return to (owner requirement 2026-10-25).
             guard isPresented, let terminal, showsEmulator(terminal.stream) else { return }
-            handledPromptRequest = promptRequest?.id
+            if let pendingID = promptRequest?.id, handledPromptRequest != pendingID {
+                handledPromptRequest = pendingID
+                onPromptOutcome(pendingID, .superseded)
+            }
             terminal.stream.cancelPromptNavigation()
             terminal.view.scrollToLiveOutput()
             Task { @MainActor in

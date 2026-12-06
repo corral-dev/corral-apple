@@ -255,6 +255,10 @@ struct MacPaneView: View {
         .onChange(of: mode, initial: true) { _, current in
             if current == .terminal && !terminalVisited { terminalVisited = true }
             if current == .chat && !chatVisited { chatVisited = true }
+            if current != .terminal {
+                promptStatus = nil
+                terminalPromptRequest = nil
+            }
         }
         #if DEBUG
         .onChange(of: prompts.count, initial: true) { _, _ in

@@ -94,9 +94,15 @@ struct AgentTerminalPane: View {
                                          presented: isPresented, ready: stream?.phase == .live)) {
             guard isPresented, let request = promptRequest, handledPromptRequest != request.id else { return }
             await Task.yield()
+            guard !Task.isCancelled else { return }
+            if runsElsewhere || (stream?.phase == .ended && (!needsStart || isReadonly)) {
+                handledPromptRequest = request.id
+                onPromptOutcome(request.id, .failed)
+                return
+            }
             // The outcome reaches only the tapped row's status; the terminal
             // itself never shows popups, banners or fallback controls.
-            guard !Task.isCancelled, let stream, stream.phase == .live else { return }
+            guard let stream, stream.phase == .live else { return }
             let outcome = await stream.navigatePrompt(seq: request.seq, historyGeneration: request.generation,
                                                       text: request.text)
             if !Task.isCancelled { handledPromptRequest = request.id }
