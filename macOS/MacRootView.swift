@@ -1001,13 +1001,18 @@ private struct MacEmptyWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            emblem
-                .padding(.bottom, Space.lg * interfaceScale)
-
-            VStack(spacing: Space.sm * interfaceScale) {
-                Text(hasNoSessions ? "mac.detail.empty_host.title" : "mac.detail.empty.title")
-                    .interfaceFont(.system(size: 18, weight: .semibold))
+            VStack(spacing: 10 * interfaceScale) {
+                emblem
+                Text(verbatim: "Corral")
+                    .interfaceFont(.system(size: 22, weight: .semibold))
                     .foregroundStyle(Palette.inkHeading)
+            }
+            .padding(.bottom, Space.md * interfaceScale)
+
+            VStack(spacing: Space.xs * interfaceScale) {
+                Text(hasNoSessions ? "mac.detail.empty_host.title" : "mac.detail.empty.title")
+                    .interfaceFont(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Palette.inkPrimary)
                     .multilineTextAlignment(.center)
 
                 Text("mac.detail.empty.description")

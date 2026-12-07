@@ -6,6 +6,18 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.26 (221) / iPhone 1.0.241 (268)
+
+### English
+
+- Added the Smart Session List view across Mac and iPhone: when the host enables the `smartlist` plugin, the quick-filter pill becomes an on-demand `Smart` toggle with a `sparkles` icon, unified 1-level domain headers, Top-3 per-group progressive disclosure (`Show more` / `Show less`), live new-session staging, and a lightweight non-blocking organizing banner.
+- Displayed the Corral brand name in the macOS empty workspace state.
+
+### 简体中文
+
+- 为 Mac 与 iPhone 新增智能会话列表：当主机启用 `smartlist` 插件时，原快捷筛选胶囊切换为按需唤醒的带图标「智能」开关（关闭零后台开销），采用统一视觉的一级领域分组头、每组前 3 条渐进展开（单点即展开/收起）、顶部新会话暂存区与非阻塞整理进度条。
+- 在 macOS 空工作区状态中展示 Corral 品牌名称。
+
 ## Mac 1.0.25 (220) / iPhone 1.0.240 (267)
 
 ### English

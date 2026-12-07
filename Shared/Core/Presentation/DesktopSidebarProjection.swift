@@ -19,7 +19,14 @@ enum DesktopSidebarProjection {
     }
 
     struct Section: Identifiable, Equatable {
-        enum Kind: Hashable { case pinned, bucket(Bucket) }
+        enum Kind: Hashable {
+            case pinned
+            case bucket(Bucket)
+            case smartStagingNew
+            case smartPinnedActive
+            case smartGroup(id: String, name: String, desc: String)
+            case smartFallback
+        }
         let kind: Kind
         let items: [Item]
         var id: String {
@@ -29,6 +36,10 @@ enum DesktopSidebarProjection {
             case .bucket(.yesterday): "yesterday"
             case .bucket(.weekday(let day)): "weekday-\(day)"
             case .bucket(.older): "older"
+            case .smartStagingNew: "smart-staging-new"
+            case .smartPinnedActive: "smart-pinned-active"
+            case .smartGroup(let id, _, _): "smart-group-\(id)"
+            case .smartFallback: "smart-fallback"
             }
         }
     }
@@ -159,6 +170,88 @@ enum DesktopSidebarProjection {
             guard let bucketItems = buckets[bucket], !bucketItems.isEmpty else { continue }
             let ordered = bucketItems.sorted { order.position(of: $0) < order.position(of: $1) }
             result.append(Section(kind: .bucket(bucket), items: ordered))
+        }
+        return result
+    }
+
+
+    /// Flat 1-level smart-list projection (Option A): pinned active at top,
+    /// active work domains in host recency order, and recent uncategorized fallback at bottom.
+    /// Every item reuses the host's live `SessionSummary` so session row rendering is untouched.
+    static func smartSections(
+        snapshot: SmartListSnapshot?,
+        sessions: [SessionSummary],
+        layout: DesktopLayout
+    ) -> [Section] {
+        var byKey: [String: SessionSummary] = [:]
+        byKey.reserveCapacity(sessions.count)
+        for s in sessions where ActiveRuntimeVisibility.isListVisible(s) {
+            byKey[s.key] = s
+        }
+        var splitByKey: [String: DesktopGroup] = [:]
+        for group in layout.groups {
+            for member in group.members where splitByKey[member] == nil {
+                splitByKey[member] = group
+            }
+        }
+        func resolve(_ members: [SmartListMember], seen: inout Set<String>) -> [Item] {
+            var items: [Item] = []
+            for m in members {
+                guard seen.insert(m.key).inserted, let live = byKey[m.key] else { continue }
+                items.append(Item(session: live, split: splitByKey[m.key]))
+            }
+            return items
+        }
+
+        guard let snapshot else {
+            let fallback = sessions
+                .filter { ActiveRuntimeVisibility.isListVisible($0) }
+                .map { Item(session: $0, split: splitByKey[$0.key]) }
+            return fallback.isEmpty ? [] : [Section(kind: .smartFallback, items: fallback)]
+        }
+
+        var seen = Set<String>()
+        var result: [Section] = []
+
+        var stagingItems = resolve(snapshot.stagingNew, seen: &seen)
+        let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen)
+        var groupSections: [Section] = []
+        for group in snapshot.groups {
+            let groupItems = resolve(group.sessions, seen: &seen)
+            if !groupItems.isEmpty {
+                groupSections.append(Section(
+                    kind: .smartGroup(id: group.id, name: group.name, desc: group.desc),
+                    items: groupItems
+                ))
+            }
+        }
+        let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen)
+
+        // Surface any newly created live session immediately (0ms) even before the next smartlist poll.
+        for s in sessions where ActiveRuntimeVisibility.isListVisible(s) && s.live {
+            if seen.insert(s.key).inserted {
+                stagingItems.insert(Item(session: s, split: splitByKey[s.key]), at: 0)
+            }
+        }
+
+        if !stagingItems.isEmpty {
+            result.append(Section(kind: .smartStagingNew, items: stagingItems))
+        }
+        if !pinnedItems.isEmpty {
+            result.append(Section(kind: .smartPinnedActive, items: pinnedItems))
+        }
+        result.append(contentsOf: groupSections)
+        if !fallbackItems.isEmpty {
+            result.append(Section(kind: .smartFallback, items: fallbackItems))
+        }
+
+        if result.isEmpty {
+            let fallback = sessions
+                .filter { ActiveRuntimeVisibility.isListVisible($0) }
+                .map { Item(session: $0, split: splitByKey[$0.key]) }
+            if !fallback.isEmpty {
+                result.append(Section(kind: .smartFallback, items: fallback))
+            }
         }
         return result
     }

@@ -78,6 +78,11 @@ struct SessionRuntimeFilterRow: View {
     #endif
     @Binding var selected: Set<SessionRuntimeFilter>
     var hostRuntimes: [RuntimeEntry] = []
+    var smartAvailable: Bool = false
+    @Binding var smartEnabled: Bool
+    var smartCount: Int = 0
+    var smartRefreshing: Bool = false
+    var onSmartRefresh: (() -> Void)? = nil
 
     var body: some View {
         let activeRuntimes = SessionListFiltering.visibleRuntimes(
@@ -96,17 +101,39 @@ struct SessionRuntimeFilterRow: View {
                 maxItemWidth: 50
             ) {
                 // Its own dimension, intersected with the assistant choices.
-                SessionFilterChip(selected: quickFilter != .all) {
-                    Text(LocalizedStringKey(quickFilter.titleKey))
-                    Text(verbatim: quickCountText)
-                        .monospacedDigit()
-                        .opacity(0.75)
-                } action: {
-                    advanceQuickFilter()
+                if smartAvailable {
+                    SessionFilterChip(selected: smartEnabled) {
+                        Image(systemName: "sparkles")
+                            .font(.caption.weight(.semibold))
+                            .accessibilityHidden(true)
+                        Text("sessions.filter.smart")
+                        if smartRefreshing {
+                            ProgressView().controlSize(.mini)
+                        }
+                    } action: {
+                        smartEnabled.toggle()
+                        if smartEnabled { quickFilter = .all }
+                    }
+                    .contextMenu {
+                        if let onSmartRefresh {
+                            Button("sessions.smart.refresh", action: onSmartRefresh)
+                        }
+                    }
+                    .accessibilityLabel(Text("sessions.filter.smart"))
+                    .accessibilityIdentifier("corral.filter.smart")
+                } else {
+                    SessionFilterChip(selected: quickFilter != .all) {
+                        Text(LocalizedStringKey(quickFilter.titleKey))
+                        Text(verbatim: quickCountText)
+                            .monospacedDigit()
+                            .opacity(0.75)
+                    } action: {
+                        advanceQuickFilter()
+                    }
+                    .accessibilityLabel(Text(LocalizedStringKey(quickFilter.titleKey)))
+                    .accessibilityValue(Text(verbatim: quickCountText))
+                    .accessibilityIdentifier("corral.filter.attention")
                 }
-                .accessibilityLabel(Text(LocalizedStringKey(quickFilter.titleKey)))
-                .accessibilityValue(Text(verbatim: quickCountText))
-                .accessibilityIdentifier("corral.filter.attention")
                 if !activeRuntimes.isEmpty {
                     // HStack gives SwiftUI Divider its vertical-hairline orientation inside a custom Layout.
                     HStack(spacing: 0) { Divider() }

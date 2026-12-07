@@ -8,6 +8,11 @@ struct MacSidebarFilters: View {
     @Binding var runtimes: Set<SessionRuntimeFilter>
     @Binding var projects: Set<SessionProjectFilter>
     var hostRuntimes: [RuntimeEntry] = []
+    var smartAvailable: Bool = false
+    @Binding var smartEnabled: Bool
+    var smartCount: Int = 0
+    var smartRefreshing: Bool = false
+    var onSmartRefresh: (() -> Void)? = nil
     private static let projectCandidateLimit = 24
     private static let projectMaxRows = 2
 
@@ -57,13 +62,23 @@ struct MacSidebarFilters: View {
         quickFilter: Binding<SessionQuickFilter>,
         runtimes: Binding<Set<SessionRuntimeFilter>>,
         projects: Binding<Set<SessionProjectFilter>>,
-        hostRuntimes: [RuntimeEntry] = []
+        hostRuntimes: [RuntimeEntry] = [],
+        smartAvailable: Bool = false,
+        smartEnabled: Binding<Bool> = .constant(false),
+        smartCount: Int = 0,
+        smartRefreshing: Bool = false,
+        onSmartRefresh: (() -> Void)? = nil
     ) {
         self.sessions = sessions
         self._quickFilter = quickFilter
         self._runtimes = runtimes
         self._projects = projects
         self.hostRuntimes = hostRuntimes
+        self.smartAvailable = smartAvailable
+        self._smartEnabled = smartEnabled
+        self.smartCount = smartCount
+        self.smartRefreshing = smartRefreshing
+        self.onSmartRefresh = onSmartRefresh
         self._choices = State(initialValue: InitialChoicesMemo.shared.initialChoices(for: sessions))
     }
 
@@ -82,15 +97,38 @@ struct MacSidebarFilters: View {
                 minItemWidth: 23 * interfaceScale,
                 maxItemWidth: 42 * interfaceScale
             ) {
-                MacQuickFilterButton(selected: quickFilter != .all, sidebar: true) {
-                    Text(LocalizedStringKey(quickFilter.titleKey))
-                    Text(verbatim: quickCountText).monospacedDigit().opacity(0.75)
-                } action: { advanceQuickFilter() }
-                .fixedSize()
-                .help(Text("mac.filter.quick.help"))
-                .accessibilityLabel(Text(LocalizedStringKey(quickFilter.titleKey)))
-                .accessibilityValue(Text(verbatim: quickCountText))
-                .accessibilityIdentifier("corral.filter.attention")
+                if smartAvailable {
+                    MacQuickFilterButton(selected: smartEnabled, sidebar: true) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10.5 * interfaceScale, weight: .semibold))
+                            .accessibilityHidden(true)
+                        Text("sessions.filter.smart")
+                        if smartRefreshing {
+                            ProgressView().controlSize(.mini).scaleEffect(0.65)
+                        }
+                    } action: {
+                        smartEnabled.toggle()
+                        if smartEnabled { quickFilter = .all }
+                    }
+                    .fixedSize()
+                    .contextMenu {
+                        if let onSmartRefresh {
+                            Button("sessions.smart.refresh", action: onSmartRefresh)
+                        }
+                    }
+                    .accessibilityLabel(Text("sessions.filter.smart"))
+                    .accessibilityIdentifier("corral.filter.smart")
+                } else {
+                    MacQuickFilterButton(selected: quickFilter != .all, sidebar: true) {
+                        Text(LocalizedStringKey(quickFilter.titleKey))
+                        Text(verbatim: quickCountText).monospacedDigit().opacity(0.75)
+                    } action: { advanceQuickFilter() }
+                    .fixedSize()
+                    .help(Text("mac.filter.quick.help"))
+                    .accessibilityLabel(Text(LocalizedStringKey(quickFilter.titleKey)))
+                    .accessibilityValue(Text(verbatim: quickCountText))
+                    .accessibilityIdentifier("corral.filter.attention")
+                }
                 if !activeRuntimes.isEmpty {
                     // HStack gives SwiftUI Divider its vertical-hairline orientation inside a custom Layout.
                     HStack(spacing: 0) { Divider() }.interfaceFrame(width: 1, height: 16)

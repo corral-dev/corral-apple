@@ -150,12 +150,19 @@ nonisolated enum WireProtocol {
     static let mWorkflowStepDetail = "workflow.step.detail"
     static let mWorkflowControl = "workflow.control"
 
+    static let mSmartlistSnapshot = "smartlist.snapshot"
+    static let mSmartlistWatch = "smartlist.watch"
+    static let mSmartlistUnwatch = "smartlist.unwatch"
+    static let mSmartlistRefresh = "smartlist.refresh"
+    static let mSmartlistStatus = "smartlist.status"
+
     static let chSessions = "sessions"
     static let chLayout = "layout"
     static let chQuotas = "quotas"
     static let chPlugins = "plugins"
     static let chCapabilities = "capabilities"
     static let chWorkflows = "workflows"
+    static let chSmartlist = "smartlist"
 
     static func screenChannel(sessionKey: String) -> String { "screen:\(sessionKey)" }
     static func sessionChannel(sessionKey: String) -> String { "session:\(sessionKey)" }

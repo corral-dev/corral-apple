@@ -78,6 +78,11 @@ struct SessionListView: View {
     /// a conversation and returning. Live updates, refreshes, and reconnects
     /// never reset them; only leaving this host's page discards them.
     @State private var quickFilter: SessionQuickFilter = .all
+    @AppStorage("sessions.smartlist.enabled") private var smartEnabled: Bool = false
+    @State private var smartListFeed: HostSmartListFeed?
+    @State private var expandedSmartGroupFullIDs: Set<String> = []
+    private static let smartGroupPreviewLimit = 3
+    private static let smartDefaultExpandedGroupCount = 4
     @State private var runtimeFilter: Set<SessionRuntimeFilter> = []
     @State private var projectFilter: Set<SessionProjectFilter> = []
     @State private var showProjectPicker = false
@@ -127,7 +132,14 @@ struct SessionListView: View {
                 quickFilter: $quickFilter,
                 sessions: windowSessions,
                 selected: $runtimeFilter,
-                hostRuntimes: effectiveHostRuntimes
+                hostRuntimes: effectiveHostRuntimes,
+                smartAvailable: smartAvailable,
+                smartEnabled: $smartEnabled,
+                smartCount: smartListFeed?.snapshot?.groups.count ?? 0,
+                smartRefreshing: smartListFeed?.isRefreshing ?? false,
+                onSmartRefresh: {
+                    Task { await smartListFeed?.manualRefresh(force: true) }
+                }
             )
                 .padding(.top, Space.xs)
             SessionProjectFilterRow(
@@ -137,7 +149,28 @@ struct SessionListView: View {
                 onMore: { showProjectPicker = true }
             )
             .padding(.bottom, Space.xs)
+            .task(id: smartActivationKey) {
+                guard smartAvailable && smartEnabled else {
+                    smartListFeed?.deactivate()
+                    if !smartAvailable { smartListFeed = nil }
+                    return
+                }
+                let activeFeed: HostSmartListFeed
+                if let existing = smartListFeed, existing.host.hostID == host.hostID {
+                    activeFeed = existing
+                } else {
+                    smartListFeed?.deactivate()
+                    let created = HostSmartListFeed(host: host)
+                    smartListFeed = created
+                    activeFeed = created
+                }
+                await activeFeed.activate(appModel: appModel)
+            }
             Divider()
+            if isSmartModeActive, let smartFeed = smartListFeed,
+               smartFeed.isLoading || smartFeed.isRefreshing || smartFeed.errorMessage != nil {
+                smartStatusBanner(feed: smartFeed)
+            }
             if showsFulltext {
                 fulltextResults
             } else {
@@ -163,10 +196,13 @@ struct SessionListView: View {
                         }
                     }
                     ForEach(sections) { section in
-                        let expanded = isSectionExpanded(section)
+                        let expanded = isSectionExpanded(section, in: sections)
+                        let displaySessions = visibleSessions(for: section)
+                        let hiddenCount = section.sessions.count - displaySessions.count
+                        let isShowingAll = expandedSmartGroupFullIDs.contains(section.id)
                         Section {
                             if expanded {
-                                ForEach(section.sessions) { session in
+                                ForEach(displaySessions) { session in
                                     SessionListItem(
                                         session: session,
                                         onPin: { Task { await togglePin(session) } },
@@ -180,6 +216,31 @@ struct SessionListView: View {
                                     )
                                     .listRowBackground(listBackground)
                                     .onAppear { listStore.rememberOpened(session) }
+                                }
+                                if case .smartGroup = section, section.sessions.count > Self.smartGroupPreviewLimit, !hasActiveScope {
+                                    Button {
+                                        if isShowingAll {
+                                            expandedSmartGroupFullIDs.remove(section.id)
+                                        } else {
+                                            expandedSmartGroupFullIDs.insert(section.id)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: isShowingAll ? "chevron.up" : "chevron.down")
+                                                .font(.caption2.weight(.semibold))
+                                            if isShowingAll {
+                                                Text("sessions.smart.show_less")
+                                            } else {
+                                                Text(String(format: String(localized: "sessions.smart.show_more"), hiddenCount))
+                                            }
+                                        }
+                                        .font(.footnote.weight(.medium))
+                                        .foregroundStyle(Palette.inkSecondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .selectionDisabled(true)
+                                    .listRowBackground(listBackground)
                                 }
                             }
                         } header: {
@@ -731,8 +792,31 @@ struct SessionListView: View {
     /// Store sections intersected with the runtime/project quick filters.
     /// Search is already applied inside the store; counts and headers below
     /// always describe exactly these rows.
+    private var smartAvailable: Bool {
+        appModel.isConnected(to: host) && appModel.hostCapabilities.hasSmartlistPlugin
+    }
+
+    private var isSmartModeActive: Bool {
+        smartAvailable && smartEnabled && !isSearching
+    }
+
+    private var smartActivationKey: String {
+        "\(host.hostID)|\(appModel.connectedHostID ?? "")|\(smartAvailable)|\(smartEnabled)"
+    }
+
     private var visibleSections: [SessionListStore.Section] {
-        quickFilter.apply(
+        if isSmartModeActive {
+            let scoped = SessionListFiltering.apply(
+                sessions: windowSessions,
+                runtimes: runtimeFilter,
+                projects: projectFilter
+            )
+            return SessionListStore.Section.smartSections(
+                snapshot: smartListFeed?.snapshot,
+                sessions: scoped
+            )
+        }
+        return quickFilter.apply(
             to: listStore.sections,
             runtimes: runtimeFilter,
             projects: projectFilter
@@ -812,6 +896,43 @@ struct SessionListView: View {
         listStore.searchQuery = ""
     }
 
+    @ViewBuilder
+    private func smartStatusBanner(feed smartFeed: HostSmartListFeed) -> some View {
+        HStack(spacing: 8) {
+            if smartFeed.isLoading || smartFeed.isRefreshing {
+                ProgressView().controlSize(.mini)
+                let snap = smartFeed.snapshot
+                if snap == nil || snap?.groups.isEmpty == true {
+                    Text("sessions.smart.organizing_initial")
+                } else if let pendingCount = snap?.stagingNew.count, pendingCount > 0 {
+                    Text(String(format: String(localized: "sessions.smart.organizing_new"), pendingCount))
+                } else {
+                    Text("sessions.smart.refreshing")
+                }
+                Spacer(minLength: 4)
+            } else if smartFeed.errorMessage != nil {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Palette.inkSecondary)
+                Text("sessions.smart.update_failed")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("action.retry") {
+                    Task { await smartFeed.manualRefresh(force: true) }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Palette.accent)
+            }
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(Palette.inkSecondary)
+        .padding(.horizontal, Space.md)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.accent.opacity(0.06))
+        Divider().opacity(0.35)
+    }
+
     private func sectionTitle(_ section: SessionListStore.Section) -> String {
         // 移动端没有分组概念：置顶区标题就是纯标题，不再按桌面分屏组拼 emoji。
         switch section {
@@ -820,6 +941,10 @@ struct SessionListView: View {
         case .today: String(localized: "sessions.section.today")
         case .yesterday: String(localized: "sessions.section.yesterday")
         case .earlier: String(localized: "sessions.section.earlier")
+        case .smartStagingNew: String(localized: "sessions.smart.staging_new")
+        case .smartPinnedActive: String(localized: "sessions.smart.pinned_active")
+        case let .smartGroup(_, name, _, _): name
+        case .smartFallback: String(localized: "sessions.smart.fallback")
         }
     }
 
@@ -827,10 +952,37 @@ struct SessionListView: View {
         !listStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func isSectionExpanded(_ section: SessionListStore.Section) -> Bool {
-        let defaultExpanded: Bool = switch section {
-        case .waiting, .pinned, .today: true
-        case .yesterday, .earlier: false
+    private func visibleSessions(for section: SessionListStore.Section) -> [SessionSummary] {
+        guard case .smartGroup = section,
+              !hasActiveScope,
+              !expandedSmartGroupFullIDs.contains(section.id),
+              section.sessions.count > Self.smartGroupPreviewLimit else {
+            return section.sessions
+        }
+        return Array(section.sessions.prefix(Self.smartGroupPreviewLimit))
+    }
+
+    private func isSectionExpanded(
+        _ section: SessionListStore.Section,
+        in allSections: [SessionListStore.Section]? = nil
+    ) -> Bool {
+        let defaultExpanded: Bool
+        switch section {
+        case .waiting, .pinned, .today, .smartStagingNew, .smartPinnedActive:
+            defaultExpanded = true
+        case .smartGroup:
+            let pool = allSections ?? visibleSections
+            let smartIDs = pool.compactMap { s -> String? in
+                if case .smartGroup = s { return s.id }
+                return nil
+            }
+            if let idx = smartIDs.firstIndex(of: section.id) {
+                defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
+            } else {
+                defaultExpanded = true
+            }
+        case .yesterday, .earlier, .smartFallback:
+            defaultExpanded = false
         }
         return sectionExpansion.isExpanded(
             section.id,
@@ -843,10 +995,21 @@ struct SessionListView: View {
     private func sectionHeader(_ section: SessionListStore.Section) -> some View {
         let title = sectionTitle(section)
         let count = section.sessions.count.formatted()
-        let label = HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+        let isSmartSection: Bool = {
+            switch section {
+            case .smartGroup, .smartStagingNew, .smartPinnedActive, .smartFallback: return true
+            case .waiting, .pinned, .today, .yesterday, .earlier: return false
+            }
+        }()
+        let label = HStack(alignment: .center, spacing: isSmartSection ? 6 : Space.xs) {
+            if isSmartSection {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(Palette.accent)
+                    .frame(width: 3, height: 13)
+            }
             Text(title)
-                .font(Typography.sectionHeader)
-                .foregroundStyle(Palette.inkSecondary)
+                .font(isSmartSection ? .subheadline.weight(.semibold) : Typography.sectionHeader)
+                .foregroundStyle(isSmartSection ? Palette.inkPrimary : Palette.inkSecondary)
             Text(count)
                 .font(Typography.sessionMeta)
                 .foregroundStyle(Palette.inkTertiary)

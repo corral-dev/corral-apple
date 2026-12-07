@@ -13,6 +13,10 @@ final class SessionListStore {
         case today([SessionSummary])
         case yesterday([SessionSummary])
         case earlier([SessionSummary])
+        case smartStagingNew([SessionSummary])
+        case smartPinnedActive([SessionSummary])
+        case smartGroup(id: String, name: String, desc: String, sessions: [SessionSummary])
+        case smartFallback([SessionSummary])
 
         var id: String {
             switch self {
@@ -21,15 +25,75 @@ final class SessionListStore {
             case .today: "today"
             case .yesterday: "yesterday"
             case .earlier: "earlier"
+            case .smartStagingNew: "smart-staging-new"
+            case .smartPinnedActive: "smart-pinned-active"
+            case let .smartGroup(id, _, _, _): "smart-group-\(id)"
+            case .smartFallback: "smart-fallback"
             }
         }
 
         var sessions: [SessionSummary] {
             switch self {
             case let .waiting(items), let .pinned(items), let .today(items),
-                 let .yesterday(items), let .earlier(items):
+                 let .yesterday(items), let .earlier(items),
+                 let .smartStagingNew(items), let .smartPinnedActive(items), let .smartFallback(items):
+                items
+            case let .smartGroup(_, _, _, items):
                 items
             }
+        }
+
+        static func smartSections(
+            snapshot: SmartListSnapshot?,
+            sessions: [SessionSummary]
+        ) -> [Section] {
+            var byKey: [String: SessionSummary] = [:]
+            byKey.reserveCapacity(sessions.count)
+            for s in sessions where ActiveRuntimeVisibility.isListVisible(s) {
+                byKey[s.key] = s
+            }
+            func resolve(_ members: [SmartListMember], seen: inout Set<String>) -> [SessionSummary] {
+                var items: [SessionSummary] = []
+                for m in members {
+                    guard seen.insert(m.key).inserted, let live = byKey[m.key] else { continue }
+                    items.append(live)
+                }
+                return items
+            }
+
+            guard let snapshot else {
+                let fallback = sessions.filter { ActiveRuntimeVisibility.isListVisible($0) }
+                return fallback.isEmpty ? [] : [.smartFallback(fallback)]
+            }
+
+            var seen = Set<String>()
+            var result: [Section] = []
+            var stagingItems = resolve(snapshot.stagingNew, seen: &seen)
+            let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen)
+            var groupSections: [Section] = []
+            for group in snapshot.groups {
+                let items = resolve(group.sessions, seen: &seen)
+                if !items.isEmpty {
+                    groupSections.append(.smartGroup(id: group.id, name: group.name, desc: group.desc, sessions: items))
+                }
+            }
+            let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen)
+
+            for s in sessions where ActiveRuntimeVisibility.isListVisible(s) && s.live {
+                if seen.insert(s.key).inserted {
+                    stagingItems.insert(s, at: 0)
+                }
+            }
+
+            if !stagingItems.isEmpty { result.append(.smartStagingNew(stagingItems)) }
+            if !pinnedItems.isEmpty { result.append(.smartPinnedActive(pinnedItems)) }
+            result.append(contentsOf: groupSections)
+            if !fallbackItems.isEmpty { result.append(.smartFallback(fallbackItems)) }
+            if result.isEmpty {
+                let fallback = sessions.filter { ActiveRuntimeVisibility.isListVisible($0) }
+                if !fallback.isEmpty { result.append(.smartFallback(fallback)) }
+            }
+            return result
         }
     }
 

@@ -260,6 +260,10 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         plugins["workflow"] != nil || plugins.values.contains(where: { $0.namespaces.contains("workflow.") })
     }
 
+    var hasSmartlistPlugin: Bool {
+        plugins["smartlist"] != nil || plugins.values.contains(where: { $0.namespaces.contains("smartlist.") })
+    }
+
     /// True when the Subswap plugin is active on a plugin-aware host, or when
     /// a legacy host (without `plugin_management`) directly advertises `quotas`.
     var hasSubswapPlugin: Bool {

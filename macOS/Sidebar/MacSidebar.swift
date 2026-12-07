@@ -17,12 +17,20 @@ struct MacSidebar: View {
     @State private var filter = ""
     @State private var sectionExpansion = SessionSectionExpansion()
     @State private var quickFilter: SessionQuickFilter = .all
+    @AppStorage("sessions.smartlist.enabled") private var smartEnabled: Bool = false
+    @State private var smartListFeed: HostSmartListFeed?
+    @State private var expandedSmartGroupFullIDs: Set<String> = []
+    private static let smartGroupPreviewLimit = 3
+    private static let smartDefaultExpandedGroupCount = 4
     @State private var runtimeFilter: Set<SessionRuntimeFilter> = []
     @State private var projectFilter: Set<SessionProjectFilter> = []
     @State private var orderBox = OrderBox()
     @State private var clock = SessionClock()
     @State private var selectedKeys: Set<String> = []
     @State private var sectionDock = MacSidebarSectionDockState()
+    @State private var revealedPulseKey: String?
+    @State private var revealedPulseSerial = 0
+    @State private var hoverPreview = MacSessionHoverPreviewController()
     @State private var pendingRevealSerial: Int?
     @State private var acknowledgedRevealSerial = 0
     @State private var revealGuardUntil: Date?
@@ -56,6 +64,10 @@ struct MacSidebar: View {
     }()
 
     private var sessions: [SessionSummary] { feed.listStore.windowSessions }
+    private var focusedSession: SessionSummary? {
+        guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key) else { return nil }
+        return feed.listStore.session(for: key)
+    }
     private var effectiveHostRuntimes: [RuntimeEntry] {
         if workspace.runtimeCatalog.isLoaded { return workspace.runtimes }
         if appModel.connectedHostID == feed.host.hostID { return appModel.connectedRuntimes }
@@ -76,6 +88,15 @@ struct MacSidebar: View {
         feed.listStore.searchQuery = query
         feed.scheduleRemoteSearch(query)
     }
+    private var smartAvailable: Bool {
+        appModel.isConnected(to: feed.host) && appModel.hostCapabilities.hasSmartlistPlugin
+    }
+    private var isSmartModeActive: Bool {
+        smartAvailable && smartEnabled && filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var smartActivationKey: String {
+        "\(feed.host.hostID)|\(appModel.connectedHostID ?? "")|\(smartAvailable)|\(smartEnabled)"
+    }
     private var hasActiveScope: Bool {
         !filter.isEmpty || quickFilter != .all || !runtimeFilter.isEmpty || !projectFilter.isEmpty
     }
@@ -84,6 +105,23 @@ struct MacSidebar: View {
         content
             .modifier(MacZoomContent())
             .task { await clock.run() }
+            .task(id: smartActivationKey) {
+                guard smartAvailable && smartEnabled else {
+                    smartListFeed?.deactivate()
+                    if !smartAvailable { smartListFeed = nil }
+                    return
+                }
+                let activeFeed: HostSmartListFeed
+                if let existing = smartListFeed, existing.host.hostID == feed.host.hostID {
+                    activeFeed = existing
+                } else {
+                    smartListFeed?.deactivate()
+                    let created = HostSmartListFeed(host: feed.host)
+                    smartListFeed = created
+                    activeFeed = created
+                }
+                await activeFeed.activate(appModel: appModel)
+            }
             .task {
                   feed.listStore.refreshCalendar()
                 #if DEBUG
@@ -313,7 +351,14 @@ struct MacSidebar: View {
                     quickFilter: $quickFilter,
                     runtimes: $runtimeFilter,
                     projects: $projectFilter,
-                    hostRuntimes: effectiveHostRuntimes
+                    hostRuntimes: effectiveHostRuntimes,
+                    smartAvailable: smartAvailable,
+                    smartEnabled: $smartEnabled,
+                    smartCount: smartListFeed?.snapshot?.groups.count ?? 0,
+                    smartRefreshing: smartListFeed?.isRefreshing ?? false,
+                    onSmartRefresh: {
+                        Task { await smartListFeed?.manualRefresh(force: true) }
+                    }
                 )
                 .id(feed.host.id)
             }
@@ -323,60 +368,133 @@ struct MacSidebar: View {
         }
         Divider()
             .opacity(0.55)
+        if isSmartModeActive, let smartFeed = smartListFeed,
+           smartFeed.isLoading || smartFeed.isRefreshing || smartFeed.errorMessage != nil {
+            smartStatusBanner(feed: smartFeed)
+        }
         List(selection: selectionBinding(for: sections, expanded: expanded)) {
             ForEach(sections) { section in
-                Section(isExpanded: expansion(for: section)) {
-                    ForEach(section.items, id: \.session.key) { item in
+                let displayItems = visibleItems(for: section)
+                let hiddenCount = section.items.count - displayItems.count
+                let isShowingAll = expandedSmartGroupFullIDs.contains(section.id)
+                Section(isExpanded: expansion(for: section, in: sections)) {
+                    ForEach(displayItems, id: \.session.key) { item in
                         itemView(item)
+                    }
+                    if case .smartGroup = section.kind, section.items.count > Self.smartGroupPreviewLimit, !hasActiveScope {
+                        HStack(spacing: 4 * interfaceScale) {
+                            Image(systemName: isShowingAll ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9 * interfaceScale, weight: .semibold))
+                            if isShowingAll {
+                                Text("sessions.smart.show_less")
+                            } else {
+                                Text(String(format: String(localized: "sessions.smart.show_more"), hiddenCount))
+                            }
+                        }
+                        .font(.system(size: 11 * interfaceScale, weight: .medium))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .padding(.vertical, 4 * interfaceScale)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if isShowingAll {
+                                expandedSmartGroupFullIDs.remove(section.id)
+                            } else {
+                                expandedSmartGroupFullIDs.insert(section.id)
+                            }
+                        }
+                        .selectionDisabled(true)
+                        .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 2, trailing: 10))
                     }
                 } header: {
                     Button { toggleSection(section) } label: {
                         MacSidebarSectionHeaderContent(
                             title: title(for: section),
                             count: section.items.count,
-                            interfaceScale: interfaceScale
+                            interfaceScale: interfaceScale,
+                            style: headerStyle(for: section)
                         )
                         // Native headers extend 14 pt beyond session content, independent of text zoom.
                         .padding(.trailing, 14)
                     }
                     .buttonStyle(.plain)
+                    .help(sectionHelp(for: section))
+                    .contextMenu {
+                        if isSmartModeActive {
+                            Button("sessions.smart.refresh") {
+                                Task { await smartListFeed?.manualRefresh(force: true) }
+                            }
+                        }
+                    }
                     .accessibilityIdentifier("corral.date-section.\(section.id)")
                 }
             }
         }
         .listStyle(.sidebar)
+        .onDisappear { hoverPreview.dismissImmediately() }
         .background(
             MacSidebarSectionDockBridge(
                 state: sectionDock,
                 descriptors: sections.map {
-                    .init(
+                    let displayed = visibleItems(for: $0)
+                    return .init(
                         id: $0.id,
                         isPinned: $0.kind == .pinned,
                         isToday: $0.kind == .bucket(.today),
                         isExpanded: expanded.contains($0.id),
-                        itemCount: $0.items.count
+                        itemCount: $0.items.count,
+                        displayItemKeys: displayed.map(\.session.key)
                     )
                 },
-                rowHeight: MacSidebarSectionDockStack.baseRowHeight * interfaceScale
+                rowHeight: MacSidebarSectionDockStack.baseRowHeight * interfaceScale,
+                focusedSessionKey: focusedSession?.key,
+                hasFocusedSession: focusedSession != nil
             )
         )
         .overlay(alignment: .top) {
-            MacSidebarSectionDockStack(
-                edge: .top,
-                sections: dockedSections(for: sectionDock.topIDs, from: sections),
-                title: title(for:),
-                interfaceScale: interfaceScale,
-                onJump: jumpToSection(_:)
-            )
+            VStack(spacing: 0) {
+                MacSidebarSectionDockStack(
+                    edge: .top,
+                    sections: dockedSections(for: sectionDock.topIDs, from: sections),
+                    title: title(for:),
+                    interfaceScale: interfaceScale,
+                    onJump: jumpToSection(_:)
+                )
+                if let active = focusedSession, sectionDock.focusedVisibility == .above {
+                    MacSidebarLocatePill(
+                        session: active,
+                        visibility: .above,
+                        interfaceScale: interfaceScale,
+                        action: locateCurrentSession
+                    )
+                    .padding(.top, 8 * interfaceScale)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .animation(MacMotion.state, value: sectionDock.focusedVisibility)
         }
         .overlay(alignment: .bottom) {
-            MacSidebarSectionDockStack(
-                edge: .bottom,
-                sections: dockedSections(for: sectionDock.bottomIDs, from: sections),
-                title: title(for:),
-                interfaceScale: interfaceScale,
-                onJump: jumpToSection(_:)
-            )
+            VStack(spacing: 0) {
+                if let active = focusedSession,
+                   sectionDock.focusedVisibility == .below || sectionDock.focusedVisibility == .hidden {
+                    MacSidebarLocatePill(
+                        session: active,
+                        visibility: sectionDock.focusedVisibility,
+                        interfaceScale: interfaceScale,
+                        action: locateCurrentSession
+                    )
+                    .padding(.bottom, 10 * interfaceScale)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                MacSidebarSectionDockStack(
+                    edge: .bottom,
+                    sections: dockedSections(for: sectionDock.bottomIDs, from: sections),
+                    title: title(for:),
+                    interfaceScale: interfaceScale,
+                    onJump: jumpToSection(_:)
+                )
+            }
+            .animation(MacMotion.state, value: sectionDock.focusedVisibility)
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             sidebarFooter
@@ -489,6 +607,57 @@ struct MacSidebar: View {
         guard let section = sidebarSections.first(where: { $0.items.contains { $0.session.key == key } }) else { return nil }
         sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
         return key
+    }
+
+    private func locateCurrentSession() {
+        guard let session = focusedSession else { return }
+        let key = session.key
+        var needsLayoutTick = false
+
+        if !DesktopSidebarProjection.matches(session, filter: filter) {
+            updateFilter("")
+            needsLayoutTick = true
+        }
+        if SessionListFiltering.apply(sessions: [session], runtimes: runtimeFilter,
+                                      projects: [], attentionOnly: false).isEmpty {
+            runtimeFilter = []
+            needsLayoutTick = true
+        }
+        if SessionListFiltering.apply(sessions: [session], runtimes: [],
+                                      projects: projectFilter, attentionOnly: false).isEmpty {
+            projectFilter = []
+            needsLayoutTick = true
+        }
+        if quickFilter.apply(sessions: [session]).isEmpty {
+            quickFilter = .all
+            needsLayoutTick = true
+        }
+
+        let targetSections = sidebarSections
+        if let section = targetSections.first(where: { $0.items.contains { $0.session.key == key } }) {
+            if !expansion(for: section, in: targetSections).wrappedValue {
+                sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
+                needsLayoutTick = true
+            }
+            if case .smartGroup = section.kind,
+               !visibleItems(for: section).contains(where: { $0.session.key == key }) {
+                expandedSmartGroupFullIDs.insert(section.id)
+                needsLayoutTick = true
+            }
+        }
+
+        selectedKeys = [key]
+        revealedPulseKey = key
+        revealedPulseSerial &+= 1
+
+        if needsLayoutTick {
+            sectionDock.pendingSessionScrollKey = key
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                sectionDock.scrollToSession(key)
+            }
+        } else {
+            sectionDock.scrollToSession(key)
+        }
     }
 
     #if DEBUG
@@ -604,17 +773,31 @@ struct MacSidebar: View {
     private func sessionRow(_ session: SessionSummary, split: DesktopGroup?) -> some View {
         let isRowSelected = selectedKeys.contains(session.key)
         let box = orderBox
+        let attachedWorkflow = workflowFeed?.primaryWorkflow(forSessionRef: session.key)
+        hoverPreview.hostIDProvider = { feed.host.hostID }
+        hoverPreview.clientProvider = { appModel.client }
+        let hoverItem = MacSessionHoverItem(
+            session: session,
+            attachedWorkflow: attachedWorkflow,
+            interfaceScale: interfaceScale
+        )
         return MacSessionRow(
             session: session,
             splitHelp: split.map(splitHelp),
-            attachedWorkflow: workflowFeed?.primaryWorkflow(forSessionRef: session.key),
+            attachedWorkflow: attachedWorkflow,
             isSelected: isRowSelected,
             interfaceScale: interfaceScale,
             rowSize: rowSize,
             clock: clock
         )
             .equatable()
+            .modifier(MacSessionRevealPulse(
+                isPulsing: revealedPulseKey == session.key,
+                pulseSerial: revealedPulseSerial,
+                interfaceScale: interfaceScale
+            ))
             .contentShape(.interaction, Rectangle())
+            .background(MacSessionRowHoverAnchor(item: hoverItem, controller: hoverPreview))
             // Opt in on the mounted cell, including the empty space within its content.
             .allowsWindowActivationEvents(true)
             .listRowInsets(.vertical, 0)
@@ -659,6 +842,7 @@ struct MacSidebar: View {
             .filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+
     // MARK: - Menus
 
     @ViewBuilder
@@ -682,7 +866,19 @@ struct MacSidebar: View {
     // MARK: - Selection and expansion
 
     private var sidebarSections: [DesktopSidebarProjection.Section] {
-        orderBox.projection.sections(
+        if isSmartModeActive {
+            let scoped = SessionListFiltering.apply(
+                sessions: sessions,
+                runtimes: runtimeFilter,
+                projects: projectFilter
+            )
+            return DesktopSidebarProjection.smartSections(
+                snapshot: smartListFeed?.snapshot,
+                sessions: scoped,
+                layout: sidebarLayout
+            )
+        }
+        return orderBox.projection.sections(
             hostID: feed.host.hostID,
             sessions: filteredSessions,
             sessionsRevision: !hasActiveScope ? feed.listStore.windowRevision : nil,
@@ -697,6 +893,9 @@ struct MacSidebar: View {
     private var visibleKeys: Set<String> {
         let sections = sidebarSections
         let expanded = Set(sections.filter { expansion(for: $0).wrappedValue }.map(\.id))
+        if isSmartModeActive {
+            return Set(sections.filter { expanded.contains($0.id) }.flatMap(\.items).map(\.session.key))
+        }
         if orderBox.cachedVisibleBuild == orderBox.projection.buildCount,
            orderBox.cachedVisibleExpanded == expanded {
             return orderBox.cachedVisibleKeys
@@ -799,10 +998,44 @@ struct MacSidebar: View {
         }
     }
 
-    private func expansion(for section: DesktopSidebarProjection.Section) -> Binding<Bool> {
-        let defaultExpanded: Bool = switch section.kind {
-        case .pinned, .bucket(.today): true
-        case .bucket: false
+    private func visibleItems(for section: DesktopSidebarProjection.Section) -> [DesktopSidebarProjection.Item] {
+        guard case .smartGroup = section.kind,
+              !hasActiveScope,
+              !expandedSmartGroupFullIDs.contains(section.id),
+              section.items.count > Self.smartGroupPreviewLimit else {
+            return section.items
+        }
+        return Array(section.items.prefix(Self.smartGroupPreviewLimit))
+    }
+
+    private func headerStyle(for section: DesktopSidebarProjection.Section) -> MacSidebarSectionHeaderContent.HeaderStyle {
+        switch section.kind {
+        case .smartGroup, .smartStagingNew, .smartPinnedActive, .smartFallback: .smart
+        case .pinned, .bucket: .standard
+        }
+    }
+
+    private func expansion(
+        for section: DesktopSidebarProjection.Section,
+        in allSections: [DesktopSidebarProjection.Section]? = nil
+    ) -> Binding<Bool> {
+        let defaultExpanded: Bool
+        switch section.kind {
+        case .pinned, .bucket(.today), .smartStagingNew, .smartPinnedActive:
+            defaultExpanded = true
+        case .smartGroup:
+            let pool = allSections ?? sidebarSections
+            let smartGroupIDs = pool.compactMap { s -> String? in
+                if case .smartGroup = s.kind { return s.id }
+                return nil
+            }
+            if let idx = smartGroupIDs.firstIndex(of: section.id) {
+                defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
+            } else {
+                defaultExpanded = true
+            }
+        case .bucket, .smartFallback:
+            defaultExpanded = false
         }
         return Binding(
             get: {
@@ -829,7 +1062,55 @@ struct MacSidebar: View {
         case .bucket(.yesterday): String(localized: "sessions.section.yesterday")
         case .bucket(.weekday(let day)): Calendar.current.weekdaySymbols[(day - 1 + 7) % 7]
         case .bucket(.older): String(localized: "sessions.section.earlier")
+        case .smartStagingNew: String(localized: "sessions.smart.staging_new")
+        case .smartPinnedActive: String(localized: "sessions.smart.pinned_active")
+        case .smartGroup(_, let name, _): name
+        case .smartFallback: String(localized: "sessions.smart.fallback")
         }
+    }
+
+    @ViewBuilder
+    private func smartStatusBanner(feed smartFeed: HostSmartListFeed) -> some View {
+        HStack(spacing: 6 * interfaceScale) {
+            if smartFeed.isLoading || smartFeed.isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+                let snap = smartFeed.snapshot
+                if snap == nil || snap?.groups.isEmpty == true {
+                    Text("sessions.smart.organizing_initial")
+                } else if let pendingCount = snap?.stagingNew.count, pendingCount > 0 {
+                    Text(String(format: String(localized: "sessions.smart.organizing_new"), pendingCount))
+                } else {
+                    Text("sessions.smart.refreshing")
+                }
+                Spacer(minLength: 4)
+            } else if smartFeed.errorMessage != nil {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 10.5 * interfaceScale, weight: .medium))
+                    .foregroundStyle(Palette.inkSecondary)
+                Text("sessions.smart.update_failed")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("action.retry") {
+                    Task { await smartFeed.manualRefresh(force: true) }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.accent)
+            }
+        }
+        .font(.system(size: 11 * interfaceScale, weight: .medium))
+        .foregroundStyle(Palette.inkSecondary)
+        .padding(.horizontal, Space.md * interfaceScale)
+        .padding(.vertical, 5 * interfaceScale)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.accent.opacity(0.06))
+        Divider().opacity(0.35)
+    }
+
+    private func sectionHelp(for section: DesktopSidebarProjection.Section) -> String {
+        if case .smartGroup(_, _, let desc) = section.kind { return desc }
+        return ""
     }
 
     private var canCreate: Bool {

@@ -12,13 +12,16 @@ import SwiftUI
 final class MacSidebarSectionDockState {
     var topIDs: [String] = []
     var bottomIDs: [String] = []
+    var focusedVisibility: MacSidebarFocusedVisibility = .visible
 
     @ObservationIgnored weak var outlineView: NSOutlineView?
     @ObservationIgnored weak var scrollView: NSScrollView?
     @ObservationIgnored var sectionRowIndices: [String: Int] = [:]
+    @ObservationIgnored var sessionRowIndices: [String: Int] = [:]
     @ObservationIgnored var orderedSectionIDs: [String] = []
     @ObservationIgnored var rowHeight: CGFloat = MacSidebarMetrics.sectionHeight
     @ObservationIgnored var pendingScrollTarget: String?
+    @ObservationIgnored var pendingSessionScrollKey: String?
 
     func scrollToSection(_ id: String) {
         guard let outlineView, let scrollView else {
@@ -64,31 +67,92 @@ final class MacSidebarSectionDockState {
             }
         }
     }
+
+    @discardableResult
+    func scrollToSession(_ key: String) -> Bool {
+        guard let outlineView, let scrollView else {
+            pendingSessionScrollKey = key
+            return false
+        }
+        guard let row = sessionRowIndices[key], row >= 0, row < outlineView.numberOfRows else {
+            pendingSessionScrollKey = key
+            return false
+        }
+        pendingSessionScrollKey = nil
+        let rowRect = outlineView.rect(ofRow: row)
+        guard !rowRect.isEmpty else { return false }
+
+        let clipView = scrollView.contentView
+        let insets = scrollView.contentInsets
+        let viewportHeight = max(0, clipView.bounds.height - insets.top - insets.bottom)
+        let topDockHeight = CGFloat(topIDs.count) * rowHeight
+        let bottomDockHeight = CGFloat(bottomIDs.count) * rowHeight
+        let unobstructedHeight = max(rowRect.height, viewportHeight - topDockHeight - bottomDockHeight)
+        let minY = -insets.top
+        let desiredY = rowRect.midY - insets.top - topDockHeight - unobstructedHeight * 0.38
+        let maxY = max(minY, outlineView.bounds.height - clipView.bounds.height + insets.bottom)
+        let targetY = min(max(minY, desiredY), maxY)
+        let origin = NSPoint(x: clipView.bounds.origin.x, y: targetY)
+        let distance = abs(targetY - clipView.bounds.origin.y)
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || distance > max(viewportHeight * 2.5, 900) {
+            clipView.scroll(to: origin)
+            scrollView.reflectScrolledClipView(clipView)
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.20
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                clipView.animator().setBoundsOrigin(origin)
+            } completionHandler: { [weak scrollView, weak clipView] in
+                Task { @MainActor in
+                    guard let scrollView, let clipView else { return }
+                    scrollView.reflectScrolledClipView(clipView)
+                }
+            }
+        }
+        return true
+    }
 }
 
 /// Shared native sidebar section header layout (`Title ─────── Count`), reused
 /// identically by inline `List` section headers and top/bottom stacked sticky
 /// section headers so scrolling never introduces a second visual style.
 struct MacSidebarSectionHeaderContent: View {
+    enum HeaderStyle {
+        case standard
+        case smart
+    }
+
     let title: String
     let count: Int
     let interfaceScale: CGFloat
     var isHovered: Bool = false
+    var style: HeaderStyle = .standard
 
     var body: some View {
-        HStack(spacing: Space.sm * interfaceScale) {
-            Text(verbatim: title)
-                .font(.system(size: 12 * interfaceScale, weight: .semibold))
-                .foregroundStyle(isHovered ? Palette.inkPrimary : Palette.inkSecondary)
-                .fixedSize()
-            VStack(spacing: 0) {
-                Divider()
-                    .overlay(Color(nsColor: .separatorColor).opacity(0.65))
+        HStack(spacing: (style == .standard ? Space.sm : 6) * interfaceScale) {
+            if style == .smart {
+                RoundedRectangle(cornerRadius: 1.25 * interfaceScale, style: .continuous)
+                    .fill(Palette.accent)
+                    .frame(width: 2.5 * interfaceScale, height: 12 * interfaceScale)
             }
-            .frame(maxWidth: .infinity)
+            Text(verbatim: title)
+                .font(.system(size: (style == .standard ? 12 : 12.5) * interfaceScale, weight: .semibold))
+                .foregroundStyle(style == .smart ? Palette.inkPrimary : (isHovered ? Palette.inkPrimary : Palette.inkSecondary))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if style == .standard {
+                VStack(spacing: 0) {
+                    Divider()
+                        .overlay(Color(nsColor: .separatorColor).opacity(0.65))
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                Spacer(minLength: 4 * interfaceScale)
+            }
             Text(verbatim: count.formatted())
-                .font(.system(size: 11 * interfaceScale).monospacedDigit())
-                .foregroundStyle(isHovered ? Palette.inkSecondary : Palette.inkTertiary)
+                .font(.system(size: 11 * interfaceScale, weight: style == .standard ? .regular : .medium).monospacedDigit())
+                .foregroundStyle(style == .standard ? (isHovered ? Palette.inkSecondary : Palette.inkTertiary) : Palette.inkSecondary)
                 .fixedSize()
         }
         .textCase(nil)
@@ -122,6 +186,7 @@ struct MacSidebarSectionDockStack: View {
                     DockRow(
                         title: title(section),
                         count: section.items.count,
+                        style: headerStyle(for: section.kind),
                         interfaceScale: interfaceScale,
                         action: { onJump(section) }
                     )
@@ -135,9 +200,17 @@ struct MacSidebarSectionDockStack: View {
         }
     }
 
+    private func headerStyle(for kind: DesktopSidebarProjection.Section.Kind) -> MacSidebarSectionHeaderContent.HeaderStyle {
+        switch kind {
+        case .smartGroup, .smartStagingNew, .smartPinnedActive, .smartFallback: .smart
+        case .pinned, .bucket: .standard
+        }
+    }
+
     private struct DockRow: View {
         let title: String
         let count: Int
+        var style: MacSidebarSectionHeaderContent.HeaderStyle = .standard
         let interfaceScale: CGFloat
         let action: () -> Void
 
@@ -149,7 +222,8 @@ struct MacSidebarSectionDockStack: View {
                     title: title,
                     count: count,
                     interfaceScale: interfaceScale,
-                    isHovered: isHovered
+                    isHovered: isHovered,
+                    style: style
                 )
                 .padding(.leading, Space.md * interfaceScale)
                 .padding(.trailing, 14)
@@ -173,11 +247,14 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
         let isToday: Bool
         let isExpanded: Bool
         let itemCount: Int
+        let displayItemKeys: [String]
     }
 
     let state: MacSidebarSectionDockState
     let descriptors: [SectionDescriptor]
     let rowHeight: CGFloat
+    let focusedSessionKey: String?
+    let hasFocusedSession: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(state: state) }
 
@@ -190,10 +267,15 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
 
     func updateNSView(_ nsView: ObserverHostView, context: Context) {
         let coord = context.coordinator
-        let changed = coord.descriptors != descriptors || coord.rowHeight != rowHeight
+        let changed = coord.descriptors != descriptors
+            || coord.rowHeight != rowHeight
+            || coord.focusedSessionKey != focusedSessionKey
+            || coord.hasFocusedSession != hasFocusedSession
         coord.hostView = nsView
         coord.descriptors = descriptors
         coord.rowHeight = rowHeight
+        coord.focusedSessionKey = focusedSessionKey
+        coord.hasFocusedSession = hasFocusedSession
         state.orderedSectionIDs = descriptors.map(\.id)
         state.rowHeight = rowHeight
         coord.attachIfNeeded(from: nsView)
@@ -224,6 +306,8 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
         let state: MacSidebarSectionDockState
         var descriptors: [SectionDescriptor] = []
         var rowHeight: CGFloat = MacSidebarMetrics.sectionHeight
+        var focusedSessionKey: String?
+        var hasFocusedSession = false
         weak var hostView: NSView?
         private weak var observedClip: NSClipView?
         private weak var observedOutline: NSOutlineView?
@@ -367,6 +451,11 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
                 if !state.topIDs.isEmpty { state.topIDs = [] }
                 if !state.bottomIDs.isEmpty { state.bottomIDs = [] }
                 state.sectionRowIndices = [:]
+                state.sessionRowIndices = [:]
+                let nextVisibility: MacSidebarFocusedVisibility = (focusedSessionKey != nil && hasFocusedSession) ? .hidden : .visible
+                if state.focusedVisibility != nextVisibility {
+                    state.focusedVisibility = nextVisibility
+                }
                 return
             }
             guard let sectionRows = resolveSectionRows(in: outline) else { return }
@@ -375,6 +464,8 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
             metrics.reserveCapacity(descriptors.count)
             var rowMap: [String: Int] = [:]
             rowMap.reserveCapacity(descriptors.count)
+            var sessionMap: [String: Int] = [:]
+            let rowCount = outline.numberOfRows
             for (idx, desc) in descriptors.enumerated() {
                 let row = sectionRows[idx]
                 rowMap[desc.id] = row
@@ -386,11 +477,23 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
                     minY: Double(rect.minY),
                     maxY: Double(rect.maxY)
                 ))
+                if desc.isExpanded {
+                    for (itemIdx, key) in desc.displayItemKeys.enumerated() {
+                        let candidateRow = row + 1 + itemIdx
+                        if candidateRow < rowCount {
+                            sessionMap[key] = candidateRow
+                        }
+                    }
+                }
             }
             state.sectionRowIndices = rowMap
+            state.sessionRowIndices = sessionMap
 
             if let pending = state.pendingScrollTarget, rowMap[pending] != nil {
                 state.scrollToSection(pending)
+            }
+            if let pendingSession = state.pendingSessionScrollKey, sessionMap[pendingSession] != nil {
+                state.scrollToSession(pendingSession)
             }
 
             let clip = scroll.contentView
@@ -408,6 +511,34 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
             }
             if state.bottomIDs != placement.bottomIDs {
                 state.bottomIDs = placement.bottomIDs
+            }
+
+            let nextVisibility: MacSidebarFocusedVisibility
+            if let key = focusedSessionKey, hasFocusedSession {
+                if let targetRow = sessionMap[key], targetRow >= 0, targetRow < rowCount {
+                    let rowRect = outline.rect(ofRow: targetRow)
+                    if rowRect.isEmpty {
+                        nextVisibility = .visible
+                    } else {
+                        let effectiveTop = visibleMinY + Double(placement.topIDs.count) * Double(rowHeight)
+                        let effectiveBottom = visibleMinY + viewportHeight - Double(placement.bottomIDs.count) * Double(rowHeight)
+                        let margin = min(Double(rowRect.height) * 0.35, 16.0)
+                        if Double(rowRect.maxY) <= effectiveTop + margin {
+                            nextVisibility = .above
+                        } else if Double(rowRect.minY) >= effectiveBottom - margin {
+                            nextVisibility = .below
+                        } else {
+                            nextVisibility = .visible
+                        }
+                    }
+                } else {
+                    nextVisibility = .hidden
+                }
+            } else {
+                nextVisibility = .visible
+            }
+            if state.focusedVisibility != nextVisibility {
+                state.focusedVisibility = nextVisibility
             }
         }
 
