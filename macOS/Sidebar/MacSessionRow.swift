@@ -72,7 +72,6 @@ struct MacSessionRow: View, Equatable {
         }
         .interfacePadding(.vertical, MacSidebarMetrics.rowPadding)
         .interfaceFrame(height: MacSidebarMetrics.rowHeight)
-        .help(Text(verbatim: tooltip(preview: preview)))
         .accessibilityElement(children: .combine)
     }
 
@@ -153,19 +152,6 @@ struct MacSessionRow: View, Equatable {
         return dots
     }
 
-    private func tooltip(preview: String) -> String {
-        let truncated = String(preview.prefix(280))
-        let loopNote = SessionPresentation.positiveLoopCount(for: session).map { "\($0) loops" } ?? ""
-        return [
-            SessionPresentation.displayTitle(for: session),
-            SessionPresentation.fullWorkspacePath(from: session),
-            loopNote,
-            truncated,
-            splitHelp ?? "",
-        ]
-        .filter { !$0.isEmpty }
-        .joined(separator: "\n")
-    }
 }
 
 private struct MacSidebarTimestamp: View {

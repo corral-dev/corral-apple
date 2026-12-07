@@ -7,13 +7,40 @@ final class MacLocalHostRecovery {
     static let shared = MacLocalHostRecovery()
 
     private var recoveryTask: Task<Void, Never>?
+    private var versionCheckTask: Task<Void, Never>?
     private var lastRestartAttemptAt: Date?
+    private var lastVersionCheckAt: Date?
 
     private init() {}
 
-    func noteConnected(hostID: String) {
+    func noteConnected(hostID: String, host: HostInfo? = nil) {
         recoveryTask?.cancel()
         recoveryTask = nil
+        guard !MacHostCommand.isSandboxed else { return }
+        if let last = lastVersionCheckAt, Date().timeIntervalSince(last) < 60 {
+            return
+        }
+        let allHints = (host?.localHints ?? []) + [host?.lastLocalHint].compactMap { $0 }
+        let isLocal = (HostStore.storedLocalHostID == hostID)
+            || (SameMachineHost.loopbackHint(for: allHints) != nil)
+        guard isLocal else { return }
+        lastVersionCheckAt = Date()
+        let port = LocalHostRecoveryPolicy.extractPort(from: allHints)
+        versionCheckTask?.cancel()
+        versionCheckTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.versionCheckTask = nil }
+            guard let healthz = await self.probeHealthz(port: port),
+                  !Task.isCancelled else { return }
+            let target = MacHostCommand.appMarketingVersion
+            if CLIVersionSyncPolicy.shouldRestartLocalRemote(
+                hostVersion: healthz.version,
+                targetVersion: target,
+                forceWhenVersionUnknown: false
+            ) {
+                MacCLISync.shared.syncNow()
+            }
+        }
     }
 
     func noteReconnecting(hostID: String, host: HostInfo?, client: RemoteClient) {

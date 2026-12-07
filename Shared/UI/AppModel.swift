@@ -615,7 +615,7 @@ final class AppModel {
                 runtimes: remote.hostRuntimes
             )
             #if os(macOS)
-            MacLocalHostRecovery.shared.noteConnected(hostID: hostID)
+            MacLocalHostRecovery.shared.noteConnected(hostID: hostID, host: hostStore.host(for: hostID))
             #endif
         case .connecting, .handshaking, .reconnecting:
             guard connectionState == .connected else {

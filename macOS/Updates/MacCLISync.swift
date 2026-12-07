@@ -177,22 +177,36 @@ final class MacCLISync {
             hasScriptPrerequisites: hasScriptPrereqs
         )
 
+        // CLIs >= 1.0.15 report the running daemon's `version` in `remote status --json`;
+        // a missing `version` from such a CLI means the live daemon itself is legacy/stale.
+        let installedCLIVersion = inspected.snapshot?.version
+        let cliSupportsDaemonVersion = installedCLIVersion.flatMap {
+            CLIVersionSyncPolicy.compareVersions($0, "1.0.15")
+        }.map { $0 != .orderedAscending } ?? false
+
         switch action {
         case .upToDate:
-            let next = Status.synced(version: inspected.snapshot?.version ?? appVersion)
+            let next = Status.synced(version: installedCLIVersion ?? appVersion)
             if status != next { status = next }
             lastCompletedCheckAt = .now
             if allowMutate, let corralURL {
                 await MacHostCommand.restartLocalRemoteIfOutdated(
                     corral: corralURL,
-                    targetVersion: appVersion,
-                    forceWhenVersionUnknown: false
+                    targetVersion: installedCLIVersion ?? appVersion,
+                    forceWhenVersionUnknown: cliSupportsDaemonVersion
                 )
             }
         case .ahead(let cliVersion):
             let next = Status.ahead(cliVersion: cliVersion)
             if status != next { status = next }
             lastCompletedCheckAt = .now
+            if allowMutate, let corralURL {
+                await MacHostCommand.restartLocalRemoteIfOutdated(
+                    corral: corralURL,
+                    targetVersion: cliVersion,
+                    forceWhenVersionUnknown: cliSupportsDaemonVersion
+                )
+            }
         case .devCheckout(let cliVersion):
             let next = Status.devInstall(version: cliVersion)
             if status != next { status = next }
