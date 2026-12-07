@@ -185,7 +185,10 @@ import Foundation
     func hello(name: String) async throws -> HelloResponse {
         guard let source = controlPlane else { throw ConnectionError.notConnected }
         lastHelloName = name
-        let raw = try await callRaw(WireProtocol.mHello, params: WireProtocol.controlHelloParams(name: name))
+        let raw = try await callRaw(
+            WireProtocol.mHello,
+            params: WireProtocol.controlHelloParams(name: name, pqPublicKeyBase64: devicePQPublicKeyBase64)
+        )
         guard isCurrentPlane(source, isControl: true), !Task.isCancelled else { throw CancellationError() }
         if let ok = raw["ok"] as? Bool, !ok {
             if let error = RemoteCallError(from: raw) { throw error }
@@ -223,6 +226,16 @@ import Foundation
             caps.pluginManagement = true
         }
         hostCapabilities = caps
+        if let pqKey = hello.hostPQPublicKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !pqKey.isEmpty,
+           let hostID = reconnectHost?.hostID
+        {
+            HostStore.shared.rememberHostPQPublicKey(hostID: hostID, pqPublicKeyBase64: pqKey)
+            if var updated = reconnectHost, (updated.pqPublicKeyBase64 ?? "").isEmpty {
+                updated.pqPublicKeyBase64 = pqKey
+                reconnectHost = updated
+            }
+        }
         if let runtimes = hello.runtimes {
             hostRuntimes = runtimes
         }

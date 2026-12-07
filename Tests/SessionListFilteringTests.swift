@@ -304,6 +304,21 @@ final class SessionListFilteringTests: XCTestCase {
         ])
     }
 
+    func testAllOptionsSortsMostRecentlyUsedFirst() {
+        let sessions = [
+            summary(key: "claude:alpha-old", runtime: "claude", cwd: "/tmp/Alpha", mtime: 100),
+            summary(key: "codex:zeta-new", runtime: "codex", cwd: "/tmp/Zeta", mtime: 500),
+            summary(key: "claude:beta-mid", runtime: "claude", cwd: "/tmp/Beta", mtime: 300),
+            summary(key: "pi:alpha-newest", runtime: "pi", cwd: "/tmp/Alpha", mtime: 900),
+            summary(key: "cursor:tie-b", runtime: "cursor", cwd: "/tmp/TieB", mtime: 200),
+            summary(key: "opencode:tie-a", runtime: "opencode", cwd: "/tmp/TieA", mtime: 200),
+        ]
+        XCTAssertEqual(
+            SessionListFiltering.allOptions(sessions: sessions).map(\.path),
+            ["/tmp/Alpha", "/tmp/Zeta", "/tmp/Beta", "/tmp/TieA", "/tmp/TieB"]
+        )
+    }
+
     func testEqualTimestampsBreakTiesByPath() {
         let sessions = [
             summary(key: "claude:b", runtime: "claude", cwd: "/tmp/Beta", mtime: 100),

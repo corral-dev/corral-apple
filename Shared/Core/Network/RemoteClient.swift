@@ -177,6 +177,17 @@ final class RemoteClient: NSObject {
 
     let addressDiscovery: @Sendable (String) async -> [String]
     let devicePrivateKey: Data
+    let deviceMLDSA65Seed: Data?
+
+    var devicePQPublicKeyBase64: String? {
+        if #available(iOS 26.0, macOS 26.0, *),
+           let seed = deviceMLDSA65Seed,
+           let id = try? RemoteMLDSA65Identity(seedRepresentation: seed)
+        {
+            return id.publicKeyBytes.base64EncodedString()
+        }
+        return nil
+    }
     /// Supplies the client's current terminal colours for `hello` and
     /// session/shell launch RPCs so newly hosted panes know light/dark at start.
     var terminalThemeProvider: (@MainActor () -> TerminalTheme)?
@@ -193,8 +204,13 @@ final class RemoteClient: NSObject {
     var reconnectAttempt = 0
     var allowReconnect = true
 
-    init(devicePrivateKey: Data, addressDiscovery: @escaping @Sendable (String) async -> [String] = { await LanDiscovery().browse(hostID: $0) }) {
+    init(
+        devicePrivateKey: Data,
+        deviceMLDSA65Seed: Data? = nil,
+        addressDiscovery: @escaping @Sendable (String) async -> [String] = { await LanDiscovery().browse(hostID: $0) }
+    ) {
         self.devicePrivateKey = devicePrivateKey
+        self.deviceMLDSA65Seed = deviceMLDSA65Seed
         self.addressDiscovery = addressDiscovery
         super.init()
         diagnose(.created)
@@ -209,7 +225,8 @@ final class RemoteClient: NSObject {
 
     convenience init(hostStore: HostStore = .shared) throws {
         let key = try hostStore.loadOrCreateDevicePrivateKey()
-        self.init(devicePrivateKey: key)
+        let pqSeed = try? hostStore.loadOrCreateDeviceMLDSA65Seed()
+        self.init(devicePrivateKey: key, deviceMLDSA65Seed: pqSeed)
     }
 
     // MARK: - 连接
@@ -339,6 +356,8 @@ final class RemoteClient: NSObject {
         let raceStart = ContinuousClock.now
         diagnose(.raceStarted)
         let deviceKey = devicePrivateKey
+        let pqSeed = deviceMLDSA65Seed
+        let hostPQPK = host.pqPublicKeyData
         let discoveryHost = includeLocal ? raceHost : nil
         let discover = addressDiscovery
         let race = Task.detached(priority: .userInitiated) {
@@ -346,6 +365,8 @@ final class RemoteClient: NSObject {
                 candidates: candidates,
                 devicePrivateKey: deviceKey,
                 hostPublicKey: publicKey,
+                deviceMLDSA65Seed: pqSeed,
+                hostPQPublicKey: hostPQPK,
                 overallTimeout: PathRaceBudget.overallTimeout,
                 discoveryHost: discoveryHost,
                 discover: discover
@@ -540,6 +561,8 @@ final class RemoteClient: NSObject {
                 candidates: locals,
                 devicePrivateKey: devicePrivateKey,
                 hostPublicKey: publicKey,
+                deviceMLDSA65Seed: deviceMLDSA65Seed,
+                hostPQPublicKey: host.pqPublicKeyData,
                 overallTimeout: PathRaceBudget.upgradeTimeout,
                 discoveryHost: host,
                 discover: addressDiscovery

@@ -8,9 +8,13 @@ struct MacSidebarFilters: View {
     @Binding var runtimes: Set<SessionRuntimeFilter>
     @Binding var projects: Set<SessionProjectFilter>
     var hostRuntimes: [RuntimeEntry] = []
+    private static let projectCandidateLimit = 24
+    private static let projectMaxRows = 2
+
     @State private var showProjects = false
     @State private var choices: [SessionProjectOption] = []
     @State private var extraChoices: [SessionProjectOption] = []
+    @State private var fittedProjectCount: Int?
     #if DEBUG
     @State private var didInspectQuickFilter = false
     #endif
@@ -35,7 +39,11 @@ struct MacSidebarFilters: View {
             if count == lastCount && firstKey == lastFirstKey && lastKey == lastLastKey {
                 return lastChoices
             }
-            let computed = SessionListFiltering.reconcileChoices(current: [], sessions: sessions)
+            let computed = SessionListFiltering.reconcileChoices(
+                current: [],
+                sessions: sessions,
+                limit: MacSidebarFilters.projectCandidateLimit
+            )
             lastCount = count
             lastFirstKey = firstKey
             lastLastKey = lastKey
@@ -110,16 +118,18 @@ struct MacSidebarFilters: View {
             }
             .accessibilityLabel(Text("sessions.filter.runtime"))
 
-            HStack(spacing: Space.xs * interfaceScale) {
-                MacFilterChoices(spacing: Space.xs * interfaceScale) {
-                    ForEach(projectRowOptions, id: \.path) { option in projectButton(option) }
+            MacSidebarProjectFlowLayout(
+                horizontalSpacing: 2 * interfaceScale,
+                verticalSpacing: 4 * interfaceScale
+            ) {
+                ForEach(visibleProjectOptions, id: \.path) { option in
+                    projectButton(option)
                 }
                 MacQuickFilterButton(selected: !projects.isEmpty, sidebar: true) {
                     summaryLabel
                 } action: {
                     showProjects = true
                 }
-                .layoutPriority(1)
                 .accessibilityLabel(Text("sessions.filter.project"))
                 .accessibilityValue(summaryLabel.title)
                 .help(summaryLabel.title)
@@ -131,10 +141,35 @@ struct MacSidebarFilters: View {
                     )
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                MacSidebarProjectFitLayout(
+                    maxRows: Self.projectMaxRows,
+                    horizontalSpacing: 2 * interfaceScale
+                ) {
+                    ForEach(projectRowOptions, id: \.path) { option in
+                        projectButton(option)
+                    }
+                    MacQuickFilterButton(selected: !projects.isEmpty, sidebar: true) {
+                        summaryLabel
+                    } action: {}
+                    Color.clear
+                        .onGeometryChange(for: Int.self) { Int($0.size.width.rounded()) } action: { count in
+                            if fittedProjectCount != count { fittedProjectCount = count }
+                        }
+                }
+                .hidden()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
             .accessibilityLabel(Text("sessions.filter.project"))
         }
         .onChange(of: sessions) { _, next in
-            let reconciled = SessionListFiltering.reconcileChoices(current: choices, sessions: next)
+            let reconciled = SessionListFiltering.reconcileChoices(
+                current: choices,
+                sessions: next,
+                limit: Self.projectCandidateLimit
+            )
             if choices != reconciled { choices = reconciled }
         }
         .onChange(of: projects) { _, _ in rememberSelectedProjects() }
@@ -208,7 +243,7 @@ struct MacSidebarFilters: View {
                 else { Text(verbatim: option.label) }
             }
             .lineLimit(1).truncationMode(.tail)
-            .frame(maxWidth: 120 * interfaceScale)
+            .frame(maxWidth: 100 * interfaceScale, alignment: .leading)
         } action: {
             let choice: SessionProjectFilter = option.path.isEmpty ? .noProject : .project(path: option.path)
             SessionListFiltering.toggle(choice, all: .all, in: &projects)
@@ -223,12 +258,27 @@ struct MacSidebarFilters: View {
         return choices + extraChoices.filter { !visible.contains($0.path) }
     }
 
+    /// Exact prefix of recent project choices that pack into `projectMaxRows`
+    /// rows alongside the trailing More/summary button.
+    private var visibleProjectOptions: [SessionProjectOption] {
+        let candidates = projectRowOptions
+        guard let fittedProjectCount else {
+            return Array(candidates.prefix(8))
+        }
+        return Array(candidates.prefix(min(fittedProjectCount, candidates.count)))
+    }
+
     private var summaryLabel: ProjectFilterSummaryLabel {
         ProjectFilterSummaryLabel(selected: projects, options: projectRowOptions, maximumNameWidth: 108 * interfaceScale)
     }
 
     private func rememberSelectedProjects() {
         let visible = Set(choices.map(\.path))
+        let rankByPath = Dictionary(
+            uniqueKeysWithValues: SessionListFiltering.allOptions(sessions: sessions)
+                .enumerated()
+                .map { ($0.element.path, $0.offset) }
+        )
         let candidates = projects.compactMap { project -> SessionProjectOption? in
             switch project {
             case .project(let path):
@@ -237,7 +287,12 @@ struct MacSidebarFilters: View {
             case .noProject: return SessionProjectOption(path: "", label: "")
             case .all: return nil
             }
-        }.sorted { $0.path < $1.path }
+        }.sorted { lhs, rhs in
+            let l = rankByPath[lhs.path] ?? Int.max
+            let r = rankByPath[rhs.path] ?? Int.max
+            if l != r { return l < r }
+            return lhs.path < rhs.path
+        }
         extraChoices = SessionListFiltering.appendingChoices(current: extraChoices, candidates: candidates)
     }
 
@@ -548,5 +603,104 @@ struct MacProjectFilterPopover: View {
 
     private func toggle(_ project: SessionProjectFilter) {
         if selected.contains(project) { selected.remove(project) } else { selected.insert(project) }
+    }
+}
+
+/// Wrapping flow layout for the Mac sidebar 2-row project quick-filter pills
+/// and trailing More/summary button.
+private struct MacSidebarProjectFlowLayout: Layout {
+    var horizontalSpacing: CGFloat
+    var verticalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrangement(width: proposal.width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = arrangement(width: bounds.width, subviews: subviews)
+        for (subview, frame) in zip(subviews, layout.frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(frame.size)
+            )
+        }
+    }
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+        let idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let naturalWidth = idealSizes.reduce(0) { $0 + $1.width }
+            + CGFloat(max(0, subviews.count - 1)) * horizontalSpacing
+        let available = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? naturalWidth
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        let lastIndex = subviews.count - 1
+        for (index, (subview, ideal)) in zip(subviews, idealSizes).enumerated() {
+            let size = subview.sizeThatFits(ProposedViewSize(width: min(ideal.width, available), height: nil))
+            if x > 0 && x + size.width > available + 0.5 {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            let placedX = index == lastIndex ? max(x, available - size.width) : x
+            frames.append(CGRect(x: placedX, y: y, width: size.width, height: size.height))
+            x = placedX + size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (CGSize(width: available, height: y + rowHeight), frames)
+    }
+}
+
+/// Hidden measurement layout that counts how many candidate project pills fit
+/// across `maxRows` rows alongside the trailing More pill using real SwiftUI sizes.
+private struct MacSidebarProjectFitLayout: Layout {
+    var maxRows: Int
+    var horizontalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: 1)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 2 else { return }
+        let candidateCount = subviews.count - 2
+        let moreWidth = subviews[candidateCount].sizeThatFits(.unspecified).width
+        let available = max(0, bounds.width)
+        var fitted = 0
+        var row = 0
+        var x: CGFloat = 0
+        let lastRowLimit = max(0, available - moreWidth - horizontalSpacing)
+
+        for index in 0..<candidateCount {
+            let chipWidth = min(subviews[index].sizeThatFits(.unspecified).width, available)
+            let rowLimit = row == maxRows - 1 ? lastRowLimit : available
+            let nextX = x == 0 ? chipWidth : x + horizontalSpacing + chipWidth
+            if nextX <= rowLimit + 0.5 {
+                fitted += 1
+                x = nextX
+            } else if row + 1 < maxRows {
+                row += 1
+                let nextRowLimit = row == maxRows - 1 ? lastRowLimit : available
+                if chipWidth <= nextRowLimit + 0.5 {
+                    fitted += 1
+                    x = chipWidth
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+
+        for index in 0...candidateCount {
+            subviews[index].place(at: bounds.origin, anchor: .topLeading, proposal: .zero)
+        }
+        subviews[candidateCount + 1].place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: CGFloat(fitted), height: 1)
+        )
     }
 }

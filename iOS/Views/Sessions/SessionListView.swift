@@ -653,13 +653,24 @@ struct SessionListView: View {
         listStore.windowSessions
     }
 
-    /// Every selected project outside the quick set remains directly reachable.
+    /// Every selected project outside the quick set remains directly reachable,
+    /// ordered most-recently-used first.
     private var selectedOutsideRecents: [SessionProjectOption] {
-        projectFilter.compactMap { selection -> String? in
+        let rankByPath = Dictionary(
+            uniqueKeysWithValues: SessionListFiltering.allOptions(sessions: windowSessions)
+                .enumerated()
+                .map { ($0.element.path, $0.offset) }
+        )
+        return projectFilter.compactMap { selection -> String? in
             guard case .project(let path) = selection,
                   !projectChoices.contains(where: { $0.path == path }) else { return nil }
             return path
-        }.sorted().map {
+        }.sorted { lhs, rhs in
+            let l = rankByPath[lhs] ?? Int.max
+            let r = rankByPath[rhs] ?? Int.max
+            if l != r { return l < r }
+            return lhs < rhs
+        }.map {
             SessionListFiltering.option(for: $0, sessions: windowSessions)
         }
     }

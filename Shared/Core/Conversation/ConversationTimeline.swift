@@ -153,6 +153,19 @@ enum ConversationMessagePolicy {
         return result
     }
 
+    /// Presentation filter over already-merged timeline items.
+    /// Keeps `.toolGroup` rows in the store so re-enabling restores them immediately.
+    static func visibleTimelineItems(
+        from items: [ConversationTimelineItem],
+        showAgentActivity: Bool
+    ) -> [ConversationTimelineItem] {
+        guard !showAgentActivity else { return items }
+        return items.filter { item in
+            if case .toolGroup = item { return false }
+            return true
+        }
+    }
+
     static func streamingItems(from drafts: [StreamingDraft]) -> [ConversationTimelineItem] {
         drafts.compactMap { draft in
             guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }

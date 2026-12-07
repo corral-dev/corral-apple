@@ -92,6 +92,13 @@ final class AppModel {
             UserDefaults.standard.set(appAppearance.rawValue, forKey: AppAppearance.storageKey)
         }
     }
+    /// Whether agent activity rows (tool call summaries) appear in chat timelines.
+    var showAgentActivity: Bool {
+        didSet {
+            guard showAgentActivity != oldValue else { return }
+            ChatDisplayPreferences.saveShowAgentActivity(showAgentActivity)
+        }
+    }
 
     @ObservationIgnored private let hostStore: HostStore
     @ObservationIgnored private var stateWatchTask: Task<Void, Never>?
@@ -131,6 +138,7 @@ final class AppModel {
         appAppearance = AppAppearance.resolve(
             stored: UserDefaults.standard.string(forKey: AppAppearance.storageKey)
         )
+        showAgentActivity = ChatDisplayPreferences.loadShowAgentActivity()
         if let initialHostID = hosts.first?.hostID {
             if let cached = Self.loadCachedCapabilities(for: initialHostID) {
                 hostCapabilities = cached

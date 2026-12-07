@@ -47,6 +47,7 @@ struct HostSettingsView: View {
                         }
                     }
                 }
+                Toggle("settings.show_agent_activity", isOn: Bindable(appModel).showAgentActivity)
             }
 
             Section("settings.notifications") {

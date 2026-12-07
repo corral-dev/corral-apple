@@ -58,6 +58,7 @@ nonisolated enum LaunchHandshakePrewarmer {
     static func prewarm(
         host: HostInfo,
         devicePrivateKey: Data,
+        deviceMLDSA65Seed: Data? = nil,
         includeLocal: Bool,
         deviceName: String,
         terminalTheme: TerminalTheme? = nil
@@ -72,10 +73,13 @@ nonisolated enum LaunchHandshakePrewarmer {
         guard !candidates.isEmpty || includeLocal else { return }
         let task = Task.detached(priority: .userInitiated) { () throws -> AuthenticatedBootstrap in
             let raceStart = ContinuousClock.now
+            let hostPQPK = host.pqPublicKeyData
             let controlWin = try await RemoteClient.raceHandshakes(
                 candidates: candidates,
                 devicePrivateKey: devicePrivateKey,
                 hostPublicKey: publicKey,
+                deviceMLDSA65Seed: deviceMLDSA65Seed,
+                hostPQPublicKey: hostPQPK,
                 overallTimeout: PathRaceBudget.overallTimeout,
                 discoveryHost: includeLocal ? host : nil
             )
@@ -83,7 +87,15 @@ nonisolated enum LaunchHandshakePrewarmer {
             let controlPlane = PlaneIO(win: controlWin)
             do {
                 try Task.checkCancellation()
-                let baseParams = WireProtocol.controlHelloParams(name: deviceName)
+                let devPQBase64: String? = {
+                    if #available(iOS 26.0, macOS 26.0, *), let seed = deviceMLDSA65Seed,
+                       let id = try? RemoteMLDSA65Identity(seedRepresentation: seed)
+                    {
+                        return id.publicKeyBytes.base64EncodedString()
+                    }
+                    return nil
+                }()
+                let baseParams = WireProtocol.controlHelloParams(name: deviceName, pqPublicKeyBase64: devPQBase64)
                 let params = WireProtocol.applyingTerminalTheme(
                     terminalTheme,
                     to: baseParams,
@@ -121,6 +133,8 @@ nonisolated enum LaunchHandshakePrewarmer {
                             candidates: dataCandidates,
                             devicePrivateKey: devicePrivateKey,
                             hostPublicKey: publicKey,
+                            deviceMLDSA65Seed: deviceMLDSA65Seed,
+                            hostPQPublicKey: hostPQPK,
                             overallTimeout: PathRaceBudget.overallTimeout,
                             discoveryHost: includeLocal ? host : nil
                         )
@@ -285,6 +299,8 @@ private nonisolated extension Duration {
         candidates: [ConnectCandidate],
         devicePrivateKey: Data,
         hostPublicKey: Data,
+        deviceMLDSA65Seed: Data? = nil,
+        hostPQPublicKey: Data? = nil,
         overallTimeout: TimeInterval,
         discoveryHost: HostInfo? = nil,
         discover: @escaping @Sendable (String) async -> [String] = { await LanDiscovery().browse(hostID: $0) }
@@ -297,7 +313,9 @@ private nonisolated extension Duration {
                 let race = HandshakeRace(
                     candidate: candidate,
                     devicePrivateKey: devicePrivateKey,
-                    hostPublicKey: hostPublicKey
+                    hostPublicKey: hostPublicKey,
+                    deviceMLDSA65Seed: deviceMLDSA65Seed,
+                    hostPQPublicKey: hostPQPublicKey
                 )
                 return try await race.run()
             }
@@ -319,8 +337,14 @@ private nonisolated extension Duration {
                 // Nested race must not extend the outer budget: pass the remainder.
                 let remaining = overallTimeout - Date().timeIntervalSince(raceStart)
                 guard remaining > 1 else { throw CancellationError() }
-                return try await raceHandshakes(candidates: fresh, devicePrivateKey: devicePrivateKey,
-                    hostPublicKey: hostPublicKey, overallTimeout: remaining)
+                return try await raceHandshakes(
+                    candidates: fresh,
+                    devicePrivateKey: devicePrivateKey,
+                    hostPublicKey: hostPublicKey,
+                    deviceMLDSA65Seed: deviceMLDSA65Seed,
+                    hostPQPublicKey: hostPQPublicKey,
+                    overallTimeout: remaining
+                )
             }
         }
         return try await arena.awaitWinner(overallTimeout: overallTimeout)
@@ -355,11 +379,21 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
     private let candidate: ConnectCandidate
     private let devicePrivateKey: Data
     private let hostPublicKey: Data
+    private let deviceMLDSA65Seed: Data?
+    private let hostPQPublicKey: Data?
 
-    init(candidate: ConnectCandidate, devicePrivateKey: Data, hostPublicKey: Data) {
+    init(
+        candidate: ConnectCandidate,
+        devicePrivateKey: Data,
+        hostPublicKey: Data,
+        deviceMLDSA65Seed: Data? = nil,
+        hostPQPublicKey: Data? = nil
+    ) {
         self.candidate = candidate
         self.devicePrivateKey = devicePrivateKey
         self.hostPublicKey = hostPublicKey
+        self.deviceMLDSA65Seed = deviceMLDSA65Seed
+        self.hostPQPublicKey = hostPQPublicKey
     }
 
     func run() async throws -> Win {
@@ -397,7 +431,9 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
                 try await Self.performHandshake(
                     task: task,
                     devicePrivateKey: devicePrivateKey,
-                    hostPublicKey: hostPublicKey
+                    hostPublicKey: hostPublicKey,
+                    deviceMLDSA65Seed: deviceMLDSA65Seed,
+                    hostPQPublicKey: hostPQPublicKey
                 )
             } onCancel: {
                 lifecycle.close()
@@ -425,7 +461,9 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
     private static func performHandshake(
         task: URLSessionWebSocketTask,
         devicePrivateKey: Data,
-        hostPublicKey: Data
+        hostPublicKey: Data,
+        deviceMLDSA65Seed: Data? = nil,
+        hostPQPublicKey: Data? = nil
     ) async throws -> (channel: Data, keys: SecureChannel) {
         try Task.checkCancellation()
         // 先挂接收再 resume，避免开发机立刻发来的通道分配被丢掉后一直等。
@@ -437,6 +475,67 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
             throw RemoteClient.ConnectionError.handshakeFailed(
                 "期待通道分配，收到 0x\(String(openType, radix: 16))"
             )
+        }
+
+        if #available(iOS 26.0, macOS 26.0, *),
+           let pqSeed = deviceMLDSA65Seed,
+           let hostPQPK = hostPQPublicKey,
+           pqSeed.count == RemotePQCryptoConstants.mldsa65SeedLength,
+           hostPQPK.count == RemotePQCryptoConstants.mldsa65PublicKeyLength
+        {
+            let deviceStaticPub = try RemoteCryptoKeys.publicKey(from: devicePrivateKey)
+            let deviceIdentity = try RemoteMLDSA65Identity(seedRepresentation: pqSeed)
+            let deviceNonce = RemotePQCrypto.generateNonce()
+
+            // Msg 1: Device -> Host v3 init
+            let initPayload = try RemotePQCrypto.encodeV3DeviceInit(
+                deviceStaticID: deviceStaticPub,
+                deviceNonce: deviceNonce
+            )
+            let initFrame = try WireFrame.encode(
+                type: WireProtocol.frameHello,
+                channelID: channel,
+                payload: initPayload
+            )
+            try await task.send(.data(initFrame))
+
+            // Msg 2: Host -> Device v3 host hello (X-Wing pk + ML-DSA-65 sig)
+            let hostHelloRaw = try await Self.receiveBinary(task)
+            let (helloType, _, hostHelloPayload) = try WireFrame.decode(hostHelloRaw)
+            guard helloType == WireProtocol.frameHello else {
+                throw RemoteClient.ConnectionError.handshakeFailed(
+                    "期待 v3 握手回应，收到 0x\(String(helloType, radix: 16))"
+                )
+            }
+            let hostHello = try RemotePQCrypto.decodeV3HostHello(hostHelloPayload)
+
+            // Msg 3: Device verifies host, encapsulates X-Wing, signs, sends finish
+            let resp = try RemotePQCrypto.deviceRespond(
+                deviceIdentity: deviceIdentity,
+                hostMLDSA65PublicKey: hostPQPK,
+                hostXWingPublicKey: hostHello.hostXWingPublicKey,
+                hostSignature: hostHello.hostSignature,
+                deviceNonce: deviceNonce
+            )
+            let finishPayload = try RemotePQCrypto.encodeV3DeviceFinish(
+                deviceMLDSA65PublicKey: deviceIdentity.publicKeyBytes,
+                xwingCiphertext: resp.xwingCiphertext,
+                deviceSignature: resp.deviceSignature
+            )
+            let finishFrame = try WireFrame.encode(
+                type: WireProtocol.frameHello,
+                channelID: channel,
+                payload: finishPayload
+            )
+            try await task.send(.data(finishFrame))
+
+            // Msg 4: Host -> Device v3 ACK
+            let ackRaw = try await Self.receiveBinary(task)
+            let (ackType, _, ackPayload) = try WireFrame.decode(ackRaw)
+            guard ackType == WireProtocol.frameHello, RemotePQCrypto.isV3HostAck(ackPayload) else {
+                throw RemoteClient.ConnectionError.handshakeFailed("v3 后量子握手确认失败")
+            }
+            return (channel, resp.channel)
         }
 
         let handshake = try DeviceHandshake(staticPrivate: devicePrivateKey)

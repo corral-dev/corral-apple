@@ -698,6 +698,7 @@ struct SessionDetailView: View {
                 loadEarlierPullProgress: $loadEarlierPullProgress,
                 scrollToMessageID: $scrollToMessageID,
                 blockedQuestionRequestID: blockedQuestionRequestID,
+                showAgentActivity: appModel.showAgentActivity,
                 onQuestionSubmit: submitQuestion,
                 onRetryMessage: retryFailedMessage
             )

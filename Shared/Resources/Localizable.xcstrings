@@ -8115,6 +8115,40 @@
         }
       }
     },
+    "settings.show_agent_activity": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Agent Activity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示助手操作"
+          }
+        }
+      }
+    },
+    "settings.show_agent_activity.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show tool call summaries in Chat View."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在对话视图中显示助手调用工具的摘要。"
+          }
+        }
+      }
+    },
     "settings.unpair_confirm.message": {
       "extractionState": "manual",
       "localizations": {

@@ -9,6 +9,8 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
     /// 服务端不存它；`hello.host_name` 变化只在别名未设置时更新 `name`。
     var customName: String?
     let publicKeyHex: String
+    /// Optional base64-encoded 1952-byte FIPS 204 ML-DSA-65 host public key for `corral/remote/v3` E2EE.
+    var pqPublicKeyBase64: String?
     var relayURL: String?
     var localHints: [String]
     /// Last LAN endpoint that actually won a race (`ip:port`). Tried first next time.
@@ -61,6 +63,7 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
         name: String,
         customName: String? = nil,
         publicKeyHex: String,
+        pqPublicKeyBase64: String? = nil,
         relayURL: String? = nil,
         localHints: [String] = [],
         lastLocalHint: String? = nil,
@@ -70,6 +73,7 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
         self.name = name
         self.customName = customName
         self.publicKeyHex = publicKeyHex
+        self.pqPublicKeyBase64 = pqPublicKeyBase64
         self.relayURL = relayURL
         self.localHints = localHints
         self.lastLocalHint = lastLocalHint
@@ -81,6 +85,7 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
         name = pairing.hostName
         customName = nil
         publicKeyHex = pairing.hostPublicKey.map { String(format: "%02x", $0) }.joined()
+        pqPublicKeyBase64 = nil
         relayURL = pairing.relayURL
         localHints = pairing.localHints
         lastLocalHint = pairing.localHints.first
@@ -99,6 +104,15 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
             index = next
         }
         return data.count == 32 ? data : nil
+    }
+
+    var pqPublicKeyData: Data? {
+        guard let b64 = pqPublicKeyBase64?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !b64.isEmpty,
+              let data = Data(base64Encoded: b64),
+              data.count == RemotePQCryptoConstants.mldsa65PublicKeyLength
+        else { return nil }
+        return data
     }
 }
 
@@ -123,6 +137,8 @@ nonisolated struct HelloResponse: Codable, Sendable {
     /// Active runtimes reported by the host in `hello`, if present.
     let runtimes: [RuntimeEntry]?
     /// Host-advertised feature flags from hello `capabilities` (unknown keys ignored).
+    /// Optional base64-encoded 1952-byte FIPS 204 ML-DSA-65 host public key for `corral/remote/v3`.
+    let hostPQPublicKey: String?
     let capabilities: HostCapabilities
 
     enum CodingKeys: String, CodingKey {
@@ -137,6 +153,7 @@ nonisolated struct HelloResponse: Codable, Sendable {
         case localEnabled = "local_enabled"
         case localHints = "local_hints"
         case runtimes
+        case hostPQPublicKey = "host_pq_public_key"
         case capabilities
     }
 
@@ -188,6 +205,7 @@ nonisolated struct HelloResponse: Codable, Sendable {
         } else {
             runtimes = nil
         }
+        hostPQPublicKey = container.decodeFlexibleOptionalString(forKey: .hostPQPublicKey)
         if let caps = try? container.decodeIfPresent(HostCapabilities.self, forKey: .capabilities) {
             capabilities = caps
         } else {

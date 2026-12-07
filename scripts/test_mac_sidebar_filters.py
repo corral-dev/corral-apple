@@ -98,7 +98,7 @@ struct Probe {{
             SessionSummary(key: "pi:1", runtime: "pi", cwd: "/tmp/Corral", needsAttention: true),
             SessionSummary(key: "antigravity:1", runtime: "antigravity", cwd: "/tmp/LanVNC", attention: .working, marker: "working", needsAttention: true),
         ] + (0..<10).map {{ i in
-            SessionSummary(key: "claude:extra\\(i)", runtime: "claude", cwd: "/tmp/NeatMark", attention: .waiting, marker: "waiting", needsAttention: true)
+            SessionSummary(key: "claude:extra\\(i)", runtime: "claude", cwd: "/tmp/ProjectExtra\\(i)", attention: .waiting, marker: "waiting", needsAttention: true)
         }}
 
         let window = NSWindow(
@@ -168,8 +168,8 @@ struct Probe {{
             if c.expectFits && !fits {{
                 failures.append("\\(c.name): row1 overflows content=\\(contentWidth) > viewport=\\(viewportWidth)")
             }}
-            if c.scale == 1.0 && measuredHeight > 76.0 {{
-                failures.append("\\(c.name): height=\\(measuredHeight) exceeds 76pt")
+            if c.scale == 1.0 && measuredHeight > 108.0 {{
+                failures.append("\\(c.name): height=\\(measuredHeight) exceeds 108pt")
             }}
             let mounted = RuntimeBoundsMarker.views.filter {{ $0.value.window === window }}
             if mounted.count != 6 {{

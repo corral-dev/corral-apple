@@ -233,6 +233,8 @@ private struct MacDisplaySettingsSection: View {
             }
             .pickerStyle(.segmented)
             .help(Text("mac.settings.new_session_view.help"))
+            Toggle("settings.show_agent_activity", isOn: $model.showAgentActivity)
+                .help(Text("settings.show_agent_activity.help"))
         }
     }
 }

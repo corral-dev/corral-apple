@@ -199,14 +199,18 @@ nonisolated enum WireProtocol {
     /// machine coexist instead of evicting each other.
     static let clientInstanceKey = "ci"
 
-    static func controlHelloParams(name: String) -> [String: Any] {
-        [
+    static func controlHelloParams(name: String, pqPublicKeyBase64: String? = nil) -> [String: Any] {
+        var params: [String: Any] = [
             "name": name,
             "want_data_plane": true,
             // Opt in to durable input receipts when the host advertises command_receipts.
             "want_command_receipts": true,
             "want_chat_streaming": true,
         ]
+        if let pq = pqPublicKeyBase64?.trimmingCharacters(in: .whitespacesAndNewlines), !pq.isEmpty {
+            params["pq_public_key"] = pq
+        }
+        return params
     }
 
     static func dataHelloParams(bind: String, name: String) -> [String: Any] {

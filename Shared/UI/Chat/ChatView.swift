@@ -68,8 +68,15 @@ struct ChatView: View {
     private let macLoadPageItemCount = 80
     private let macLoadPageByteBudget = 256 * 1024
 
+    private var displayTimelineItems: [ConversationTimelineItem] {
+        ConversationMessagePolicy.visibleTimelineItems(
+            from: store.timelineItems,
+            showAgentActivity: showAgentActivity
+        )
+    }
+
     private var macVisibleItems: [ConversationTimelineItem] {
-        let items = store.timelineItems
+        let items = displayTimelineItems
         if let id = macHistoryStartID, let start = items.firstIndex(where: { $0.id == id }) {
             return Array(items[start...])
         }
@@ -116,11 +123,11 @@ struct ChatView: View {
     }
 
     private var macHasHiddenHistory: Bool {
-        macVisibleItems.count < store.timelineItems.count
+        macVisibleItems.count < displayTimelineItems.count
     }
 
     private func macLoadEarlier() async -> Bool {
-        let items = store.timelineItems
+        let items = displayTimelineItems
         if let first = macVisibleItems.first, let start = items.firstIndex(where: { $0.id == first.id }), start > 0 {
             let nextStart = start <= macLoadPageItemCount ? 0 : macPageStart(in: items, before: start)
             macHistoryStartID = items[nextStart].id
@@ -129,12 +136,19 @@ struct ChatView: View {
         let firstID = macVisibleItems.first?.id
         let oldest = store.oldestSequence
         await store.loadEarlier()
-        let updated = store.timelineItems
+        let updated = displayTimelineItems
         if let firstID, let start = updated.firstIndex(where: { $0.id == firstID }) {
             let nextStart = start <= macLoadPageItemCount ? 0 : macPageStart(in: updated, before: start)
             macHistoryStartID = updated[nextStart].id
         }
         return store.oldestSequence < oldest
+    }
+    #else
+    private var displayTimelineItems: [ConversationTimelineItem] {
+        ConversationMessagePolicy.visibleTimelineItems(
+            from: store.timelineItems,
+            showAgentActivity: showAgentActivity
+        )
     }
     #endif
     /// Host-decided activity dot (waiting/working/recent); the activity footer
@@ -152,6 +166,7 @@ struct ChatView: View {
     @Binding var scrollToMessageID: String?
     /// Request that refused a composer send: its card shows the quiet hint.
     var blockedQuestionRequestID: String? = nil
+    var showAgentActivity: Bool = ChatDisplayPreferences.showAgentActivityDefault
     /// The same request once its row is loaded; the scroll view consumes it.
     @State private var revealedMessageID: String?
     var onQuestionSubmit: ((String, [NativeQuestionAnswer]) -> Void)?
@@ -178,6 +193,7 @@ struct ChatView: View {
         loadEarlierPullProgress: Binding<Double?> = .constant(nil),
         scrollToMessageID: Binding<String?> = .constant(nil),
         blockedQuestionRequestID: String? = nil,
+        showAgentActivity: Bool = ChatDisplayPreferences.showAgentActivityDefault,
         onQuestionSubmit: ((String, [NativeQuestionAnswer]) -> Void)? = nil,
         onRetryMessage: ((RichMessage) -> Void)? = nil
     ) {
@@ -191,6 +207,7 @@ struct ChatView: View {
         self._loadEarlierPullProgress = loadEarlierPullProgress
         self._scrollToMessageID = scrollToMessageID
         self.blockedQuestionRequestID = blockedQuestionRequestID
+        self.showAgentActivity = showAgentActivity
         self.onQuestionSubmit = onQuestionSubmit
         self.onRetryMessage = onRetryMessage
     }
@@ -236,7 +253,7 @@ struct ChatView: View {
                           macHistoryStartID == nil,
                           !macPreparedToTimelineStart,
                           lifetime?.isPresented ?? true else { return false }
-                    let items = store.timelineItems
+                    let items = displayTimelineItems
                     guard !items.isEmpty else { return false }
                     let fastStart = macPageStart(in: items, before: items.count,
                                                  maxItems: macFastOpenItemCount, maxBytes: macFastOpenByteBudget)
@@ -260,6 +277,11 @@ struct ChatView: View {
                     return true
                 }
             }
+            .onChange(of: showAgentActivity) { _, _ in
+                if let id = macHistoryStartID, !displayTimelineItems.contains(where: { $0.id == id }) {
+                    macHistoryStartID = nil
+                }
+            }
             #endif
     }
 
@@ -274,7 +296,7 @@ struct ChatView: View {
         #if os(macOS)
         // Only widen the window: trimming rows above an already visible target
         // moves the reader once before the jump lands (a two-step jump).
-        let items = store.timelineItems
+        let items = displayTimelineItems
         if let index = items.firstIndex(where: { $0.id == messageID }),
            let first = macVisibleItems.first,
            let start = items.firstIndex(where: { $0.id == first.id }),
@@ -307,7 +329,10 @@ struct ChatView: View {
                 }
                 .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("chat.loading")
-            } else if store.timelineItems.isEmpty, store.prompts.isEmpty {
+            } else if displayTimelineItems.isEmpty,
+                      store.prompts.isEmpty,
+                      !store.hasMoreHistory,
+                      (store.timelineItems.isEmpty || activityState == nil) {
                 ContentUnavailableView {
                     Label("chat.empty.title", systemImage: "bubble.left")
                 }
@@ -319,11 +344,10 @@ struct ChatView: View {
     }
 
     private var messageList: some View {
+        let allItems = displayTimelineItems
         #if os(macOS)
-        let allItems = store.timelineItems
         let items = macVisibleItems
         #else
-        let allItems = store.timelineItems
         let items = allItems
         #endif
         var localCalendar = calendar

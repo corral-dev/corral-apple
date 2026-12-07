@@ -129,16 +129,27 @@ enum SessionListFiltering {
         return out
     }
 
-    /// Complete project list for the More sheet: every identity with sessions
-    /// in this window, alphabetical and stable.
+    /// Complete project list for the More sheet/popover: every identity with
+    /// sessions in this window, ordered most-recently-used first (highest
+    /// session mtime per canonical path) with deterministic label/path tie-breaks.
     static func allOptions(sessions: [SessionSummary]) -> [SessionProjectOption] {
-        let table = labelsByPath(visiblePaths(in: sessions))
-        return table.keys.sorted().map {
+        var latestByPath: [String: Double] = [:]
+        for session in sessions {
+            guard ActiveRuntimeVisibility.isListVisible(session) else { continue }
+            let path = directoryIdentity(of: session)
+            guard !path.isEmpty else { continue }
+            latestByPath[path] = max(latestByPath[path] ?? -.infinity, session.mtime)
+        }
+        let table = labelsByPath(Array(latestByPath.keys))
+        return latestByPath.keys.map {
             SessionProjectOption(path: $0, label: table[$0] ?? $0)
-        }.sorted {
-            let order = $0.label.localizedCaseInsensitiveCompare($1.label)
+        }.sorted { lhs, rhs in
+            let lhsTime = latestByPath[lhs.path, default: -.infinity]
+            let rhsTime = latestByPath[rhs.path, default: -.infinity]
+            if lhsTime != rhsTime { return lhsTime > rhsTime }
+            let order = lhs.label.localizedCaseInsensitiveCompare(rhs.label)
             if order != .orderedSame { return order == .orderedAscending }
-            return $0.path < $1.path
+            return lhs.path < rhs.path
         }
     }
 

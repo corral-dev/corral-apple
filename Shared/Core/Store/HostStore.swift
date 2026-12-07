@@ -70,6 +70,39 @@ final class HostStore {
         return key
     }
 
+    /// Load or generate persistent 32-byte FIPS 204 ML-DSA-65 seed for `corral/remote/v3` E2EE.
+    func loadOrCreateDeviceMLDSA65Seed() throws -> Data {
+        if let existing = try HostKeychain.readDeviceMLDSA65Seed() {
+            return existing
+        }
+        var seed = Data(count: RemotePQCryptoConstants.mldsa65SeedLength)
+        let status = seed.withUnsafeMutableBytes {
+            SecRandomCopyBytes(kSecRandomDefault, RemotePQCryptoConstants.mldsa65SeedLength, $0.baseAddress!)
+        }
+        guard status == errSecSuccess else {
+            throw HostKeychainError.keychainWriteFailed(status)
+        }
+        try HostKeychain.saveDeviceMLDSA65Seed(seed)
+        return seed
+    }
+
+    /// Pin host's 1952-byte ML-DSA-65 public key once over an authenticated channel (fail-closed).
+    func rememberHostPQPublicKey(hostID: String, pqPublicKeyBase64: String) {
+        let trimmed = pqPublicKeyBase64.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let decoded = Data(base64Encoded: trimmed),
+              decoded.count == RemotePQCryptoConstants.mldsa65PublicKeyLength,
+              let idx = hosts.firstIndex(where: { $0.hostID == hostID })
+        else { return }
+        if let existing = hosts[idx].pqPublicKeyBase64?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty
+        {
+            return
+        }
+        hosts[idx].pqPublicKeyBase64 = trimmed
+        saveHosts()
+    }
+
     func devicePublicKeyHex() throws -> String {
         let privateKey = try loadOrCreateDevicePrivateKey()
         let publicKey = try RemoteCryptoKeys.publicKey(from: privateKey)

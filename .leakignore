@@ -25,3 +25,7 @@ fp:ec28952a6b370703
 fp:4f55d959fbb1884f
 fp:c172865822ef02d2
 fp:e42e1346aa8676c2
+# Reviewed 2026-12-07: CryptoKit Swift type names (MLDSA65.PrivateKey and
+# XWingMLKEM768X25519.PrivateKey) in RemotePQCrypto.swift; not credentials.
+fp:0f160fab645cf37e
+fp:1bdd8b6fc97e0b07

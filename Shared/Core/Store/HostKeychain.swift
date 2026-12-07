@@ -32,6 +32,7 @@ nonisolated enum HostKeychain {
     }
     static let deviceService = "sh.corral.device.identity"
     static let deviceAccount = "x25519"
+    static let deviceMLDSA65Account = "mldsa65"
     static let hostService = "sh.corral.host.public"
     static let notificationSoundService = "sh.corral.notification.sound"
     static let notificationSoundAccount = "preset"
@@ -39,6 +40,7 @@ nonisolated enum HostKeychain {
     /// Process-local cache for the immutable device X25519 private key so repeated
     /// or post-preload reads never block MainActor on securityd IPC.
     private static let cachedDeviceKey = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    private static let cachedDeviceMLDSA65Seed = OSAllocatedUnfairLock<Data?>(initialState: nil)
 
     static func preloadDevicePrivateKey() {
         if cachedDeviceKey.withLock({ $0 != nil }) { return }
@@ -65,6 +67,26 @@ nonisolated enum HostKeychain {
         guard key.count == 32 else { throw HostKeychainError.invalidKeyLength }
         try saveGeneric(service: deviceService, account: deviceAccount, data: key)
         cachedDeviceKey.withLock { $0 = key }
+    }
+
+    static func readDeviceMLDSA65Seed() throws -> Data? {
+        if let cached = cachedDeviceMLDSA65Seed.withLock({ $0 }) {
+            return cached
+        }
+        let data = try readGeneric(service: deviceService, account: deviceMLDSA65Account)
+        guard data == nil || data?.count == 32 else {
+            throw HostKeychainError.invalidKeyLength
+        }
+        if let data {
+            cachedDeviceMLDSA65Seed.withLock { $0 = data }
+        }
+        return data
+    }
+
+    static func saveDeviceMLDSA65Seed(_ seed: Data) throws {
+        guard seed.count == 32 else { throw HostKeychainError.invalidKeyLength }
+        try saveGeneric(service: deviceService, account: deviceMLDSA65Account, data: seed)
+        cachedDeviceMLDSA65Seed.withLock { $0 = seed }
     }
 
     static func saveHostPublicKey(hostID: String, publicKey: Data) throws {

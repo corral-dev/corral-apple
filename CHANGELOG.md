@@ -6,6 +6,40 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.24 (219)
+
+### English
+
+- Synchronized version 1.0.24 with Corral CLI (previously 1.0.23); no standalone code changes.
+
+### 简体中文
+
+- 与 Corral CLI 同步发布 1.0.24 版本（上一版本为 1.0.23），本端无独立代码改动。
+
+## Mac 1.0.23 (218) / iPhone 1.0.239 (266)
+
+### English
+
+- Added a Settings toggle on Mac and iPhone to show or hide agent tool/activity steps in chat conversations.
+- Automatically exchanged and pinned ML-DSA-65 identity keys on connect for zero-touch post-quantum E2EE v3 upgrades alongside full-platform `corral-tui` 1.0.23.
+
+### 简体中文
+
+- 在 Mac 与 iPhone 设置中新增「助手操作」显示开关，可按需在聊天界面展开或隐藏工具调用与执行过程。
+- 连接时自动交换并绑定 ML-DSA-65 身份公钥，配合全平台版 `corral-tui` 1.0.23 实现后量子端到端加密 v3 无感升级。
+
+## Mac 1.0.22 (217) / iPhone 1.0.238 (265)
+
+### English
+
+- Added post-quantum E2EE v3 (**XWing (ML-KEM-768)** hybrid key exchange + **ML-DSA-65** identity signatures) across `RemotePQCrypto`, `RemoteHandshake`, and `HostInfo`.
+- Ordered project filter options most-recently-used first on both Mac and iPhone, and packed Mac sidebar project chips into a 2-row adaptive flow layout.
+
+### 简体中文
+
+- 在 `RemotePQCrypto`、`RemoteHandshake` 与 `HostInfo` 中新增后量子端到端加密 v3（**XWing (ML-KEM-768)** 混合密钥交换 + **ML-DSA-65** 身份签名）。
+- 在 Mac 与 iPhone 上按最近使用时间优先排序项目筛选选项，并将 Mac 侧边栏项目筛选标签优化为两行自适应流式布局。
+
 ## Mac 1.0.21 (216) / iPhone 1.0.237 (264)
 
 ### English
