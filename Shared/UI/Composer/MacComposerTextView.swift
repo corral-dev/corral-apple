@@ -95,6 +95,7 @@ final class ComposerNSTextView: NSTextView {
     private var contentRevision: UInt64 = 0
     private var cachedHeightKey: (revision: UInt64, font: NSFont, insetHeight: CGFloat, width: CGFloat)?
     private var cachedHeightValue: (lineHeight: CGFloat, contentHeight: CGFloat)?
+    private var isDrawing = false
 
     func bumpContentRevision() {
         contentRevision &+= 1
@@ -138,12 +139,15 @@ final class ComposerNSTextView: NSTextView {
         isAutomaticQuoteSubstitutionEnabled = false
         isAutomaticDashSubstitutionEnabled = false
         isAutomaticTextReplacementEnabled = false
-        isVerticallyResizable = true
+        // ComposerScrollView owns document sizing explicitly; letting TextKit
+        // auto-resize during drawRect: mutates autoresizing constraints in the
+        // display cycle and crashes AppKit (_postWindowNeedsUpdateConstraints).
+        isVerticallyResizable = false
         isHorizontallyResizable = false
         drawsBackground = false
         backgroundColor = .clear
         textContainerInset = .zero
-        autoresizingMask = [.width]
+        autoresizingMask = []
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         minSize = NSSize(width: 0, height: 0)
         registerForDraggedTypes([.fileURL, .png, .tiff, .string])
@@ -243,6 +247,8 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        isDrawing = true
+        defer { isDrawing = false }
         if string.isEmpty && !hasMarkedText() && !placeholderText.isEmpty {
             let effectiveFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
             let paragraphStyle = NSMutableParagraphStyle()
@@ -275,11 +281,11 @@ final class ComposerNSTextView: NSTextView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        guard !isDrawing else { return }
         let oldWidth = frame.width
         super.setFrameSize(newSize)
         if abs(oldWidth - newSize.width) > 0.5 {
             textContainer?.containerSize = NSSize(width: max(1, newSize.width), height: .greatestFiniteMagnitude)
-            onHeightChange?()
         }
     }
 
@@ -363,23 +369,49 @@ final class ComposerNSTextView: NSTextView {
 }
 
 final class ComposerScrollView: NSScrollView {
+    var onLayoutMeasured: ((_ lineHeight: CGFloat, _ contentHeight: CGFloat) -> Void)?
+    private var isLayingOut = false
+
     override func layout() {
+        isLayingOut = true
+        defer { isLayingOut = false }
         super.layout()
-        guard let textView = documentView as? NSTextView else { return }
+        if let measured = syncDocumentFrame() {
+            onLayoutMeasured?(measured.lineHeight, measured.contentHeight)
+        }
+    }
+
+    @discardableResult
+    func syncDocumentFrame() -> (lineHeight: CGFloat, contentHeight: CGFloat)? {
+        guard let textView = documentView as? NSTextView else { return nil }
         let width = max(1, contentSize.width)
         let targetMin = NSSize(width: width, height: max(0, contentSize.height))
         if textView.minSize != targetMin {
             textView.minSize = targetMin
         }
+        let measured: (lineHeight: CGFloat, contentHeight: CGFloat)?
         let targetHeight: CGFloat
         if let composer = textView as? ComposerNSTextView {
-            let (_, contentHeight) = composer.measuredContentHeight(forWidth: width)
-            targetHeight = max(targetMin.height, contentHeight)
+            let result = composer.measuredContentHeight(forWidth: width)
+            measured = result
+            targetHeight = max(targetMin.height, result.contentHeight)
         } else {
+            measured = nil
             targetHeight = max(textView.frame.height, targetMin.height)
         }
         if abs(textView.frame.width - width) > 0.5 || abs(textView.frame.height - targetHeight) > 0.5 {
             textView.setFrameSize(NSSize(width: width, height: targetHeight))
+        }
+        return measured
+    }
+
+    func invalidateIntrinsicContentSizeSafely() {
+        if isLayingOut {
+            DispatchQueue.main.async { [weak self] in
+                self?.invalidateIntrinsicContentSize()
+            }
+        } else {
+            invalidateIntrinsicContentSize()
         }
     }
 }
@@ -465,8 +497,13 @@ struct MacComposerTextView: NSViewRepresentable {
         }
         if textView.font != font {
             textView.font = font
+            textView.bumpContentRevision()
             textView.applyTypingAttributes(font: font, textColor: textColor)
+            if scrollView.contentSize.width > 1 {
+                (scrollView as? ComposerScrollView)?.syncDocumentFrame()
+            }
             textView.needsDisplay = true
+            scrollView.needsLayout = true
             scrollView.invalidateIntrinsicContentSize()
         }
         if textView.textColor != textColor {
@@ -496,12 +533,16 @@ struct MacComposerTextView: NSViewRepresentable {
             textView.bumpContentRevision()
             textView.applyTypingAttributes(font: font, textColor: textColor)
             textView.setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
+            if scrollView.contentSize.width > 1 {
+                (scrollView as? ComposerScrollView)?.syncDocumentFrame()
+            }
             textView.needsDisplay = true
             if text.isEmpty {
                 scrollView.contentView.scroll(to: .zero)
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
             coordinator.isUpdatingFromSwiftUI = false
+            scrollView.needsLayout = true
             scrollView.invalidateIntrinsicContentSize()
         }
     }
@@ -539,6 +580,37 @@ struct MacComposerTextView: NSViewRepresentable {
     }
 
     private func wireCallbacks(_ textView: ComposerNSTextView, coordinator: Coordinator) {
+        let applyHeightUpdate: (_ lineHeight: CGFloat, _ contentHeight: CGFloat, _ scrollSelectionIntoView: Bool) -> Void = {
+            [weak coordinator, weak textView, maxLines] lineHeight, contentHeight, scrollSelectionIntoView in
+            guard let coordinator, let scrollView = coordinator.scrollView else { return }
+            let maxHeight = ceil(lineHeight * CGFloat(max(1, maxLines)))
+            let clamped = min(max(lineHeight, contentHeight), maxHeight)
+            let needsScroll = contentHeight > maxHeight + 0.5
+            if coordinator.scheduledVerticalScroller != needsScroll {
+                coordinator.scheduledVerticalScroller = needsScroll
+                DispatchQueue.main.async {
+                    if scrollView.hasVerticalScroller != needsScroll {
+                        scrollView.hasVerticalScroller = needsScroll
+                    }
+                    if scrollView.scrollerStyle != .overlay {
+                        scrollView.scrollerStyle = .overlay
+                    }
+                }
+            }
+            if abs(clamped - coordinator.lastMeasuredHeight) > 0.5 {
+                if let composerScroll = scrollView as? ComposerScrollView {
+                    composerScroll.invalidateIntrinsicContentSizeSafely()
+                } else {
+                    scrollView.invalidateIntrinsicContentSize()
+                }
+            }
+            if scrollSelectionIntoView, needsScroll, let textView {
+                textView.scrollRangeToVisible(textView.selectedRange())
+            }
+        }
+        (coordinator.scrollView as? ComposerScrollView)?.onLayoutMeasured = { lineHeight, contentHeight in
+            applyHeightUpdate(lineHeight, contentHeight, false)
+        }
         textView.onTextChange = { [weak coordinator] updated in
             guard let coordinator, !coordinator.isUpdatingFromSwiftUI else { return }
             if coordinator.text.wrappedValue != updated {
@@ -547,13 +619,15 @@ struct MacComposerTextView: NSViewRepresentable {
         }
         textView.onHeightChange = { [weak coordinator, weak textView] in
             guard let coordinator, let scrollView = coordinator.scrollView, let textView else { return }
-            let width = max(40, scrollView.frame.width > 1 ? scrollView.frame.width : textView.frame.width)
-            let (lineHeight, contentHeight) = textView.measuredContentHeight(forWidth: width)
-            let maxHeight = ceil(lineHeight * CGFloat(max(1, maxLines)))
-            let clamped = min(max(lineHeight, contentHeight), maxHeight)
-            if abs(clamped - coordinator.lastMeasuredHeight) > 0.5 {
-                scrollView.invalidateIntrinsicContentSize()
+            let measured: (lineHeight: CGFloat, contentHeight: CGFloat)
+            if let composerScroll = scrollView as? ComposerScrollView, scrollView.contentSize.width > 1,
+               let synced = composerScroll.syncDocumentFrame() {
+                measured = synced
+            } else {
+                let width = max(40, scrollView.frame.width > 1 ? scrollView.frame.width : textView.frame.width)
+                measured = textView.measuredContentHeight(forWidth: width)
             }
+            applyHeightUpdate(measured.lineHeight, measured.contentHeight, true)
         }
         textView.onSubmit = onSubmit
         textView.onFollowUp = onFollowUp

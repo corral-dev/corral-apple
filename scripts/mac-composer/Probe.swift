@@ -337,6 +337,32 @@ struct ComposerScreen: View {
         precondition(state.text == "plain\nline2", "Expected normalized text paste, got \(state.text)")
 
         print("PASS TextKit 1 mixed-script wrap (0 blank gap) and Finder/image/text pasteboard handling")
+
+        // Regression: ComposerNSTextView must never self-resize during drawRect:
+        // (which mutates autoresizing constraints in NSDisplayCycle and crashes
+        // AppKit with _postWindowNeedsUpdateConstraints).
+        precondition(!editor.isVerticallyResizable && !editor.isHorizontallyResizable,
+                     "ComposerNSTextView must not enable TextKit self-resizing inside SwiftUI")
+        precondition(editor.autoresizingMask.isEmpty,
+                     "ComposerNSTextView must leave frame sizing to ComposerScrollView.layout()")
+        let longDraft = (1...12).map { "Line \($0): draw-time resize regression check 中文🙂" }.joined(separator: "\n")
+        state.text = longDraft
+        host.rootView = AnyView(ComposerScreen(state: state))
+        pump(host)
+        if let scroll = editor.enclosingScrollView {
+            precondition(editor.frame.height > scroll.contentSize.height + 1,
+                         "Multi-line draft > maxLines must grow document height for scrolling (\(editor.frame.height) vs \(scroll.contentSize.height))")
+        }
+        if let lm = editor.layoutManager, let storage = editor.textStorage {
+            let beforeDraw = editor.frame.size
+            lm.invalidateLayout(forCharacterRange: NSRange(location: 0, length: storage.length), actualCharacterRange: nil)
+            editor.needsDisplay = true
+            window.displayIfNeeded()
+            precondition(editor.frame.size == beforeDraw,
+                         "Drawing with layout holes must not resize ComposerNSTextView (\(beforeDraw) -> \(editor.frame.size))")
+        }
+        print("PASS draw-time resize guard (no _postWindowNeedsUpdateConstraints crash, scrolling height preserved)")
+
         PaneInteractionProbe.run()
         if inspect {
             replaceDraft("Keep typing 中文🙂 right here while messages arrive")

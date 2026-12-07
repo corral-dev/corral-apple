@@ -26,6 +26,7 @@ struct MacFulltextSearch: View {
     @State private var openingGeneration = UUID()
     @State private var openingTask: Task<Void, Never>?
     @State private var openingError: String?
+    @State private var loadMoreTask: Task<Void, Never>?
     @FocusState private var fieldFocused: Bool
     #if DEBUG
     @Environment(MacWorkspace.self) private var workspace
@@ -47,6 +48,14 @@ struct MacFulltextSearch: View {
                     .onKeyPress(.upArrow) { moveHighlight(by: -1) }
                 if searchStore.isSearching || openingKey != nil {
                     ProgressView().interfaceControlSize(.small)
+                } else if let result = searchStore.result,
+                          !query.trimmingCharacters(in: .whitespaces).isEmpty,
+                          result.total > 0 {
+                    Text("search.count \(result.total)")
+                        .interfaceFont(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
                 Button {
                     if !query.isEmpty {
@@ -98,9 +107,9 @@ struct MacFulltextSearch: View {
             guard !Task.isCancelled else { return }
             await searchStore.search(query, client: appModel.client) { client in appModel.client === client }
         }
-        .onChange(of: appModel.clientIdentity) { _, _ in cancelOpening(); searchStore.invalidate(); searchStore.prepare(query, client: appModel.client) }
-        .onChange(of: appModel.connectionState) { _, _ in cancelOpening(); searchStore.invalidate(); searchStore.prepare(query, client: appModel.client) }
-        .onDisappear { state.detachScroll(); cancelOpening(); searchStore.cancelPending() }
+        .onChange(of: appModel.clientIdentity) { _, _ in cancelOpening(); cancelLoadMore(); searchStore.invalidate(); searchStore.prepare(query, client: appModel.client) }
+        .onChange(of: appModel.connectionState) { _, _ in cancelOpening(); cancelLoadMore(); searchStore.invalidate(); searchStore.prepare(query, client: appModel.client) }
+        .onDisappear { state.detachScroll(); cancelOpening(); cancelLoadMore(); searchStore.cancelPending() }
         .onExitCommand { dismissSearch() }
         #if DEBUG
         .onChange(of: searchStore.result?.matches.map(\.key)) { _, keys in
@@ -140,18 +149,19 @@ struct MacFulltextSearch: View {
             } else {
                 ScrollViewReader { proxy in
                 List(selection: Binding(get: { selection }, set: { selection = $0 })) {
-                    ForEach(result.matches) { match in
+                    ForEach(Array(result.matches.enumerated()), id: \.element.key) { index, match in
                         matchRow(match)
                             .contentShape(Rectangle())
                             .disabled(openingKey != nil)
                             .tag(match.key).id(match.key)
                             .background(MacSearchScrollBookmark(state: state))
+                            .onAppear {
+                                if index >= max(0, result.matches.count - 6) {
+                                    triggerLoadMoreIfNeeded()
+                                }
+                            }
                     }
-                    if result.total > result.matches.count {
-                        Text("search.more \(result.total - result.matches.count)")
-                            .interfaceFont(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    loadMoreFooter(result: result)
                 }
                 .listStyle(.inset)
                 .contextMenu(forSelectionType: String.self) { _ in
@@ -292,8 +302,75 @@ struct MacFulltextSearch: View {
         FulltextHighlight.text(line, maxLeadScalars: SearchMetrics.maxLeadScalars, lead: SearchMetrics.windowLead)
     }
 
+    @ViewBuilder
+    private func loadMoreFooter(result: FulltextSearchResponse) -> some View {
+        if searchStore.isLoadingMore {
+            HStack(spacing: Space.sm * interfaceScale) {
+                ProgressView().interfaceControlSize(.small)
+                Text("search.loading_more")
+                    .interfaceFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .interfacePadding(.vertical, Space.sm)
+        } else if let loadError = searchStore.loadMoreError {
+            HStack(spacing: Space.sm * interfaceScale) {
+                Text(verbatim: loadError)
+                    .interfaceFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("action.retry") { triggerLoadMore(force: true) }
+                    .buttonStyle(.bordered)
+                    .interfaceControlSize(.small)
+            }
+            .interfacePadding(.vertical, Space.xs)
+        } else if searchStore.hasMore {
+            HStack {
+                Spacer()
+                Button {
+                    triggerLoadMore(force: true)
+                } label: {
+                    Text("search.load_more \(searchStore.remainingCount)")
+                        .interfaceFont(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .interfacePadding(.vertical, Space.sm)
+            .onAppear { triggerLoadMoreIfNeeded() }
+        } else if searchStore.paginationUnsupported, result.total > result.matches.count {
+            Text("search.more \(result.total - result.matches.count)")
+                .interfaceFont(.caption)
+                .foregroundStyle(.secondary)
+                .interfacePadding(.vertical, Space.xs)
+        }
+    }
+
+    private func triggerLoadMoreIfNeeded() {
+        guard searchStore.hasMore, !searchStore.isLoadingMore, searchStore.loadMoreError == nil else { return }
+        triggerLoadMore(force: false)
+    }
+
+    private func triggerLoadMore(force: Bool) {
+        guard searchStore.hasMore, !searchStore.isLoadingMore else { return }
+        if !force, loadMoreTask != nil { return }
+        loadMoreTask?.cancel()
+        loadMoreTask = Task {
+            defer { loadMoreTask = nil }
+            await searchStore.loadMore(client: appModel.client) { client in appModel.client === client }
+        }
+    }
+
+    private func cancelLoadMore() {
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+    }
+
     private func editQuery(_ text: String) {
         cancelOpening()
+        cancelLoadMore()
         query = text
         selection = nil
         state.resetScroll()
@@ -403,6 +480,9 @@ struct MacFulltextSearch: View {
         guard let matches = searchStore.result?.matches, !matches.isEmpty else { return .ignored }
         let index = matches.firstIndex { $0.key == selection } ?? -1
         let next = min(max(index + step, 0), matches.count - 1)
+        if next >= max(0, matches.count - 6) {
+            triggerLoadMoreIfNeeded()
+        }
         guard matches[next].key != selection else { return .handled }
         selection = matches[next].key
         return .handled

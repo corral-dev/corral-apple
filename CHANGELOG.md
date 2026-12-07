@@ -6,6 +6,20 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.25 (220) / iPhone 1.0.240 (267)
+
+### English
+
+- Fixed a macOS main-thread crash (`_postWindowNeedsUpdateConstraints`) when `NSTextView` resized during `NSDisplayCycle` drawing in the composer and capped message views.
+- Fixed right-click in mouse-tracking Mac agent terminals so the session context menu opens reliably instead of being swallowed by the terminal view.
+- Replaced dead-end search truncation with infinite-scroll pagination across Mac and iPhone.
+
+### 简体中文
+
+- 修复 macOS 输入框与封顶消息气泡中 `NSTextView` 在绘制阶段触发尺寸调整导致的主线程 `_postWindowNeedsUpdateConstraints` 闪退。
+- 修复 Mac 助手终端开启鼠标追踪时右键被吞的问题，右键可稳定唤起会话上下文菜单。
+- 将 Mac 与 iPhone 的搜索结果截断升级为无限滚动分页加载。
+
 ## Mac 1.0.24 (219)
 
 ### English

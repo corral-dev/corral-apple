@@ -122,13 +122,20 @@ nonisolated struct DesktopGroup: Codable, Sendable, Equatable, Identifiable {
 /// One full-text hit, as the TUI's Ctrl+F shows it.
 nonisolated struct FulltextSearchResponse: Decodable, Sendable {
     var total: Int
+    var offset: Int?
+    var hasMore: Bool?
     var matches: [FulltextMatch]
 
-    enum CodingKeys: String, CodingKey { case total, matches }
+    enum CodingKeys: String, CodingKey {
+        case total, offset, matches
+        case hasMore = "has_more"
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         total = container.decodeFlexibleInt(forKey: .total, default: 0)
+        offset = try? container.decodeIfPresent(Int.self, forKey: .offset)
+        hasMore = try? container.decodeIfPresent(Bool.self, forKey: .hasMore)
         matches = (try? container.decodeIfPresent([FailableDecodable<FulltextMatch>].self, forKey: .matches))?
             .compactMap(\.value) ?? []
     }

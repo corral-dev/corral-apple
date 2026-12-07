@@ -273,19 +273,8 @@ struct SessionListView: View {
         .onChange(of: listStore.searchQuery) { _, query in
             scheduleRemoteSearch(query)
         }
-        .task(id: FulltextQueryKey(
-            query: listStore.searchQuery,
-            client: appModel.clientIdentity,
-            ready: appModel.isConnected(to: host),
-            retry: fulltextRetry
-        )) {
-            let query = listStore.searchQuery
-            let client = appModel.isConnected(to: host) ? appModel.client : nil
-            fulltext.prepare(query, client: client)
-            // Typing (and IME composition) settles before the host is asked.
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, client != nil else { return }
-            await fulltext.search(query, client: client) { [appModel] in appModel.client === $0 }
+        .task(id: fulltextQueryKey) {
+            await runFulltextSearch()
         }
         .onChange(of: appModel.clientIdentity) { _, _ in fulltext.invalidate() }
         .onChange(of: listStore.windowSessions, initial: true) { _, window in
@@ -456,6 +445,31 @@ struct SessionListView: View {
 
     // MARK: - Full-text search
 
+    private var activeRuntimeFilterIDs: [String] {
+        runtimeFilter.filter { $0 != .all }.map(\.rawValue).sorted()
+    }
+
+    private var fulltextQueryKey: FulltextQueryKey {
+        FulltextQueryKey(
+            query: listStore.searchQuery,
+            runtimes: activeRuntimeFilterIDs,
+            client: appModel.clientIdentity,
+            ready: appModel.isConnected(to: host),
+            retry: fulltextRetry
+        )
+    }
+
+    private func runFulltextSearch() async {
+        let query = listStore.searchQuery
+        let runtimes = activeRuntimeFilterIDs
+        let client = appModel.isConnected(to: host) ? appModel.client : nil
+        fulltext.prepare(query, runtimes: runtimes, client: client)
+        // Typing (and IME composition) settles before the host is asked.
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled, client != nil else { return }
+        await fulltext.search(query, runtimes: runtimes, client: client) { [appModel] in appModel.client === $0 }
+    }
+
     /// Connected hosts that support `search.fulltext` answer the bottom search;
     /// offline or older hosts keep the local title/project filter.
     private var showsFulltext: Bool {
@@ -499,6 +513,17 @@ struct SessionListView: View {
             SessionListCenteredState(bottomClearance: placeholderBottomClearance) {
                 ProgressView()
             }
+        } else if rows.isEmpty,
+                  fulltext.hasMore,
+                  fulltext.loadMoreError == nil,
+                  (fulltext.result?.matches.count ?? 0) < 400 {
+            SessionListCenteredState(bottomClearance: placeholderBottomClearance) {
+                ProgressView()
+                    .task(id: fulltext.result?.matches.count ?? 0) {
+                        let client = appModel.isConnected(to: host) ? appModel.client : nil
+                        await fulltext.loadMore(client: client) { [appModel] in appModel.client === $0 }
+                    }
+            }
         } else if rows.isEmpty {
             SessionListCenteredState(bottomClearance: placeholderBottomClearance) {
                 if quickFilter != .all || !runtimeFilter.isEmpty || !projectFilter.isEmpty {
@@ -517,7 +542,7 @@ struct SessionListView: View {
             }
         } else {
             List(selection: listSelectionBinding) {
-                ForEach(rows) { row in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     let jumpTarget = FulltextJumpTarget(
                         line: row.match.lines.first,
                         query: listStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -542,16 +567,17 @@ struct SessionListView: View {
                         }
                     )
                     .listRowBackground(listBackground)
-                    .onAppear { retainSearchResult(row.session) }
+                    .onAppear {
+                        retainSearchResult(row.session)
+                        if index >= max(0, rows.count - 6), fulltext.hasMore, !fulltext.isLoadingMore, fulltext.loadMoreError == nil {
+                            Task {
+                                let client = appModel.isConnected(to: host) ? appModel.client : nil
+                                await fulltext.loadMore(client: client) { [appModel] in appModel.client === $0 }
+                            }
+                        }
+                    }
                 }
-                if let result = fulltext.result, result.total > result.matches.count {
-                    Text("search.more \(result.total - result.matches.count)")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .listRowInsets(SessionListLayout.rowInsets)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(listBackground)
-                }
+                fulltextLoadMoreFooter
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -562,6 +588,72 @@ struct SessionListView: View {
                 openHighlightedOrFirstSearchResult()
                 return .handled
             }
+        }
+    }
+
+    @ViewBuilder
+    private var fulltextLoadMoreFooter: some View {
+        if fulltext.isLoadingMore {
+            HStack(spacing: Space.sm) {
+                ProgressView()
+                Text("search.loading_more")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .listRowInsets(SessionListLayout.rowInsets)
+            .listRowSeparator(.hidden)
+            .listRowBackground(listBackground)
+        } else if let loadError = fulltext.loadMoreError {
+            HStack(spacing: Space.sm) {
+                Text(verbatim: loadError)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("action.retry") {
+                    Task {
+                        let client = appModel.isConnected(to: host) ? appModel.client : nil
+                        await fulltext.loadMore(client: client) { [appModel] in appModel.client === $0 }
+                    }
+                }
+                .font(.footnote)
+                .buttonStyle(.bordered)
+                .tint(Palette.accent)
+            }
+            .listRowInsets(SessionListLayout.rowInsets)
+            .listRowSeparator(.hidden)
+            .listRowBackground(listBackground)
+        } else if fulltext.hasMore {
+            Button {
+                Task {
+                    let client = appModel.isConnected(to: host) ? appModel.client : nil
+                    await fulltext.loadMore(client: client) { [appModel] in appModel.client === $0 }
+                }
+            } label: {
+                Text("search.load_more \(fulltext.remainingCount)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .buttonStyle(.plain)
+            .listRowInsets(SessionListLayout.rowInsets)
+            .listRowSeparator(.hidden)
+            .listRowBackground(listBackground)
+            .onAppear {
+                guard fulltext.hasMore, !fulltext.isLoadingMore, fulltext.loadMoreError == nil else { return }
+                Task {
+                    let client = appModel.isConnected(to: host) ? appModel.client : nil
+                    await fulltext.loadMore(client: client) { [appModel] in appModel.client === $0 }
+                }
+            }
+        } else if fulltext.paginationUnsupported, let result = fulltext.result, result.total > result.matches.count {
+            Text("search.more \(result.total - result.matches.count)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .listRowInsets(SessionListLayout.rowInsets)
+                .listRowSeparator(.hidden)
+                .listRowBackground(listBackground)
         }
     }
 
@@ -1104,6 +1196,7 @@ private struct FulltextRow: Identifiable {
 
 private struct FulltextQueryKey: Hashable {
     let query: String
+    let runtimes: [String]
     let client: ObjectIdentifier?
     let ready: Bool
     let retry: Int

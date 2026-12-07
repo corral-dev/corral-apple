@@ -539,7 +539,25 @@ private final class FadingTextScrollView: NSScrollView {
 
     override func layout() {
         super.layout()
+        syncDocumentFrame()
         refreshEdgeFade()
+    }
+
+    private func syncDocumentFrame() {
+        guard let textView = documentView as? NSTextView else { return }
+        let width = max(1, contentSize.width)
+        var targetHeight = max(0, contentSize.height)
+        if let container = textView.textContainer, let layout = textView.layoutManager {
+            if abs(container.size.width - width) > 0.25 || container.size.height != .greatestFiniteMagnitude {
+                container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+            }
+            layout.ensureLayout(for: container)
+            let used = ceil(layout.usedRect(for: container).height + textView.textContainerInset.height * 2)
+            targetHeight = max(targetHeight, used)
+        }
+        if abs(textView.frame.width - width) > 0.5 || abs(textView.frame.height - targetHeight) > 0.5 {
+            textView.setFrameSize(NSSize(width: width, height: targetHeight))
+        }
     }
 
     override func reflectScrolledClipView(_ clipView: NSClipView) {
@@ -668,19 +686,14 @@ private struct MacSelectableTextView: NSViewRepresentable {
         if textView.drawsBackground { textView.drawsBackground = false }
         if !textView.isRichText { textView.isRichText = true }
         if textView.textContainerInset != .zero { textView.textContainerInset = .zero }
-        if usesScrollWrapper {
-            if !textView.isVerticallyResizable { textView.isVerticallyResizable = true }
-            if textView.isHorizontallyResizable { textView.isHorizontallyResizable = false }
-        } else {
-            // SwiftUI owns a direct row's frame (measured through the block's
-            // single TextKit engine); self-resizing would fight that layout.
-            if textView.isVerticallyResizable { textView.isVerticallyResizable = false }
-            if textView.isHorizontallyResizable { textView.isHorizontallyResizable = false }
-        }
+        // SwiftUI and FadingTextScrollView own the text view's frame explicitly;
+        // letting TextKit auto-resize during drawRect: mutates autoresizing
+        // constraints in the display cycle and crashes AppKit.
+        if textView.isVerticallyResizable { textView.isVerticallyResizable = false }
+        if textView.isHorizontallyResizable { textView.isHorizontallyResizable = false }
         let maximumSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         if textView.maxSize != maximumSize { textView.maxSize = maximumSize }
-        let resizing: NSView.AutoresizingMask = usesScrollWrapper ? [.width] : []
-        if textView.autoresizingMask != resizing { textView.autoresizingMask = resizing }
+        if !textView.autoresizingMask.isEmpty { textView.autoresizingMask = [] }
         if textView.focusRingType != .none { textView.focusRingType = .none }
         if textView.isAutomaticLinkDetectionEnabled { textView.isAutomaticLinkDetectionEnabled = false }
         if textView.isAutomaticDataDetectionEnabled { textView.isAutomaticDataDetectionEnabled = false }
@@ -954,6 +967,19 @@ private enum MacMessageTextRenderer {
 /// Message text view outside the conversation network (capped rows); path
 /// links open Finder like the network's own text views.
 final class MacMessageTextView: NSTextView {
+    private var isDrawing = false
+
+    override func draw(_ dirtyRect: NSRect) {
+        isDrawing = true
+        defer { isDrawing = false }
+        super.draw(dirtyRect)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        guard !isDrawing else { return }
+        super.setFrameSize(newSize)
+    }
+
     override func clicked(onLink link: Any, at charIndex: Int) {
         if MacPathLinks.open(link) { return }
         super.clicked(onLink: link, at: charIndex)

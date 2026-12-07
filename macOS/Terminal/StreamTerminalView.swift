@@ -31,8 +31,8 @@ final class StreamTerminalView: SwiftTerm.TerminalView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard isText(at: convert(event.locationInWindow, from: nil)) else {
-            return paneSessionContextMenu()
+        if !selectionActive, let sessionMenu = paneSessionContextMenu() {
+            return sessionMenu
         }
         let menu = NSMenu()
         menu.allowsContextMenuPlugIns = false
@@ -48,6 +48,36 @@ final class StreamTerminalView: SwiftTerm.TerminalView {
             item.target = self
         }
         return menu
+    }
+
+    private var suppressNextRightMouseUp = false
+
+    /// SwiftTerm's `rightMouseDown` forwards right-clicks to mouse-tracking TUIs
+    /// (Claude Code, Codex, OpenCode, Pi) instead of calling `super.rightMouseDown`,
+    /// which prevents AppKit from ever invoking `menu(for:)`. Keep Option+right-click
+    /// for raw TUI mouse reporting, and let normal right-click always open the native
+    /// context menu.
+    override func rightMouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.option) {
+            suppressNextRightMouseUp = false
+            super.rightMouseDown(with: event)
+            return
+        }
+        if let menu = menu(for: event) {
+            suppressNextRightMouseUp = true
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        suppressNextRightMouseUp = false
+        super.rightMouseDown(with: event)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        if suppressNextRightMouseUp {
+            suppressNextRightMouseUp = false
+            return
+        }
+        super.rightMouseUp(with: event)
     }
 
     func isText(at point: NSPoint) -> Bool {
