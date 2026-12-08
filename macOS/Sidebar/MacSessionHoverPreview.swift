@@ -578,6 +578,15 @@ final class MacSessionHoverPreviewController {
         removeEventMonitor()
     }
 
+    func tearDown() {
+        dismissImmediately()
+        for token in notificationTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        notificationTokens.removeAll()
+        observedScrollView = nil
+    }
+
     // MARK: - Digest Cache & Speculative Fetch
 
     private func resolvedDigest(for item: MacSessionHoverItem) -> MacSessionHoverDigest {
