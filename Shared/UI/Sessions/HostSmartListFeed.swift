@@ -63,27 +63,37 @@ final class HostSmartListFeed {
         }
     }
 
-    func manualRefresh(force: Bool = true) async {
+    func manualRefresh(force: Bool = true, silent: Bool = false) async {
         guard let appModel, let client = smartlistClient else { return }
         if watchClient !== client {
             startWatching(client: client, appModel: appModel)
         }
         guard !isRefreshing else { return }
-        isRefreshing = true
+        if !silent {
+            isRefreshing = true
+        }
         errorMessage = nil
-        defer { isRefreshing = false }
+        defer {
+            if !silent {
+                isRefreshing = false
+            }
+        }
 
         do {
-            let response = try await client.smartlistRefresh(force: force)
+            let response = try await client.smartlistRefresh(force: force, async: true)
             guard !Task.isCancelled,
                   appModel.client === client,
                   appModel.connectedHostID == host.hostID else { return }
-            snapshot = response.snapshot
+            if snapshot == nil || response.snapshot.revision >= (snapshot?.revision ?? 0) {
+                snapshot = response.snapshot
+            }
         } catch {
             guard !Task.isCancelled,
                   appModel.client === client,
                   appModel.connectedHostID == host.hostID else { return }
-            errorMessage = error.localizedDescription
+            if !silent {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -104,7 +114,7 @@ final class HostSmartListFeed {
             let needsCatchUp = snap.groups.isEmpty || !snap.stagingNew.isEmpty
             if !isReadonly && needsCatchUp {
                 Task { [weak self] in
-                    await self?.manualRefresh(force: false)
+                    await self?.manualRefresh(force: false, silent: true)
                 }
             }
         } catch {

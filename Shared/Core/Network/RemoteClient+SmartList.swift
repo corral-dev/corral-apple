@@ -17,10 +17,14 @@ import Foundation
         _ = try await call(WireProtocol.mSmartlistUnwatch, params: [:])
     }
 
-    func smartlistRefresh(force: Bool = false, consolidate: Bool = false) async throws -> SmartListRefreshResponse {
+    func smartlistRefresh(
+        force: Bool = false,
+        consolidate: Bool = false,
+        async: Bool = true
+    ) async throws -> SmartListRefreshResponse {
         try await call(
             WireProtocol.mSmartlistRefresh,
-            params: ["force": force, "consolidate": consolidate],
+            params: ["force": force, "consolidate": consolidate, "async": async],
             as: SmartListRefreshResponse.self
         )
     }

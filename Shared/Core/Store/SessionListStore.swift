@@ -43,9 +43,15 @@ final class SessionListStore {
             }
         }
 
+        /// Only optimistically stage unseen live sessions that were active within this window,
+        /// so stale pinned/out-of-window live sessions never get stuck in "Organizing".
+        static let optimisticStagingRecencyWindow: TimeInterval = 300
+
         static func smartSections(
             snapshot: SmartListSnapshot?,
-            sessions: [SessionSummary]
+            sessions: [SessionSummary],
+            now: TimeInterval = Date().timeIntervalSince1970,
+            allowEmbeddedFallback: Bool = true
         ) -> [Section] {
             var byKey: [String: SessionSummary] = [:]
             byKey.reserveCapacity(sessions.count)
@@ -55,8 +61,15 @@ final class SessionListStore {
             func resolve(_ members: [SmartListMember], seen: inout Set<String>) -> [SessionSummary] {
                 var items: [SessionSummary] = []
                 for m in members {
-                    guard seen.insert(m.key).inserted, let live = byKey[m.key] else { continue }
-                    items.append(live)
+                    guard seen.insert(m.key).inserted else { continue }
+                    if let live = byKey[m.key] {
+                        items.append(live)
+                    } else if allowEmbeddedFallback {
+                        let fallback = m.fallbackSessionSummary()
+                        if ActiveRuntimeVisibility.isListVisible(fallback) {
+                            items.append(fallback)
+                        }
+                    }
                 }
                 return items
             }
@@ -79,7 +92,10 @@ final class SessionListStore {
             }
             let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen)
 
-            for s in sessions where ActiveRuntimeVisibility.isListVisible(s) && s.live {
+            for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
+                && s.live
+                && (now - s.mtime) <= optimisticStagingRecencyWindow
+            {
                 if seen.insert(s.key).inserted {
                     stagingItems.insert(s, at: 0)
                 }

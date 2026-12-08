@@ -6,6 +6,22 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.27 (222) / iPhone 1.0.242 (269)
+
+### English
+
+- Improved Smart Session List across Mac and iPhone with async refresh, reconnect watch recovery, fallback group members, stricter recency checks for live staging, and cleaner UI states.
+- Surfaced plugin health issues inline and displayed any remaining issues after repair across Mac and iPhone.
+- Added macOS sidebar session hover preview, a locate pill, and local CLI sync recovery.
+- Fixed iPhone `ShellTerminalHost` grid divergence and repaint after terminal reset.
+
+### 简体中文
+
+- 优化 Mac 与 iPhone 端智能会话列表：支持异步刷新、断线重连自动恢复监听、分组回退成员展示、更严格的新会话暂存时间判断以及更干净的界面状态。
+- 在 Mac 与 iPhone 端内联展示插件健康问题，并在修复后保留展示尚未解决的异常项。
+- 为 macOS 客户端新增侧栏会话悬停预览、定位胶囊与本地 CLI 同步恢复能力。
+- 修复 iPhone 端 `ShellTerminalHost` 在终端重置后的网格不一致与重绘问题。
+
 ## Mac 1.0.26 (221) / iPhone 1.0.241 (268)
 
 ### English

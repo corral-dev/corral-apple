@@ -27,6 +27,7 @@ The October 18 retained-buffer repair waits for the stream/presentation lifecycl
 - [Mobile pinch-to-zoom for Chat and TUI modes (owner request, 2026-11-23)](#mobile-pinch-to-zoom-for-chat-and-tui-modes-owner-request-2026-11-23)
 - [Stopped-session resume relocation and foreground/reconnect freeze fix (owner reports, 2026-11-26)](#stopped-session-resume-relocation-and-foregroundreconnect-freeze-fix-owner-reports-2026-11-26)
 - [Keyboard focus during terminal presentation (2026-11-29)](#keyboard-focus-during-terminal-presentation-2026-11-29)
+- [Initial-open rendering desync and atomic snapshot barrier (2026-12-08)](#initial-open-rendering-desync-and-atomic-snapshot-barrier-2026-12-08)
 
 ## Product behavior
 
@@ -272,5 +273,17 @@ Apply visibility and input gating immediately, but defer releasing keyboard focu
 Verification: all eight `TerminalFunctionKeypadTests` passed on iOS 27.1. A separate `UIHostingController` probe running the production representable with isolated transport completed 20 focused hide/reveal cycles and preserved the terminal and stream. The old source failed the same probe's four synchronous-release and stale-dismissal assertions, although the intermittent watchdog did not recur on the simulator. The captures show the native input accessory disappearing when the terminal hides and the retained contents on reveal. The mobile start/retention probe also passed. macOS passed the native terminal selection and scrollback probe; the separate Mac workspace lifecycle harness could not compile against current cache/store interfaces. CLI TUI passed both screen-cache tests and has no UIKit focus path.
 
 The signed generic iOS Release from `d813fe1` (`1.0.228`, `CURRENT_PROJECT_VERSION=250`) was installed through `ios-deliver`; CoreDevice independently read back build 250 on the iPhone. Debug and Release added no terminal diagnostics; see [existing compiler diagnostics](../PERFORMANCE_KNOWLEDGE_BASE.md#compiler-diagnostics-2026-10-07) for the Markdown, pairing scanner, and App Intents warnings. The phone was in use in another app, so launch and same-gesture physical acceptance were not performed.
+
+## Initial-open rendering desync and atomic snapshot barrier (2026-12-08)
+
+Owner report: opening a mobile Agent Terminal (e.g. an actively animating Antigravity session) can immediately show mispositioned/repeated lines until scrolling or pinch-zooming triggers a redraw/resync.
+
+- **Root causes:**
+  1. **Host snapshot barrier drop & state skew (`cli/corral-rs/crates/corral-remote/src/terminal.rs`):** `capture_ordered_snapshot()` issued four separate `await` round-trips (`display-message`, `capture-pane -a`, `capture-pane`, `display-message`). While an agent TUI animates (e.g. Antigravity's shimmer spinner or post-`SIGWINCH` redraw), `%output` arrives between commands on all retries; the `last_best` fallback paired stale `before` `PaneState` with `after_barrier`, causing `buf.chunks.retain(|(s, _)| *s > barrier)` to drop every `%output` chunk between `capture-pane` and `after_lines` and leaving client cursor/modes out of sync with subsequent differential frames.
+  2. **iOS `ShellTerminalHost` local layout grid divergence (`apple/iOS/Views/Terminal/ShellTerminalView.swift`):** Unlike Mac (`TerminalEmulatorView.placeTerminal()`), `ShellTerminalSlot` sizes `ShellTerminalHost` to the full viewport, so any `layoutSubviews()` size change (navigation transition, safe area/toolbar settling, keyboard, or font floor) lets SwiftTerm's `processSizeChange` resize the local emulator away from `hostGrid`. When `deliverFit()` dedups (`fit == lastReportedFit`) or the host keeps the existing grid (no resize snapshot, and `ShellTerminalHost` lacked `terminalResizeSettled`), SwiftTerm stays mismatched with incoming host `%output`. In addition, `reconcileHostAfterFontChange()` gated `updateFit` on `allowsInput` (which is `false` while `.connecting`), which could cancel initial fit delivery.
+- **Adopted fix:**
+  - Pipeline `capture-pane` and post-capture `display-message` in a single `tmux -C` stdin write (`request_ordered_batch`) so `tmux` executes them atomically back-to-back without yielding to PTY reads, and always pair the captured screen with the post-capture `PaneState` and `capture_barrier` (never dropping `%output` chunks after `capture-pane`).
+  - In `ShellTerminalHost`, track when `layoutSubviews()` (`processSizeChange`) diverges `terminalDimensions` from `hostGrid`, request `stream?.refreshSnapshot()` in `deliverFit()` (when `fit == lastReportedFit`) and in `terminalResizeSettled(effectiveGrid:)` (when the host kept the same grid), allow `reconcileHostAfterFontChange()` to call `updateFit` when `!hasScreen`, and call `setNeedsDisplay()` after `terminalReset`.
+- **Cross-end boundary:** iPhone/iPad fixed (`ShellTerminalView.swift`) + host fixed (`terminal.rs`, benefitting iPhone, iPad, and Mac); Mac already locks `terminal.frame` to `hostGrid` via `placeTerminal()` and implements `terminalResizeSettled`; CLI TUI uses `capture-pane` directly without raw `%output` streaming into SwiftTerm.
 
 <!-- 该文档整理/压缩于 2026-12-05 -->

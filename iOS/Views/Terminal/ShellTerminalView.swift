@@ -138,6 +138,7 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
     private var isPinching = false
     private var pinchStartFontSize: CGFloat?
     private var pendingFontHostReconcile = false
+    private var emulatorGridDiverged = false
     private var onFontSizeChange: ((Double) -> Void)?
     private var onBackgroundColorChange: ((TerminalRGB) -> Void)?
     private var lastReportedBackground: TerminalRGB?
@@ -198,6 +199,7 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
         isPinching = false
         pinchStartFontSize = nil
         pendingFontHostReconcile = false
+        emulatorGridDiverged = false
         onFontSizeChange = nil
         onBackgroundColorChange = nil
         stream?.isInFront = { false }
@@ -336,6 +338,9 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if !isPinching, isEmulatorDivergedFromHost {
+            emulatorGridDiverged = true
+        }
         scheduleFit()
     }
 
@@ -492,7 +497,7 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
             return
         }
         pendingFontHostReconcile = false
-        if allowsInput, fit != lastReportedFit {
+        if (allowsInput || !hasScreen), fit != lastReportedFit {
             lastReportedFit = fit
             stream?.updateFit(fit)
         } else if hasScreen, stream?.phase == .live {
@@ -506,9 +511,14 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
             reconcileHostAfterFontChange()
             return
         }
-        guard let fit = computeFit(), fit != lastReportedFit else { return }
-        lastReportedFit = fit
-        stream?.updateFit(fit)
+        guard let fit = computeFit() else { return }
+        if fit != lastReportedFit {
+            lastReportedFit = fit
+            stream?.updateFit(fit)
+        } else if emulatorGridDiverged || isEmulatorDivergedFromHost, stream?.phase == .live {
+            emulatorGridDiverged = false
+            stream?.refreshSnapshot()
+        }
     }
 
     // MARK: - TerminalStreamSink
@@ -517,12 +527,19 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
     /// itself to new bounds, so a reader's row is compared against this.
     private var hostGrid: TerminalGrid?
 
+    private var isEmulatorDivergedFromHost: Bool {
+        guard let hostGrid else { return false }
+        let emulator = terminalDimensions
+        return emulator.cols != hostGrid.cols || emulator.rows != hostGrid.rows
+    }
+
     func terminalReset(grid: TerminalGrid, data: Data) {
         feedingHost = true
         defer { feedingHost = false }
         let emulator = terminalDimensions
         let hostGridChanged = hostGrid.map { $0 != grid } ?? false
         hostGrid = grid
+        emulatorGridDiverged = false
         touchInteraction?.cancelScrolling()
         preservingViewportDuringSnapshot(hostGridChanged: hostGridChanged) {
             if emulator.cols != grid.cols || emulator.rows != grid.rows {
@@ -531,7 +548,15 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
             resetToInitialState()
             feedFromHost(data)
         }
+        setNeedsDisplay()
         scheduleSurfaceBackgroundSample(immediate: true)
+    }
+
+    func terminalResizeSettled(effectiveGrid: TerminalGrid?) {
+        guard let hostGrid, effectiveGrid == nil || effectiveGrid == hostGrid else { return }
+        guard emulatorGridDiverged || isEmulatorDivergedFromHost else { return }
+        emulatorGridDiverged = false
+        stream?.refreshSnapshot()
     }
 
     func terminalFeed(_ data: Data) {

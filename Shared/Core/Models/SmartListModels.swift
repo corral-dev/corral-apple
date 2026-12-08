@@ -31,6 +31,22 @@ nonisolated struct SmartListMember: Decodable, Equatable, Sendable, Identifiable
         attentionKind = try c.decodeIfPresent(String.self, forKey: .attentionKind) ?? "none"
         project = try c.decodeIfPresent(String.self, forKey: .project) ?? ""
     }
+
+    func fallbackSessionSummary() -> SessionSummary {
+        let resolvedAttention = AttentionKind(rawValue: attentionKind) ?? .none
+        let runtimeValue = runtime.isEmpty ? nil : runtime
+        return SessionSummary(
+            key: key,
+            runtime: runtimeValue,
+            corralID: ref.isEmpty ? nil : ref,
+            title: title,
+            cwd: project,
+            cwdDisplay: project,
+            mtime: effectiveActiveAt > 0 ? effectiveActiveAt : mtime,
+            live: live,
+            attention: resolvedAttention
+        )
+    }
 }
 
 nonisolated struct SmartListGroup: Decodable, Equatable, Sendable, Identifiable {
@@ -132,4 +148,6 @@ nonisolated struct SmartListSnapshot: Decodable, Equatable, Sendable {
 nonisolated struct SmartListRefreshResponse: Decodable, Equatable, Sendable {
     let revision: Int
     let snapshot: SmartListSnapshot
+    let accepted: Bool?
+    let running: Bool?
 }

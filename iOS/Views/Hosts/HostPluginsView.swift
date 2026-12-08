@@ -218,6 +218,11 @@ struct HostPluginsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            if !plugin.isHealthy, let issue = plugin.issue, !issue.isEmpty {
+                Text(verbatim: issue)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
             if !plugin.commands.isEmpty {
                 Text(verbatim: plugin.commands.map { "corral \($0)" }.joined(separator: " · "))
                     .font(.caption2.monospaced())

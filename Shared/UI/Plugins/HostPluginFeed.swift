@@ -200,8 +200,18 @@ final class HostPluginFeed {
         isBusy = true
         defer { isBusy = false }
         do {
-            _ = try await client.pluginDoctor(fix: true)
+            let result = try await client.pluginDoctor(fix: true)
             await refresh()
+            if result.healthy {
+                actionError = nil
+            } else if !result.issues.isEmpty {
+                actionError = result.issues.joined(separator: "\n")
+            } else if let firstIssue = currentSnapshot?.plugins.first(where: { $0.enabled && !$0.isHealthy }) {
+                let detail = firstIssue.issue ?? firstIssue.status
+                actionError = "\(firstIssue.name): \(detail)"
+            } else {
+                actionError = String(localized: "plugins.error.still_unhealthy")
+            }
         } catch {
             actionError = error.localizedDescription
         }

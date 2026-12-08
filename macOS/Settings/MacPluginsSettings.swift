@@ -284,6 +284,11 @@ struct MacPluginsSettings: View {
                         .interfaceFont(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if !plugin.isHealthy, let issue = plugin.issue, !issue.isEmpty {
+                    Text(verbatim: issue)
+                        .interfaceFont(.caption)
+                        .foregroundStyle(.orange)
+                }
                 if !plugin.commands.isEmpty {
                     Text(verbatim: plugin.commands.map { "corral \($0)" }.joined(separator: " · "))
                         .interfaceFont(.caption2.monospaced())

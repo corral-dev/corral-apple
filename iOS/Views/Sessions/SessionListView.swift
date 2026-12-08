@@ -166,9 +166,11 @@ struct SessionListView: View {
                 }
                 await activeFeed.activate(appModel: appModel)
             }
+            .onDisappear {
+                smartListFeed?.deactivate()
+            }
             Divider()
-            if isSmartModeActive, let smartFeed = smartListFeed,
-               smartFeed.isLoading || smartFeed.isRefreshing || smartFeed.errorMessage != nil {
+            if isSmartModeActive, let smartFeed = smartListFeed, smartFeed.errorMessage != nil {
                 smartStatusBanner(feed: smartFeed)
             }
             if showsFulltext {
@@ -801,7 +803,8 @@ struct SessionListView: View {
     }
 
     private var smartActivationKey: String {
-        "\(host.hostID)|\(appModel.connectedHostID ?? "")|\(smartAvailable)|\(smartEnabled)"
+        let clientToken = appModel.client.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
+        return "\(host.hostID)|\(appModel.connectedHostID ?? "")|\(clientToken)|\(smartAvailable)|\(smartEnabled)"
     }
 
     private var visibleSections: [SessionListStore.Section] {
@@ -813,7 +816,8 @@ struct SessionListView: View {
             )
             return SessionListStore.Section.smartSections(
                 snapshot: smartListFeed?.snapshot,
-                sessions: scoped
+                sessions: scoped,
+                allowEmbeddedFallback: !hasActiveScope
             )
         }
         return quickFilter.apply(

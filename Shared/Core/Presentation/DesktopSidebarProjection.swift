@@ -181,7 +181,8 @@ enum DesktopSidebarProjection {
     static func smartSections(
         snapshot: SmartListSnapshot?,
         sessions: [SessionSummary],
-        layout: DesktopLayout
+        layout: DesktopLayout,
+        allowEmbeddedFallback: Bool = true
     ) -> [Section] {
         var byKey: [String: SessionSummary] = [:]
         byKey.reserveCapacity(sessions.count)
@@ -197,8 +198,15 @@ enum DesktopSidebarProjection {
         func resolve(_ members: [SmartListMember], seen: inout Set<String>) -> [Item] {
             var items: [Item] = []
             for m in members {
-                guard seen.insert(m.key).inserted, let live = byKey[m.key] else { continue }
-                items.append(Item(session: live, split: splitByKey[m.key]))
+                guard seen.insert(m.key).inserted else { continue }
+                if let live = byKey[m.key] {
+                    items.append(Item(session: live, split: splitByKey[m.key]))
+                } else if allowEmbeddedFallback {
+                    let fallback = m.fallbackSessionSummary()
+                    if ActiveRuntimeVisibility.isListVisible(fallback) {
+                        items.append(Item(session: fallback, split: splitByKey[m.key]))
+                    }
+                }
             }
             return items
         }
@@ -227,8 +235,13 @@ enum DesktopSidebarProjection {
         }
         let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen)
 
-        // Surface any newly created live session immediately (0ms) even before the next smartlist poll.
-        for s in sessions where ActiveRuntimeVisibility.isListVisible(s) && s.live {
+        // Surface any newly created live session immediately (0ms) even before the next smartlist poll,
+        // while excluding stale live sessions outside the smartlist window.
+        let nowTs = Date().timeIntervalSince1970
+        for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
+            && s.live
+            && (nowTs - s.mtime) <= SessionListStore.Section.optimisticStagingRecencyWindow
+        {
             if seen.insert(s.key).inserted {
                 stagingItems.insert(Item(session: s, split: splitByKey[s.key]), at: 0)
             }

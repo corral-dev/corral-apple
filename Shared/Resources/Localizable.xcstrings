@@ -5293,6 +5293,22 @@
         }
       }
     },
+    "plugins.error.still_unhealthy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic repair finished, but some plugins still need attention."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动修复已完成，但仍有插件需要手动处理依赖或环境。"
+          }
+        }
+      }
+    },
     "plugins.repair": {
       "localizations": {
         "en": {

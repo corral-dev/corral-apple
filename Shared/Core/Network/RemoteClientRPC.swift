@@ -358,8 +358,39 @@ import Foundation
         return nil
     }
 
-    func pluginDoctor(fix: Bool = false) async throws -> Bool {
+    nonisolated struct PluginDoctorResult: Sendable, Equatable {
+        let healthy: Bool
+        let repaired: [String]
+        let issues: [String]
+    }
+
+    func pluginDoctor(fix: Bool = false) async throws -> PluginDoctorResult {
         let payload = try await call(WireProtocol.mPluginDoctor, params: ["fix": fix])
-        return (payload as? [String: Any])?["healthy"] as? Bool ?? true
+        guard let dict = payload as? [String: Any] else {
+            return PluginDoctorResult(healthy: true, repaired: [], issues: [])
+        }
+        let healthy = dict["healthy"] as? Bool ?? true
+        let repaired = dict["repaired"] as? [String] ?? []
+        var issues = dict["issues"] as? [String] ?? []
+        if issues.isEmpty, let checks = dict["checks"] as? [[String: Any]] {
+            for check in checks {
+                let enabled = check["enabled"] as? Bool ?? true
+                let ok = check["ok"] as? Bool ?? true
+                guard enabled && !ok else { continue }
+                let name = check["name"] as? String ?? "plugin"
+                var parts: [String] = []
+                if check["entrypoint_exists"] as? Bool == false {
+                    parts.append("entrypoint missing")
+                } else if check["entrypoint_executable"] as? Bool == false {
+                    parts.append("entrypoint not executable")
+                }
+                if let deps = check["missing_dependencies"] as? [String], !deps.isEmpty {
+                    parts.append("missing dependencies: \(deps.joined(separator: ", "))")
+                }
+                if parts.isEmpty { parts.append("unhealthy") }
+                issues.append("\(name): \(parts.joined(separator: "; "))")
+            }
+        }
+        return PluginDoctorResult(healthy: healthy, repaired: repaired, issues: issues)
     }
 }

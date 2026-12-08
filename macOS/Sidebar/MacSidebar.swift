@@ -95,7 +95,8 @@ struct MacSidebar: View {
         smartAvailable && smartEnabled && filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private var smartActivationKey: String {
-        "\(feed.host.hostID)|\(appModel.connectedHostID ?? "")|\(smartAvailable)|\(smartEnabled)"
+        let clientToken = appModel.client.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
+        return "\(feed.host.hostID)|\(appModel.connectedHostID ?? "")|\(clientToken)|\(smartAvailable)|\(smartEnabled)"
     }
     private var hasActiveScope: Bool {
         !filter.isEmpty || quickFilter != .all || !runtimeFilter.isEmpty || !projectFilter.isEmpty
@@ -368,8 +369,7 @@ struct MacSidebar: View {
         }
         Divider()
             .opacity(0.55)
-        if isSmartModeActive, let smartFeed = smartListFeed,
-           smartFeed.isLoading || smartFeed.isRefreshing || smartFeed.errorMessage != nil {
+        if isSmartModeActive, let smartFeed = smartListFeed, smartFeed.errorMessage != nil {
             smartStatusBanner(feed: smartFeed)
         }
         List(selection: selectionBinding(for: sections, expanded: expanded)) {
@@ -431,7 +431,10 @@ struct MacSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .onDisappear { hoverPreview.dismissImmediately() }
+        .onDisappear {
+            hoverPreview.tearDown()
+            smartListFeed?.deactivate()
+        }
         .background(
             MacSidebarSectionDockBridge(
                 state: sectionDock,
@@ -606,6 +609,10 @@ struct MacSidebar: View {
         if quickFilter.apply(sessions: [session]).isEmpty { quickFilter = .all }
         guard let section = sidebarSections.first(where: { $0.items.contains { $0.session.key == key } }) else { return nil }
         sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
+        if case .smartGroup = section.kind,
+           !visibleItems(for: section).contains(where: { $0.session.key == key }) {
+            expandedSmartGroupFullIDs.insert(section.id)
+        }
         return key
     }
 
@@ -875,7 +882,8 @@ struct MacSidebar: View {
             return DesktopSidebarProjection.smartSections(
                 snapshot: smartListFeed?.snapshot,
                 sessions: scoped,
-                layout: sidebarLayout
+                layout: sidebarLayout,
+                allowEmbeddedFallback: !hasActiveScope
             )
         }
         return orderBox.projection.sections(
