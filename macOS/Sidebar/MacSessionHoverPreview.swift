@@ -239,9 +239,9 @@ struct MacSessionHoverCardView: View {
         let status = primaryStatus
         let hasBody = digest.openingPrompt != nil || !digest.recentEntries.isEmpty
 
-        VStack(alignment: .leading, spacing: 10 * scale) {
+        VStack(alignment: .leading, spacing: 12 * scale) {
             // 1. Full title + optional non-idle status + full workspace path
-            VStack(alignment: .leading, spacing: 3 * scale) {
+            VStack(alignment: .leading, spacing: 6 * scale) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.sm * scale) {
                     Text(verbatim: title)
                         .font(.system(size: 14 * scale, weight: .semibold))
@@ -263,35 +263,41 @@ struct MacSessionHoverCardView: View {
                     }
                 }
 
-                if !fullPath.isEmpty || digest.modelDisplay != nil {
+                let runtimeAndModel = [
+                    Palette.runtimeDisplayName(item.session.runtime),
+                    digest.modelDisplay ?? "",
+                ]
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+
+                if !fullPath.isEmpty || !runtimeAndModel.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: Space.sm * scale) {
                         if !fullPath.isEmpty {
                             Text(verbatim: fullPath)
-                                .font(.system(size: 11 * scale))
-                                .foregroundStyle(Palette.inkTertiary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
-                        if let modelDisplay = digest.modelDisplay {
+                        if !runtimeAndModel.isEmpty {
                             if !fullPath.isEmpty {
                                 Spacer(minLength: Space.xs * scale)
                             }
-                            Text(verbatim: modelDisplay)
-                                .font(.system(size: 11 * scale, weight: .medium))
-                                .foregroundStyle(Palette.inkSecondary)
+                            Text(verbatim: runtimeAndModel)
                                 .lineLimit(1)
-                                .fixedSize()
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
                         }
                     }
+                    .font(.system(size: 11 * scale))
+                    .foregroundStyle(Palette.inkSecondary)
                 }
             }
 
             // 2. Structured session outline: opening prompt (#1) + recent progress timeline
             if hasBody {
                 Divider()
-                    .opacity(0.42)
+                    .opacity(0.32)
 
-                VStack(alignment: .leading, spacing: 8 * scale) {
+                VStack(alignment: .leading, spacing: 10 * scale) {
                     if let opening = digest.openingPrompt {
                         openingPromptBlock(opening)
                     }
@@ -306,7 +312,7 @@ struct MacSessionHoverCardView: View {
                                 .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
                                 .frame(height: 0.5)
                         }
-                        .padding(.vertical, 1 * scale)
+                        .padding(.vertical, 3 * scale)
                     }
 
                     if !digest.recentEntries.isEmpty {
@@ -318,14 +324,14 @@ struct MacSessionHoverCardView: View {
             // 3. Optional attached workflow progress (only when present)
             if let wf = item.attachedWorkflow {
                 Divider()
-                    .opacity(0.42)
+                    .opacity(0.32)
 
                 workflowStrip(wf)
             }
         }
-        .padding(.horizontal, 15 * scale)
-        .padding(.vertical, 13 * scale)
-        .frame(width: 380 * scale, alignment: .leading)
+        .padding(.horizontal, 18 * scale)
+        .padding(.vertical, 16 * scale)
+        .frame(width: 396 * scale, alignment: .leading)
         .background {
             let shape = RoundedRectangle(cornerRadius: 14 * scale, style: .continuous)
             shape
@@ -348,7 +354,7 @@ struct MacSessionHoverCardView: View {
     private func recentTimeline(_ entries: [MacSessionHoverDigest.Entry]) -> some View {
         let lastIndex = entries.count - 1
 
-        return VStack(alignment: .leading, spacing: 4 * scale) {
+        return VStack(alignment: .leading, spacing: 6 * scale) {
             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 let isLatest = (index == lastIndex)
                 if entry.isUser {
@@ -357,12 +363,12 @@ struct MacSessionHoverCardView: View {
                         text: entry.text,
                         lineLimit: isLatest ? 3 : 2
                     )
-                    .padding(.top, index > 0 ? 5 * scale : 0)
+                    .padding(.top, index > 0 ? 8 * scale : 0)
                 } else {
                     Text(verbatim: entry.text)
                         .font(.system(size: 12 * scale))
                         .foregroundStyle(Palette.inkPrimary)
-                        .lineSpacing(2.5 * scale)
+                        .lineSpacing(3.5 * scale)
                         .lineLimit(isLatest ? (entries.count <= 2 ? 5 : 4) : 2)
                         .truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: true)
@@ -382,7 +388,7 @@ struct MacSessionHoverCardView: View {
         body.foregroundColor = userGreen
 
         return Text(prefix + body)
-            .lineSpacing(2.5 * scale)
+            .lineSpacing(3.5 * scale)
             .lineLimit(lineLimit)
             .truncationMode(.tail)
             .fixedSize(horizontal: false, vertical: true)
@@ -447,7 +453,7 @@ final class MacSessionHoverPreviewController {
     static let closeGraceDelay: Duration = .milliseconds(120)
     /// Window after closing during which re-entering a row stays in warm mode.
     static let warmWindowSeconds: TimeInterval = 0.35
-    /// Cooldown after live scrolling before hover triggers are re-enabled.
+    /// Cooldown after scrolling before hover triggers resume and re-sync.
     static let scrollCooldownSeconds: TimeInterval = 0.22
 
     private struct CachedDigest {
@@ -459,7 +465,12 @@ final class MacSessionHoverPreviewController {
     private var hostingView: NSHostingView<MacSessionHoverCardView>?
     private weak var attachedParentWindow: NSWindow?
     private weak var observedScrollView: NSScrollView?
-    private weak var activeAnchorView: NSView?
+    private weak var observedWindow: NSWindow?
+    private weak var activeAnchorView: HoverAnchorView?
+
+    /// Weak registry of currently mounted sidebar row anchors for reliable hit-testing
+    /// across AppKit `NSTableView` cell reuse and momentum scrolling.
+    private let mountedAnchors = NSHashTable<HoverAnchorView>.weakObjects()
 
     private var currentItem: MacSessionHoverItem?
     private var currentDigest: MacSessionHoverDigest?
@@ -467,6 +478,7 @@ final class MacSessionHoverPreviewController {
     private var showTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var fetchTask: Task<Void, Never>?
+    private var scrollResyncTask: Task<Void, Never>?
     private var lastClosedAt: TimeInterval = 0
     private var suppressedUntil: TimeInterval = 0
 
@@ -479,14 +491,19 @@ final class MacSessionHoverPreviewController {
     var hostIDProvider: (() -> String)?
     var clientProvider: (() -> RemoteClient?)?
 
-    private var localEventMonitor: Any?
+    private var pointerMonitor: Any?
+    private var dismissMonitor: Any?
     private var notificationTokens: [NSObjectProtocol] = []
 
     isolated deinit {
         showTask?.cancel()
         hideTask?.cancel()
         fetchTask?.cancel()
-        if let monitor = localEventMonitor {
+        scrollResyncTask?.cancel()
+        if let monitor = pointerMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let monitor = dismissMonitor {
             NSEvent.removeMonitor(monitor)
         }
         for token in notificationTokens {
@@ -494,7 +511,45 @@ final class MacSessionHoverPreviewController {
         }
     }
 
-    func rowEntered(item: MacSessionHoverItem, anchorView: NSView) {
+    // MARK: - Anchor Registration
+
+    func register(anchor: HoverAnchorView) {
+        mountedAnchors.add(anchor)
+        if let window = anchor.window {
+            attachSidebarObserversIfNeeded(for: anchor, window: window)
+        }
+        if currentItem?.key == anchor.item.key, panel?.isVisible == true {
+            activeAnchorView = anchor
+            prefetchDigestIfNeeded(for: anchor.item, anchorView: anchor)
+            updateContentIfNeeded(
+                item: anchor.item,
+                digest: resolvedDigest(for: anchor.item),
+                anchorView: anchor,
+                animateFrame: false
+            )
+        }
+    }
+
+    func unregister(anchor: HoverAnchorView) {
+        mountedAnchors.remove(anchor)
+        if activeAnchorView === anchor {
+            activeAnchorView = nil
+            rowExited(key: anchor.item.key)
+        }
+    }
+
+    func anchorMovedToWindow(_ anchor: HoverAnchorView) {
+        if let window = anchor.window {
+            attachSidebarObserversIfNeeded(for: anchor, window: window)
+        } else if activeAnchorView === anchor {
+            activeAnchorView = nil
+            rowExited(key: anchor.item.key)
+        }
+    }
+
+    // MARK: - Hover State Transitions
+
+    func rowEntered(item: MacSessionHoverItem, anchorView: HoverAnchorView) {
         let now = ProcessInfo.processInfo.systemUptime
         guard now >= suppressedUntil else { return }
         guard let window = anchorView.window, window.isKeyWindow, window.isVisible else { return }
@@ -502,14 +557,23 @@ final class MacSessionHoverPreviewController {
         hideTask?.cancel()
         hideTask = nil
         activeAnchorView = anchorView
-        observeEnvironment(for: anchorView, window: window)
+        attachSidebarObserversIfNeeded(for: anchorView, window: window)
 
         // Start speculative digest fetch immediately during the 300ms hover delay so
         // the opening prompt (#1) and multi-turn timeline are ready on frame 1.
         prefetchDigestIfNeeded(for: item, anchorView: anchorView)
 
         if let panel, panel.isVisible, currentItem?.key == item.key {
-            updateContentIfNeeded(item: item, digest: resolvedDigest(for: item), anchorView: anchorView, animateFrame: false)
+            updateContentIfNeeded(
+                item: item,
+                digest: resolvedDigest(for: item),
+                anchorView: anchorView,
+                animateFrame: false
+            )
+            return
+        }
+
+        if pendingKey == item.key, showTask != nil {
             return
         }
 
@@ -524,15 +588,18 @@ final class MacSessionHoverPreviewController {
             guard self.pendingKey == item.key else { return }
             guard ProcessInfo.processInfo.systemUptime >= self.suppressedUntil else { return }
             guard let window = anchorView.window, window.isKeyWindow, window.isVisible else { return }
-            self.present(item: item, digest: self.resolvedDigest(for: item), anchorView: anchorView, in: window)
+            // Verify pointer is still over this anchor before showing.
+            guard self.hitTestAnchor(atScreenPoint: NSEvent.mouseLocation, in: window)?.item.key == item.key else {
+                self.pendingKey = nil
+                return
+            }
+            self.present(
+                item: anchorView.item,
+                digest: self.resolvedDigest(for: anchorView.item),
+                anchorView: anchorView,
+                in: window
+            )
         }
-    }
-
-    func rowUpdated(item: MacSessionHoverItem, anchorView: NSView) {
-        guard currentItem?.key == item.key, panel?.isVisible == true else { return }
-        activeAnchorView = anchorView
-        prefetchDigestIfNeeded(for: item, anchorView: anchorView)
-        updateContentIfNeeded(item: item, digest: resolvedDigest(for: item), anchorView: anchorView, animateFrame: false)
     }
 
     func rowExited(key: String) {
@@ -545,10 +612,18 @@ final class MacSessionHoverPreviewController {
         scheduleHide()
     }
 
-    func suppressForInteraction(cooldown: TimeInterval = 0) {
+    func suppressForScroll() {
+        suppressedUntil = max(suppressedUntil, ProcessInfo.processInfo.systemUptime + Self.scrollCooldownSeconds)
+        dismissImmediately()
+        schedulePostScrollResync()
+    }
+
+    func suppressForInteraction(cooldown: TimeInterval = 0.15) {
         if cooldown > 0 {
             suppressedUntil = max(suppressedUntil, ProcessInfo.processInfo.systemUptime + cooldown)
         }
+        scrollResyncTask?.cancel()
+        scrollResyncTask = nil
         dismissImmediately()
     }
 
@@ -562,7 +637,7 @@ final class MacSessionHoverPreviewController {
         pendingKey = nil
 
         guard let panel else {
-            removeEventMonitor()
+            removeDismissMonitor()
             return
         }
         if panel.isVisible {
@@ -575,16 +650,91 @@ final class MacSessionHoverPreviewController {
         attachedParentWindow = nil
         currentItem = nil
         currentDigest = nil
-        removeEventMonitor()
+        removeDismissMonitor()
     }
 
     func tearDown() {
+        scrollResyncTask?.cancel()
+        scrollResyncTask = nil
         dismissImmediately()
+        removePointerMonitor()
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
         notificationTokens.removeAll()
         observedScrollView = nil
+        observedWindow = nil
+    }
+
+    // MARK: - Pointer Hit-Testing (Scroll & Cell-Reuse Safe)
+
+    private func handlePointerMoved(in eventWindow: NSWindow?, locationInWindow: NSPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= suppressedUntil else { return }
+        guard let scrollView = observedScrollView,
+              let window = scrollView.window,
+              window.isKeyWindow,
+              window.isVisible else { return }
+
+        // Fast-path exit when pointer is outside the sidebar scroll view.
+        let pointInWindow: NSPoint
+        if eventWindow === window {
+            pointInWindow = locationInWindow
+        } else {
+            pointInWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        }
+        let pointInScrollView = scrollView.convert(pointInWindow, from: nil)
+        guard scrollView.bounds.contains(pointInScrollView) else {
+            if pendingKey != nil || panel?.isVisible == true {
+                if let key = pendingKey ?? currentItem?.key {
+                    rowExited(key: key)
+                }
+            }
+            return
+        }
+
+        if let anchor = hitTestAnchor(atWindowPoint: pointInWindow, in: window) {
+            rowEntered(item: anchor.item, anchorView: anchor)
+        } else if let key = pendingKey ?? currentItem?.key {
+            rowExited(key: key)
+        }
+    }
+
+    private func hitTestAnchor(atScreenPoint screenPoint: NSPoint, in window: NSWindow) -> HoverAnchorView? {
+        let pointInWindow = window.convertPoint(fromScreen: screenPoint)
+        return hitTestAnchor(atWindowPoint: pointInWindow, in: window)
+    }
+
+    private func hitTestAnchor(atWindowPoint pointInWindow: NSPoint, in window: NSWindow) -> HoverAnchorView? {
+        guard let scrollView = observedScrollView, scrollView.window === window else { return nil }
+        let pointInScrollView = scrollView.convert(pointInWindow, from: nil)
+        guard scrollView.bounds.contains(pointInScrollView) else { return nil }
+
+        for anchor in mountedAnchors.allObjects {
+            guard anchor.window === window, !anchor.isHiddenOrHasHiddenAncestor else { continue }
+            let visible = anchor.visibleRect
+            guard !visible.isEmpty else { continue }
+            let localPoint = anchor.convert(pointInWindow, from: nil)
+            if visible.contains(localPoint) {
+                return anchor
+            }
+        }
+        return nil
+    }
+
+    /// After scrolling settles, re-evaluate whichever row now sits under a stationary cursor.
+    private func schedulePostScrollResync() {
+        scrollResyncTask?.cancel()
+        scrollResyncTask = Task { [weak self] in
+            let waitMs = Int((Self.scrollCooldownSeconds * 1000).rounded(.up)) + 20
+            try? await Task.sleep(for: .milliseconds(waitMs))
+            guard !Task.isCancelled, let self else { return }
+            guard ProcessInfo.processInfo.systemUptime >= self.suppressedUntil else { return }
+            guard let window = self.observedScrollView?.window, window.isKeyWindow, window.isVisible else { return }
+            if let anchor = self.hitTestAnchor(atScreenPoint: NSEvent.mouseLocation, in: window) {
+                self.rowEntered(item: anchor.item, anchorView: anchor)
+            }
+        }
     }
 
     // MARK: - Digest Cache & Speculative Fetch
@@ -616,7 +766,7 @@ final class MacSessionHoverPreviewController {
         }
     }
 
-    private func prefetchDigestIfNeeded(for item: MacSessionHoverItem, anchorView: NSView) {
+    private func prefetchDigestIfNeeded(for item: MacSessionHoverItem, anchorView: HoverAnchorView) {
         if let cached = digestCache[item.key], cached.mtime == item.session.mtime {
             return
         }
@@ -659,7 +809,6 @@ final class MacSessionHoverPreviewController {
             )
             self.cacheDigest(built, for: key, mtime: mtime)
 
-            // If this session's panel is already visible, smoothly upgrade its content and height.
             if self.panel?.isVisible == true,
                self.currentItem?.key == key,
                let anchorView = anchorView ?? self.activeAnchorView {
@@ -683,7 +832,7 @@ final class MacSessionHoverPreviewController {
     private func present(
         item: MacSessionHoverItem,
         digest: MacSessionHoverDigest,
-        anchorView: NSView,
+        anchorView: HoverAnchorView,
         in parentWindow: NSWindow
     ) {
         let wasVisible = panel?.isVisible == true
@@ -707,7 +856,7 @@ final class MacSessionHoverPreviewController {
             attachedParentWindow = parentWindow
         }
 
-        installEventMonitor()
+        installDismissMonitor()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if wasVisible {
@@ -742,7 +891,7 @@ final class MacSessionHoverPreviewController {
     private func updateContentIfNeeded(
         item: MacSessionHoverItem,
         digest: MacSessionHoverDigest,
-        anchorView: NSView,
+        anchorView: HoverAnchorView,
         animateFrame: Bool
     ) {
         guard let panel, panel.isVisible, let window = anchorView.window else { return }
@@ -771,7 +920,7 @@ final class MacSessionHoverPreviewController {
         if let panel { return panel }
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 180),
+            contentRect: NSRect(x: 0, y: 0, width: 396, height: 200),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -800,13 +949,11 @@ final class MacSessionHoverPreviewController {
         hostingView.layoutSubtreeIfNeeded()
         let fitting = hostingView.fittingSize
         let width = max(280, ceil(fitting.width))
-        let height = min(460 * (currentItem?.interfaceScale ?? 1), max(64, ceil(fitting.height)))
+        let height = min(500 * (currentItem?.interfaceScale ?? 1), max(64, ceil(fitting.height)))
 
         let rowInWindow = anchorView.convert(anchorView.bounds, to: nil)
         let rowOnScreen = parentWindow.convertToScreen(rowInWindow)
 
-        // Anchor to the trailing edge of the sidebar's scroll view so the card floats
-        // cleanly outside the sidebar and never covers adjacent session rows.
         let sidebarRightX: CGFloat
         if let scrollView = anchorView.enclosingScrollView {
             let svInWindow = scrollView.convert(scrollView.bounds, to: nil)
@@ -829,7 +976,6 @@ final class MacSessionHoverPreviewController {
             originX = max(screenFrame.minX + 8, leftEdge - width - gap)
         }
 
-        // Align the card's top near the hovered row's top, clamped to the window/screen vertical bounds.
         var originY = rowOnScreen.maxY - height + 6
         let minY = max(parentWindow.frame.minY + 12, screenFrame.minY + 12)
         let maxY = min(parentWindow.frame.maxY - 52, screenFrame.maxY - 12) - height
@@ -842,11 +988,13 @@ final class MacSessionHoverPreviewController {
         return NSRect(x: round(originX), y: round(originY), width: width, height: height)
     }
 
-    // MARK: - Scroll & Input Suppression
+    // MARK: - Sidebar Observers & Event Monitors
 
-    private func observeEnvironment(for anchorView: NSView, window: NSWindow) {
+    private func attachSidebarObserversIfNeeded(for anchorView: NSView, window: NSWindow) {
         let scrollView = anchorView.enclosingScrollView
-        if observedScrollView === scrollView && attachedParentWindow === window && !notificationTokens.isEmpty {
+        installPointerMonitorIfNeeded()
+
+        if observedScrollView === scrollView && observedWindow === window && !notificationTokens.isEmpty {
             return
         }
         for token in notificationTokens {
@@ -854,6 +1002,7 @@ final class MacSessionHoverPreviewController {
         }
         notificationTokens.removeAll()
         observedScrollView = scrollView
+        observedWindow = window
 
         let center = NotificationCenter.default
         if let scrollView {
@@ -864,7 +1013,7 @@ final class MacSessionHoverPreviewController {
                     queue: .main
                 ) { [weak self] _ in
                     Task { @MainActor in
-                        self?.suppressForInteraction(cooldown: Self.scrollCooldownSeconds)
+                        self?.suppressForScroll()
                     }
                 }
             )
@@ -875,7 +1024,18 @@ final class MacSessionHoverPreviewController {
                     queue: .main
                 ) { [weak self] _ in
                     Task { @MainActor in
-                        self?.suppressForInteraction(cooldown: Self.scrollCooldownSeconds)
+                        self?.suppressForScroll()
+                    }
+                }
+            )
+            notificationTokens.append(
+                center.addObserver(
+                    forName: NSScrollView.didEndLiveScrollNotification,
+                    object: scrollView,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in
+                        self?.schedulePostScrollResync()
                     }
                 }
             )
@@ -900,34 +1060,68 @@ final class MacSessionHoverPreviewController {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    self?.dismissImmediately()
+                    self?.tearDown()
                 }
             }
         )
     }
 
-    private func installEventMonitor() {
-        guard localEventMonitor == nil else { return }
-        localEventMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+    private func installPointerMonitorIfNeeded() {
+        guard pointerMonitor == nil else { return }
+        pointerMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .scrollWheel]
         ) { [weak self] event in
+            let eventType = event.type
+            let eventWindow = event.window
+            let loc = event.locationInWindow
             Task { @MainActor in
-                let cooldown = event.type == .scrollWheel ? Self.scrollCooldownSeconds : 0.15
-                self?.suppressForInteraction(cooldown: cooldown)
+                guard let self else { return }
+                if eventType == .scrollWheel {
+                    // Only suppress when scrolling inside our sidebar scroll view.
+                    if let scrollView = self.observedScrollView,
+                       let window = scrollView.window,
+                       eventWindow === window {
+                        let pt = scrollView.convert(loc, from: nil)
+                        if scrollView.bounds.contains(pt) {
+                            self.suppressForScroll()
+                        }
+                    }
+                } else {
+                    self.handlePointerMoved(in: eventWindow, locationInWindow: loc)
+                }
             }
             return event
         }
     }
 
-    private func removeEventMonitor() {
-        if let monitor = localEventMonitor {
+    private func removePointerMonitor() {
+        if let monitor = pointerMonitor {
             NSEvent.removeMonitor(monitor)
-            localEventMonitor = nil
+            pointerMonitor = nil
+        }
+    }
+
+    private func installDismissMonitor() {
+        guard dismissMonitor == nil else { return }
+        dismissMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+        ) { [weak self] event in
+            Task { @MainActor in
+                self?.suppressForInteraction(cooldown: 0.15)
+            }
+            return event
+        }
+    }
+
+    private func removeDismissMonitor() {
+        if let monitor = dismissMonitor {
+            NSEvent.removeMonitor(monitor)
+            dismissMonitor = nil
         }
     }
 }
 
-// MARK: - Row Hover Anchor (AppKit NSTrackingArea)
+// MARK: - Row Hover Anchor (Mounted Row Registry)
 
 struct MacSessionRowHoverAnchor: NSViewRepresentable {
     let item: MacSessionHoverItem
@@ -944,84 +1138,37 @@ struct MacSessionRowHoverAnchor: NSViewRepresentable {
     static func dismantleNSView(_ nsView: HoverAnchorView, coordinator: ()) {
         nsView.detach()
     }
+}
 
-    final class HoverAnchorView: NSView {
-        private var item: MacSessionHoverItem
-        private weak var controller: MacSessionHoverPreviewController?
-        private var trackingArea: NSTrackingArea?
-        private var isPointerInside = false
+final class HoverAnchorView: NSView {
+    private(set) var item: MacSessionHoverItem
+    private weak var controller: MacSessionHoverPreviewController?
 
-        init(item: MacSessionHoverItem, controller: MacSessionHoverPreviewController) {
-            self.item = item
-            self.controller = controller
-            super.init(frame: .zero)
-        }
+    init(item: MacSessionHoverItem, controller: MacSessionHoverPreviewController) {
+        self.item = item
+        self.controller = controller
+        super.init(frame: .zero)
+        controller.register(anchor: self)
+    }
 
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
-        func update(item: MacSessionHoverItem, controller: MacSessionHoverPreviewController) {
-            let keyChanged = self.item.key != item.key
-            let oldKey = self.item.key
-            self.item = item
-            self.controller = controller
+    func update(item: MacSessionHoverItem, controller: MacSessionHoverPreviewController) {
+        self.item = item
+        self.controller = controller
+        controller.register(anchor: self)
+    }
 
-            if isPointerInside {
-                if keyChanged {
-                    controller.rowExited(key: oldKey)
-                    controller.rowEntered(item: item, anchorView: self)
-                } else {
-                    controller.rowUpdated(item: item, anchorView: self)
-                }
-            }
-        }
+    func detach() {
+        controller?.unregister(anchor: self)
+        controller = nil
+    }
 
-        func detach() {
-            if isPointerInside {
-                isPointerInside = false
-                controller?.rowExited(key: item.key)
-            }
-            if let trackingArea {
-                removeTrackingArea(trackingArea)
-                self.trackingArea = nil
-            }
-        }
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let trackingArea {
-                removeTrackingArea(trackingArea)
-            }
-            let area = NSTrackingArea(
-                rect: bounds,
-                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                owner: self,
-                userInfo: nil
-            )
-            addTrackingArea(area)
-            trackingArea = area
-        }
-
-        override func mouseEntered(with event: NSEvent) {
-            super.mouseEntered(with: event)
-            isPointerInside = true
-            controller?.rowEntered(item: item, anchorView: self)
-        }
-
-        override func mouseExited(with event: NSEvent) {
-            super.mouseExited(with: event)
-            isPointerInside = false
-            controller?.rowExited(key: item.key)
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            super.viewWillMove(toWindow: newWindow)
-            if newWindow == nil && isPointerInside {
-                isPointerInside = false
-                controller?.rowExited(key: item.key)
-            }
-        }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        controller?.anchorMovedToWindow(self)
     }
 }

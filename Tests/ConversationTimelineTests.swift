@@ -631,6 +631,30 @@ final class ConversationTimelineTests: XCTestCase {
         XCTAssertFalse(store.isAssistantWorking)
     }
 
+    func testChatTimelineRhythmUsesUniformGapBetweenConsecutiveMessages() throws {
+        let items: [ConversationTimelineItem] = [
+            .message(try message(seq: 1, role: "user", text: "第一条用户消息")),
+            .message(try message(seq: 2, role: "user", text: "第二条用户消息")),
+            .message(try message(seq: 3, role: "assistant", text: "第一条助手消息")),
+            .message(try message(seq: 4, role: "assistant", text: "第二条助手消息")),
+            .toolGroup(id: 5, sourceSeqs: [5], tools: [try RemoteJSONDecoder.decode(ToolCall.self, from: tool(id: "t1", name: "read"))]),
+            .toolGroup(id: 6, sourceSeqs: [6], tools: [try RemoteJSONDecoder.decode(ToolCall.self, from: tool(id: "t2", name: "shell"))]),
+            .message(try message(seq: 7, role: "assistant", text: "工具后助手消息")),
+            .message(try message(seq: 8, role: "user", text: "最后用户消息")),
+        ]
+
+        XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 0, in: items), 0)
+        // Consecutive same-speaker bubbles match cross-speaker spacing.
+        XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 1, in: items), Space.sm)
+        XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 2, in: items), Space.sm)
+        XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 3, in: items), Space.sm)
+        // Tool transitions and adjacent tool groups keep their tighter rhythm.
+        XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 4, in: items), Space.xs)
+        XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 5, in: items), 0)
+        XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 6, in: items), Space.xs)
+        XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 7, in: items), Space.sm)
+    }
+
     private func message(
         seq: Int,
         role: String,

@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Vertical rhythm of the conversation: a speaker's consecutive items stay grouped,
-/// and handing over to the other speaker opens the largest gap. The scroll stack
-/// contributes `Space.xs`, so these values are the extra distance on top of it.
+/// Vertical rhythm of the conversation: consecutive message bubbles share one
+/// uniform gap regardless of whether the speaker changed, while adjacent tool
+/// groups stay compact. The scroll stack contributes `Space.xs`, so these
+/// values are the extra distance on top of it.
 enum ChatTimelineRhythm {
     static func leadingGap(
         before index: Int,
@@ -10,21 +11,13 @@ enum ChatTimelineRhythm {
     ) -> CGFloat {
         guard index > 0, index < items.count else { return 0 }
         switch (items[index - 1], items[index]) {
-        case (.message(let previous), .message(let current)):
-            return isSameSpeaker(previous, current) ? 0 : Space.sm
+        case (.message, .message):
+            return Space.sm
         case (.toolGroup, .toolGroup):
             return 0
         default:
             return Space.xs
         }
-    }
-
-    private static func isSameSpeaker(_ lhs: RichMessage, _ rhs: RichMessage) -> Bool {
-        normalizedRole(lhs) == normalizedRole(rhs)
-    }
-
-    private static func normalizedRole(_ message: RichMessage) -> String {
-        message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 }
 
