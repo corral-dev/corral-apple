@@ -51,20 +51,35 @@ final class SessionListStore {
             snapshot: SmartListSnapshot?,
             sessions: [SessionSummary],
             now: TimeInterval = Date().timeIntervalSince1970,
-            allowEmbeddedFallback: Bool = true
+            allowEmbeddedFallback: Bool = true,
+            isDeleted: (String) -> Bool = { _ in false },
+            resolveKey: (String) -> String = { $0 }
         ) -> [Section] {
             var byKey: [String: SessionSummary] = [:]
             byKey.reserveCapacity(sessions.count)
-            for s in sessions where ActiveRuntimeVisibility.isListVisible(s) {
-                byKey[s.key] = s
+            for s in sessions where ActiveRuntimeVisibility.isListVisible(s) && !isDeleted(s.key) {
+                let resolved = resolveKey(s.key)
+                guard !isDeleted(resolved) else { continue }
+                byKey[resolved] = s
+                if resolved != s.key {
+                    byKey[s.key] = s
+                }
             }
-            func resolve(_ members: [SmartListMember], seen: inout Set<String>) -> [SessionSummary] {
+            func resolve(
+                _ members: [SmartListMember],
+                seen: inout Set<String>,
+                allowFallback: Bool
+            ) -> [SessionSummary] {
                 var items: [SessionSummary] = []
                 for m in members {
-                    guard seen.insert(m.key).inserted else { continue }
-                    if let live = byKey[m.key] {
+                    let resolved = resolveKey(m.key)
+                    if isDeleted(m.key) || isDeleted(resolved) || (!m.ref.isEmpty && isDeleted(m.ref)) {
+                        continue
+                    }
+                    guard seen.insert(resolved).inserted else { continue }
+                    if let live = byKey[resolved] ?? byKey[m.key] {
                         items.append(live)
-                    } else if allowEmbeddedFallback {
+                    } else if allowFallback {
                         let fallback = m.fallbackSessionSummary()
                         if ActiveRuntimeVisibility.isListVisible(fallback) {
                             items.append(fallback)
@@ -75,28 +90,33 @@ final class SessionListStore {
             }
 
             guard let snapshot else {
-                let fallback = sessions.filter { ActiveRuntimeVisibility.isListVisible($0) }
+                let fallback = sessions.filter {
+                    ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key))
+                }
                 return fallback.isEmpty ? [] : [.smartFallback(fallback)]
             }
 
             var seen = Set<String>()
             var result: [Section] = []
-            var stagingItems = resolve(snapshot.stagingNew, seen: &seen)
-            let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen)
+            var stagingItems = resolve(snapshot.stagingNew, seen: &seen, allowFallback: false)
+            let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
             var groupSections: [Section] = []
             for group in snapshot.groups {
-                let items = resolve(group.sessions, seen: &seen)
+                let items = resolve(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
                 if !items.isEmpty {
                     groupSections.append(.smartGroup(id: group.id, name: group.name, desc: group.desc, sessions: items))
                 }
             }
-            let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen)
+            let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
 
             for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
+                && !isDeleted(s.key)
+                && !isDeleted(resolveKey(s.key))
                 && s.live
                 && (now - s.mtime) <= optimisticStagingRecencyWindow
             {
-                if seen.insert(s.key).inserted {
+                let resolved = resolveKey(s.key)
+                if seen.insert(resolved).inserted {
                     stagingItems.insert(s, at: 0)
                 }
             }
@@ -106,7 +126,9 @@ final class SessionListStore {
             result.append(contentsOf: groupSections)
             if !fallbackItems.isEmpty { result.append(.smartFallback(fallbackItems)) }
             if result.isEmpty {
-                let fallback = sessions.filter { ActiveRuntimeVisibility.isListVisible($0) }
+                let fallback = sessions.filter {
+                    ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key))
+                }
                 if !fallback.isEmpty { result.append(.smartFallback(fallback)) }
             }
             return result
@@ -389,9 +411,10 @@ final class SessionListStore {
         return found
     }
 
-    /// Deleted on this client; search results must not resurrect it.
+    /// Deleted on this client; search results and smart-list snapshots must not resurrect it.
     func isDeleted(_ key: String) -> Bool {
-        deletedKeys.contains(key) || deletedKeys.contains(resolvedKey(key))
+        _ = metadataEpoch
+        return deletedKeys.contains(key) || deletedKeys.contains(resolvedKey(key))
     }
 
     func rememberOpened(_ session: SessionSummary) {

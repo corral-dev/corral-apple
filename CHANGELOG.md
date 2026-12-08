@@ -6,6 +6,30 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.28 (223) / iPhone 1.0.244 (271)
+
+### English
+
+- Refined Smart Session List group headers across Mac and iPhone: larger bold titles with uniform vertical-bar styling, clearer inter-group spacing, and compact dynamic sizing when stacked in the macOS sticky section dock (fixing capped bottom-dock duplication and iOS sticky divider overlap).
+- Fixed deleted sessions resurrecting in Smart Session List across Mac and iPhone.
+- Included macOS sidebar hover preview teardown fixes and latest `ChatView` stability improvements.
+
+### 简体中文
+
+- 优化 Mac 与 iPhone 端智能分组标题排版：保留统一松绿竖条并加大加粗组名、拉开组间间距，macOS 顶部/底部粘性停靠栏堆叠时自动缩小字号与行高（同时修复底部停靠栏边界重复与 iOS 吸顶双分隔线问题）。
+- 修复 Mac 与 iPhone 端智能会话列表中已删除会话重新出现的问题。
+- 纳入 macOS 侧边栏悬停预览清理修复与最新的 `ChatView` 稳定性改进。
+
+## iPhone 1.0.243 (270)
+
+### English
+
+- Included the latest `ChatView` timeline rendering fixes on iPhone.
+
+### 简体中文
+
+- 为 iPhone 同步纳入最新的 `ChatView` 对话时间线渲染修复。
+
 ## Mac 1.0.27 (222) / iPhone 1.0.242 (269)
 
 ### English

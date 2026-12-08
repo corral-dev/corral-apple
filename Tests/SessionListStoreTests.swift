@@ -1153,4 +1153,89 @@ final class SessionListStoreTests: XCTestCase {
             "migrated locallyReadMtime must prevent stale unread snapshot from resurrecting red dot"
         )
     }
+
+    func testSmartSectionsExcludeDeletedAndAbsentStagingSessions() throws {
+        let store = SessionListStore()
+        let stagingAlive = try session(key: "claude:staging-alive", title: "Alive Staging")
+        let stagingDeleted = try session(key: "claude:staging-deleted", title: "Deleted Staging")
+        let groupedDeleted = try session(key: "codex:grouped-deleted", title: "Deleted Grouped")
+        let groupedAlive = try session(key: "codex:grouped-alive", title: "Alive Grouped")
+
+        store.updateSessions([stagingAlive, stagingDeleted, groupedDeleted, groupedAlive])
+        store.removeSession(key: stagingDeleted.key)
+        store.removeSession(key: groupedDeleted.key)
+
+        let snapshotJSON = """
+        {
+          "schema_version": 1,
+          "revision": 10,
+          "generated_at": 1796700000,
+          "session_ttl_seconds": 129600,
+          "staging_new": [
+            {"key": "claude:staging-alive", "ref": "claude:staging-alive", "title": "Alive Staging", "runtime": "claude", "mtime": 1796700000, "live": true, "attention_kind": "none", "project": "Corral"},
+            {"key": "claude:staging-deleted", "ref": "claude:staging-deleted", "title": "Deleted Staging", "runtime": "claude", "mtime": 1796699990, "live": true, "attention_kind": "none", "project": "Corral"},
+            {"key": "claude:staging-gone-elsewhere", "ref": "claude:staging-gone-elsewhere", "title": "Gone Elsewhere", "runtime": "claude", "mtime": 1796699980, "live": true, "attention_kind": "none", "project": "Corral"}
+          ],
+          "pinned_active": [],
+          "groups": [
+            {
+              "id": "grp_1",
+              "name": "Corral",
+              "desc": "Work",
+              "last_active_at": 1796700000,
+              "session_count": 3,
+              "sessions": [
+                {"key": "codex:grouped-deleted", "ref": "codex:grouped-deleted", "title": "Deleted Grouped", "runtime": "codex", "mtime": 1796699900, "live": false, "attention_kind": "none", "project": "Corral"},
+                {"key": "codex:grouped-alive", "ref": "codex:grouped-alive", "title": "Alive Grouped", "runtime": "codex", "mtime": 1796699800, "live": false, "attention_kind": "none", "project": "Corral"},
+                {"key": "codex:outside-window", "ref": "codex:outside-window", "title": "Outside Window", "runtime": "codex", "mtime": 1796699700, "live": false, "attention_kind": "none", "project": "Corral"}
+              ]
+            }
+          ],
+          "fallback_recent": []
+        }
+        """
+        let snapshot = try JSONDecoder().decode(SmartListSnapshot.self, from: Data(snapshotJSON.utf8))
+
+        // iOS projection
+        let iosSections = SessionListStore.Section.smartSections(
+            snapshot: snapshot,
+            sessions: store.windowSessions,
+            now: 1_796_700_010,
+            allowEmbeddedFallback: true,
+            isDeleted: { store.isDeleted($0) },
+            resolveKey: { store.resolvedKey($0) }
+        )
+        let iosStagingKeys = iosSections.compactMap { section -> [String]? in
+            if case let .smartStagingNew(items) = section { return items.map(\.key) }
+            return nil
+        }.flatMap { $0 }
+        let iosGroupKeys = iosSections.compactMap { section -> [String]? in
+            if case let .smartGroup(_, _, _, items) = section { return items.map(\.key) }
+            return nil
+        }.flatMap { $0 }
+
+        XCTAssertEqual(iosStagingKeys, ["claude:staging-alive"], "Deleted and absent staging_new rows must never resurrect")
+        XCTAssertEqual(iosGroupKeys, ["codex:grouped-alive", "codex:outside-window"], "Deleted grouped row must stay hidden while non-deleted outside-window fallback remains")
+
+        // macOS projection
+        let macSections = DesktopSidebarProjection.smartSections(
+            snapshot: snapshot,
+            sessions: store.windowSessions,
+            layout: .empty,
+            allowEmbeddedFallback: true,
+            isDeleted: { store.isDeleted($0) },
+            resolveKey: { store.resolvedKey($0) }
+        )
+        let macStagingKeys = macSections.compactMap { section -> [String]? in
+            if case .smartStagingNew = section.kind { return section.items.map(\.session.key) }
+            return nil
+        }.flatMap { $0 }
+        let macGroupKeys = macSections.compactMap { section -> [String]? in
+            if case .smartGroup = section.kind { return section.items.map(\.session.key) }
+            return nil
+        }.flatMap { $0 }
+
+        XCTAssertEqual(macStagingKeys, ["claude:staging-alive"])
+        XCTAssertEqual(macGroupKeys, ["codex:grouped-alive", "codex:outside-window"])
+    }
 }

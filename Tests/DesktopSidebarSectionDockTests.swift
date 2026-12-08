@@ -125,4 +125,24 @@ final class DesktopSidebarSectionDockTests: XCTestCase {
         XCTAssertEqual(DesktopSidebarSectionDock.leadingTopSlots(before: "yesterday", in: sections), 2)
         XCTAssertEqual(DesktopSidebarSectionDock.leadingTopSlots(before: "older", in: sections), 3)
     }
+
+    func testCappedBottomDockDoesNotDuplicateInlineHeaderAboveDockEdge() {
+        let sections: [DesktopSidebarSectionDock.SectionMetrics] = [
+            .init(id: "g1", isPinned: false, isToday: false, minY: 0, maxY: 30),
+            .init(id: "g2", isPinned: false, isToday: false, minY: 220, maxY: 250),
+            // Inline header sitting right above the 3-row bottom dock (510..600),
+            // overlapping the dock's top edge by 2pt while 28pt remains visible above it.
+            .init(id: "g3", isPinned: false, isToday: false, minY: 482, maxY: 512),
+            .init(id: "g4", isPinned: false, isToday: false, minY: 540, maxY: 570),
+            .init(id: "g5", isPinned: false, isToday: false, minY: 620, maxY: 650),
+            .init(id: "g6", isPinned: false, isToday: false, minY: 700, maxY: 730),
+        ]
+        let p = DesktopSidebarSectionDock.compute(
+            sections: sections,
+            visibleMinY: 0,
+            viewportHeight: 600,
+            rowHeight: 30
+        )
+        XCTAssertEqual(p.bottomIDs, ["g4", "g5", "g6"])
+    }
 }

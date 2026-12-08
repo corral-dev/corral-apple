@@ -118,53 +118,126 @@ final class MacSidebarSectionDockState {
 /// identically by inline `List` section headers and top/bottom stacked sticky
 /// section headers so scrolling never introduces a second visual style.
 struct MacSidebarSectionHeaderContent: View {
-    enum HeaderStyle {
+    enum HeaderStyle: Equatable {
         case standard
         case smart
+
+        var isSmart: Bool { self == .smart }
     }
 
     let title: String
     let count: Int
     let interfaceScale: CGFloat
     var isHovered: Bool = false
+    var isDocked: Bool = false
     var style: HeaderStyle = .standard
 
     var body: some View {
-        HStack(spacing: (style == .standard ? Space.sm : 6) * interfaceScale) {
-            if style == .smart {
-                RoundedRectangle(cornerRadius: 1.25 * interfaceScale, style: .continuous)
-                    .fill(Palette.accent)
-                    .frame(width: 2.5 * interfaceScale, height: 12 * interfaceScale)
-            }
-            Text(verbatim: title)
-                .font(.system(size: (style == .standard ? 12 : 12.5) * interfaceScale, weight: .semibold))
-                .foregroundStyle(style == .smart ? Palette.inkPrimary : (isHovered ? Palette.inkPrimary : Palette.inkSecondary))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if style == .standard {
-                VStack(spacing: 0) {
-                    Divider()
-                        .overlay(Color(nsColor: .separatorColor).opacity(0.65))
-                }
-                .frame(maxWidth: .infinity)
+        Group {
+            if style.isSmart {
+                smartBody
             } else {
-                Spacer(minLength: 4 * interfaceScale)
+                standardBody
             }
-            Text(verbatim: count.formatted())
-                .font(.system(size: 11 * interfaceScale, weight: style == .standard ? .regular : .medium).monospacedDigit())
-                .foregroundStyle(style == .standard ? (isHovered ? Palette.inkSecondary : Palette.inkTertiary) : Palette.inkSecondary)
-                .fixedSize()
         }
         .textCase(nil)
         .controlSize(.regular)
+        .contentShape(Rectangle())
+    }
+
+    private var standardBody: some View {
+        HStack(spacing: Space.sm * interfaceScale) {
+            Text(verbatim: title)
+                .font(.system(size: 12 * interfaceScale, weight: .semibold))
+                .foregroundStyle(isHovered ? Palette.inkPrimary : Palette.inkSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            VStack(spacing: 0) {
+                Divider()
+                    .overlay(Color(nsColor: .separatorColor).opacity(0.65))
+            }
+            .frame(maxWidth: .infinity)
+            Text(verbatim: count.formatted())
+                .font(.system(size: 11 * interfaceScale, weight: .regular).monospacedDigit())
+                .foregroundStyle(isHovered ? Palette.inkSecondary : Palette.inkTertiary)
+                .fixedSize()
+        }
         .frame(height: MacSidebarMetrics.sectionHeight * interfaceScale)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+    }
+
+    private var smartBody: some View {
+        let barWidth: CGFloat = (isDocked ? 2.5 : 3) * interfaceScale
+        let barHeight: CGFloat = (isDocked ? 11 : 14) * interfaceScale
+        let titleSize: CGFloat = (isDocked ? 12 : 13.5) * interfaceScale
+        let titleWeight: Font.Weight = isDocked ? .semibold : .bold
+        let titleColor: Color = isDocked ? Palette.inkPrimary : Palette.inkHeading
+        let rowHeight: CGFloat = (isDocked ? MacSidebarMetrics.sectionHeight : MacSidebarMetrics.smartSectionHeight) * interfaceScale
+
+        return HStack(spacing: (isDocked ? 6 : 7) * interfaceScale) {
+            RoundedRectangle(cornerRadius: barWidth * 0.5, style: .continuous)
+                .fill(Palette.accent)
+                .frame(width: barWidth, height: barHeight)
+            Text(verbatim: title)
+                .font(.system(size: titleSize, weight: titleWeight))
+                .foregroundStyle(titleColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 6 * interfaceScale)
+            Text(verbatim: count.formatted())
+                .font(.system(size: (isDocked ? 11 : 11.5) * interfaceScale, weight: .medium).monospacedDigit())
+                .foregroundStyle(isDocked ? Palette.inkTertiary : Palette.inkSecondary)
+                .fixedSize()
+        }
+        .frame(height: rowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Interactive inline section header button carrying its own hover state and
+/// optional top inter-group spacing + hairline separator for smart sections.
+struct MacSidebarInlineSectionHeader: View {
+    let title: String
+    let count: Int
+    let interfaceScale: CGFloat
+    let style: MacSidebarSectionHeaderContent.HeaderStyle
+    var showsTopSeparator: Bool = false
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if showsTopSeparator {
+                Divider()
+                    .overlay(Color(nsColor: .separatorColor).opacity(0.65))
+                    .padding(.top, 8 * interfaceScale)
+                    .padding(.bottom, 6 * interfaceScale)
+                    .padding(.trailing, 14)
+            }
+            Button(action: action) {
+                MacSidebarSectionHeaderContent(
+                    title: title,
+                    count: count,
+                    interfaceScale: interfaceScale,
+                    isHovered: isHovered,
+                    isDocked: false,
+                    style: style
+                )
+                // Native headers extend 14 pt beyond session content, independent of text zoom.
+                .padding(.trailing, 14)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+        }
     }
 }
 
 /// Vertical stack of clickable sticky section headers overlaid at the top or
-/// bottom edge of `MacSidebar`, reusing `MacSidebarSectionHeaderContent` verbatim.
+/// bottom edge of `MacSidebar`, reusing `MacSidebarSectionHeaderContent` verbatim
+/// with compact docked typography when stacked.
 struct MacSidebarSectionDockStack: View {
     enum Edge { case top, bottom }
 
@@ -186,7 +259,7 @@ struct MacSidebarSectionDockStack: View {
                     DockRow(
                         title: title(section),
                         count: section.items.count,
-                        style: headerStyle(for: section.kind),
+                        style: Self.headerStyle(for: section.kind),
                         interfaceScale: interfaceScale,
                         action: { onJump(section) }
                     )
@@ -200,7 +273,7 @@ struct MacSidebarSectionDockStack: View {
         }
     }
 
-    private func headerStyle(for kind: DesktopSidebarProjection.Section.Kind) -> MacSidebarSectionHeaderContent.HeaderStyle {
+    static func headerStyle(for kind: DesktopSidebarProjection.Section.Kind) -> MacSidebarSectionHeaderContent.HeaderStyle {
         switch kind {
         case .smartGroup, .smartStagingNew, .smartPinnedActive, .smartFallback: .smart
         case .pinned, .bucket: .standard
@@ -223,6 +296,7 @@ struct MacSidebarSectionDockStack: View {
                     count: count,
                     interfaceScale: interfaceScale,
                     isHovered: isHovered,
+                    isDocked: true,
                     style: style
                 )
                 .padding(.leading, Space.md * interfaceScale)

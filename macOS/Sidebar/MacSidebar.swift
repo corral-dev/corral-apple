@@ -407,17 +407,14 @@ struct MacSidebar: View {
                         .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 2, trailing: 10))
                     }
                 } header: {
-                    Button { toggleSection(section) } label: {
-                        MacSidebarSectionHeaderContent(
-                            title: title(for: section),
-                            count: section.items.count,
-                            interfaceScale: interfaceScale,
-                            style: headerStyle(for: section)
-                        )
-                        // Native headers extend 14 pt beyond session content, independent of text zoom.
-                        .padding(.trailing, 14)
-                    }
-                    .buttonStyle(.plain)
+                    MacSidebarInlineSectionHeader(
+                        title: title(for: section),
+                        count: section.items.count,
+                        interfaceScale: interfaceScale,
+                        style: headerStyle(for: section),
+                        showsTopSeparator: isSmartModeActive && section.id != sections.first?.id,
+                        action: { toggleSection(section) }
+                    )
                     .help(sectionHelp(for: section))
                     .contextMenu {
                         if isSmartModeActive {
@@ -545,7 +542,7 @@ struct MacSidebar: View {
             }
         }
         .environment(\.defaultMinListRowHeight, MacSidebarMetrics.compactRowHeight * interfaceScale)
-        .environment(\.defaultMinListHeaderHeight, MacSidebarMetrics.sectionHeight * interfaceScale)
+        .environment(\.defaultMinListHeaderHeight, (isSmartModeActive ? MacSidebarMetrics.smartSectionHeight : MacSidebarMetrics.sectionHeight) * interfaceScale)
         // Keep scrolling rows legible beneath the native search and machine bars.
         .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
         #if DEBUG
@@ -883,7 +880,9 @@ struct MacSidebar: View {
                 snapshot: smartListFeed?.snapshot,
                 sessions: scoped,
                 layout: sidebarLayout,
-                allowEmbeddedFallback: !hasActiveScope
+                allowEmbeddedFallback: !hasActiveScope,
+                isDeleted: { feed.listStore.isDeleted($0) },
+                resolveKey: { feed.listStore.resolvedKey($0) }
             )
         }
         return orderBox.projection.sections(
@@ -1017,10 +1016,7 @@ struct MacSidebar: View {
     }
 
     private func headerStyle(for section: DesktopSidebarProjection.Section) -> MacSidebarSectionHeaderContent.HeaderStyle {
-        switch section.kind {
-        case .smartGroup, .smartStagingNew, .smartPinnedActive, .smartFallback: .smart
-        case .pinned, .bucket: .standard
-        }
+        MacSidebarSectionDockStack.headerStyle(for: section.kind)
     }
 
     private func expansion(

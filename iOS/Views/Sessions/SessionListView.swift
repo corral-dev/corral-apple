@@ -256,7 +256,7 @@ struct SessionListView: View {
                 .scrollContentBackground(.hidden)
                 .contentMargins(.top, Space.sm, for: .scrollContent)
                 .contentMargins(.bottom, searchBarClearance, for: .scrollContent)
-                .listSectionSpacing(Space.sm)
+                .listSectionSpacing(isSmartModeActive ? Space.md : Space.sm)
                 .environment(\.defaultMinListHeaderHeight, SessionListLayout.sectionHeaderHeight)
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable {
@@ -817,7 +817,9 @@ struct SessionListView: View {
             return SessionListStore.Section.smartSections(
                 snapshot: smartListFeed?.snapshot,
                 sessions: scoped,
-                allowEmbeddedFallback: !hasActiveScope
+                allowEmbeddedFallback: !hasActiveScope,
+                isDeleted: { listStore.isDeleted($0) },
+                resolveKey: { listStore.resolvedKey($0) }
             )
         }
         return quickFilter.apply(
@@ -1005,19 +1007,34 @@ struct SessionListView: View {
             case .waiting, .pinned, .today, .yesterday, .earlier: return false
             }
         }()
-        let label = HStack(alignment: .center, spacing: isSmartSection ? 6 : Space.xs) {
+        let label = Group {
             if isSmartSection {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(Palette.accent)
-                    .frame(width: 3, height: 13)
+                HStack(alignment: .center, spacing: 7) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(Palette.accent)
+                        .frame(width: 3, height: 15)
+                    Text(verbatim: title)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Palette.inkHeading)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(count)
+                        .font(Typography.sessionMeta)
+                        .foregroundStyle(Palette.inkTertiary)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+            } else {
+                HStack(alignment: .center, spacing: Space.xs) {
+                    Text(title)
+                        .font(Typography.sectionHeader)
+                        .foregroundStyle(Palette.inkSecondary)
+                    Text(count)
+                        .font(Typography.sessionMeta)
+                        .foregroundStyle(Palette.inkTertiary)
+                        .monospacedDigit()
+                }
             }
-            Text(title)
-                .font(isSmartSection ? .subheadline.weight(.semibold) : Typography.sectionHeader)
-                .foregroundStyle(isSmartSection ? Palette.inkPrimary : Palette.inkSecondary)
-            Text(count)
-                .font(Typography.sessionMeta)
-                .foregroundStyle(Palette.inkTertiary)
-                .monospacedDigit()
         }
         if section.id != "waiting" {
             let expansion = Binding(

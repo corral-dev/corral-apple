@@ -76,7 +76,9 @@ nonisolated enum DesktopSidebarSectionDock {
                     break
                 }
                 if m >= botLimit {
-                    botIDs = Array(below.prefix(botLimit)).map(\.id)
+                    let coveredTop = visibleMaxY - Double(botLimit) * rowHeight - 0.5
+                    let covered = candidates.filter { $0.minY >= coveredTop }
+                    botIDs = Array(covered.prefix(botLimit)).map(\.id)
                     break
                 }
                 m += 1

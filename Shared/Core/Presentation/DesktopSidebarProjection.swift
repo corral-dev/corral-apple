@@ -182,12 +182,19 @@ enum DesktopSidebarProjection {
         snapshot: SmartListSnapshot?,
         sessions: [SessionSummary],
         layout: DesktopLayout,
-        allowEmbeddedFallback: Bool = true
+        allowEmbeddedFallback: Bool = true,
+        isDeleted: (String) -> Bool = { _ in false },
+        resolveKey: (String) -> String = { $0 }
     ) -> [Section] {
         var byKey: [String: SessionSummary] = [:]
         byKey.reserveCapacity(sessions.count)
-        for s in sessions where ActiveRuntimeVisibility.isListVisible(s) {
-            byKey[s.key] = s
+        for s in sessions where ActiveRuntimeVisibility.isListVisible(s) && !isDeleted(s.key) {
+            let resolved = resolveKey(s.key)
+            guard !isDeleted(resolved) else { continue }
+            byKey[resolved] = s
+            if resolved != s.key {
+                byKey[s.key] = s
+            }
         }
         var splitByKey: [String: DesktopGroup] = [:]
         for group in layout.groups {
@@ -195,16 +202,24 @@ enum DesktopSidebarProjection {
                 splitByKey[member] = group
             }
         }
-        func resolve(_ members: [SmartListMember], seen: inout Set<String>) -> [Item] {
+        func resolve(
+            _ members: [SmartListMember],
+            seen: inout Set<String>,
+            allowFallback: Bool
+        ) -> [Item] {
             var items: [Item] = []
             for m in members {
-                guard seen.insert(m.key).inserted else { continue }
-                if let live = byKey[m.key] {
-                    items.append(Item(session: live, split: splitByKey[m.key]))
-                } else if allowEmbeddedFallback {
+                let resolved = resolveKey(m.key)
+                if isDeleted(m.key) || isDeleted(resolved) || (!m.ref.isEmpty && isDeleted(m.ref)) {
+                    continue
+                }
+                guard seen.insert(resolved).inserted else { continue }
+                if let live = byKey[resolved] ?? byKey[m.key] {
+                    items.append(Item(session: live, split: splitByKey[live.key] ?? splitByKey[resolved] ?? splitByKey[m.key]))
+                } else if allowFallback {
                     let fallback = m.fallbackSessionSummary()
                     if ActiveRuntimeVisibility.isListVisible(fallback) {
-                        items.append(Item(session: fallback, split: splitByKey[m.key]))
+                        items.append(Item(session: fallback, split: splitByKey[resolved] ?? splitByKey[m.key]))
                     }
                 }
             }
@@ -213,7 +228,7 @@ enum DesktopSidebarProjection {
 
         guard let snapshot else {
             let fallback = sessions
-                .filter { ActiveRuntimeVisibility.isListVisible($0) }
+                .filter { ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key)) }
                 .map { Item(session: $0, split: splitByKey[$0.key]) }
             return fallback.isEmpty ? [] : [Section(kind: .smartFallback, items: fallback)]
         }
@@ -221,11 +236,11 @@ enum DesktopSidebarProjection {
         var seen = Set<String>()
         var result: [Section] = []
 
-        var stagingItems = resolve(snapshot.stagingNew, seen: &seen)
-        let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen)
+        var stagingItems = resolve(snapshot.stagingNew, seen: &seen, allowFallback: false)
+        let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
         var groupSections: [Section] = []
         for group in snapshot.groups {
-            let groupItems = resolve(group.sessions, seen: &seen)
+            let groupItems = resolve(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
             if !groupItems.isEmpty {
                 groupSections.append(Section(
                     kind: .smartGroup(id: group.id, name: group.name, desc: group.desc),
@@ -233,17 +248,20 @@ enum DesktopSidebarProjection {
                 ))
             }
         }
-        let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen)
+        let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
 
         // Surface any newly created live session immediately (0ms) even before the next smartlist poll,
         // while excluding stale live sessions outside the smartlist window.
         let nowTs = Date().timeIntervalSince1970
         for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
+            && !isDeleted(s.key)
+            && !isDeleted(resolveKey(s.key))
             && s.live
             && (nowTs - s.mtime) <= SessionListStore.Section.optimisticStagingRecencyWindow
         {
-            if seen.insert(s.key).inserted {
-                stagingItems.insert(Item(session: s, split: splitByKey[s.key]), at: 0)
+            let resolved = resolveKey(s.key)
+            if seen.insert(resolved).inserted {
+                stagingItems.insert(Item(session: s, split: splitByKey[s.key] ?? splitByKey[resolved]), at: 0)
             }
         }
 
@@ -260,7 +278,7 @@ enum DesktopSidebarProjection {
 
         if result.isEmpty {
             let fallback = sessions
-                .filter { ActiveRuntimeVisibility.isListVisible($0) }
+                .filter { ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key)) }
                 .map { Item(session: $0, split: splitByKey[$0.key]) }
             if !fallback.isEmpty {
                 result.append(Section(kind: .smartFallback, items: fallback))

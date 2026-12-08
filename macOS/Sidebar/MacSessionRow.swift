@@ -203,6 +203,7 @@ enum MacSidebarMetrics {
     static let rowHeight: CGFloat = 60
     static let compactRowHeight: CGFloat = 32
     static let sectionHeight: CGFloat = 24
+    static let smartSectionHeight: CGFloat = 28
     static let filterHeight: CGFloat = 28
     static let sidebarFilterHeight: CGFloat = 28
 

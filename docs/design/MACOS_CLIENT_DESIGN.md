@@ -1261,4 +1261,14 @@ Replaced the raw macOS system `.help(tooltip(preview:))` on `MacSessionRow` (~1�
 - **Visual craft & breathing room (`MacSessionHoverCardView`):** Borderless native macOS 26 `.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))` (`reduceTransparency` fallback), `396 pt` width (`maxHeight: 500 pt`), `18 × 16 pt` outer padding, `6 pt` title-to-metadata gap, `12 pt` section gap, `6 pt` intra-turn / `14 pt` inter-turn spacing, and `3.5 pt` line spacing. User prompts use full-width inline `#1 ` / `#k ` monospaced prefixes in Corral's Pine green (`Palette.sessionProject(selected: false)`, `12 pt` medium); assistant replies use full-width neutral `Palette.inkPrimary` (`12 pt` regular).
 - **Scope:** Mac-only (`iPhone` has no pointer hover; `TUI` has no floating panel). Verified via `check_localizations.py` (936 usages), `xcodegen generate` + `CorralMac` Debug build, and `macos-deliver` live visual iteration on `/Applications/Corral.app` (`1.0.25 (220)`).
 
+## Smart group header visual hierarchy (owner request, 2026-12-08)
+
+To separate adjacent smart-list groups clearly and make group names immediately scannable while preserving Corral's original minimal vertical-accent-bar aesthetic (owner direction 2026-12-08):
+
+- **Vertical accent bar + uniform style across every smart section (no title-string parsing, no per-section styling):** Keep the original Pine vertical bar (`Palette.accent`) and render every smart section (`.smartGroup`, `.smartStagingNew`, `.smartPinnedActive`, `.smartFallback`) with the exact same visual style and uniform single-string title — never split or restyle based on `" · "` and never mute or differentiate `.smartFallback`. No boxes, fills, borders, or count capsules.
+- **Dynamic type scale (inline vs. stacked dock):**
+  - *Inline section headers (`MacSidebarInlineSectionHeader`)* step up in weight and size (`13.5 pt` bold `Palette.inkHeading`, `3 × 14 pt` vertical bar, `28 pt` row height) so group titles stand out clearly from `14 pt` regular session rows, with generous top spacing and a subtle hairline separator (`14 pt` top clearance) before non-first groups to visually separate adjacent groups.
+  - *Sticky stacked dock headers (`MacSidebarSectionDockStack`)* dynamically shrink (`12 pt` semibold `Palette.inkPrimary`, `2.5 × 11 pt` vertical bar, `24 pt` row height) so stacked top/bottom navigation bars stay compact and distinct from the active inline section header.
+- **Cross-client scope:** Applied to Mac (`MacSidebarSectionDock.swift`, `MacSidebar.swift`, `MacSessionRow.swift`) and iOS (`iOS/Views/Sessions/SessionListView.swift`, keeping the vertical bar, uniform bold `15 pt` title, and generous inter-section spacing). TUI has no smart-list grouping UI.
+
 <!-- 该文档整理/压缩于 2026-12-06 -->
