@@ -43,7 +43,15 @@ EOF
 }
 
 generate_project() {
-  xcodegen generate
+  local spec="${XCODEGEN_SPEC:-}"
+  if [[ -z "$spec" ]]; then
+    if [[ -f "project.pro.yml" ]]; then
+      spec="project.pro.yml"
+    else
+      spec="project.yml"
+    fi
+  fi
+  xcodegen generate --spec "$spec"
 }
 
 is_simulator_destination() {

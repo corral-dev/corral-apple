@@ -54,8 +54,12 @@ struct MacPaneView: View {
         store?.userPrompts ?? []
     }
 
+    private var cardReserve: CGFloat {
+        MacPromptsCard.reserve(for: workspace.promptsCardDefaultWidth ?? MacPromptsCard.width)
+    }
+
     private var cardBesideThreshold: CGFloat {
-        (MacPromptsCard.reserve + MacPromptsCard.minimumReadingWidth) * interfaceScale
+        (cardReserve + MacPromptsCard.minimumReadingWidth) * interfaceScale
     }
 
     /// Only this threshold affects the rest of the pane. The overlay reads its
@@ -81,17 +85,26 @@ struct MacPaneView: View {
         if !prompts.isEmpty {
             if cardOpen {
                 let fitsBeside = cardFitsBeside
-                MacPromptsCardViewport(fitsBeside: fitsBeside) { size in
+                MacPromptsCardViewport(
+                    fitsBeside: fitsBeside,
+                    preferredWidth: workspace.promptsCardDefaultWidth,
+                    preferredHeight: workspace.promptsCardDefaultHeight
+                ) { layout in
                     MacPromptsCard(
                         prompts: prompts,
                         isOpen: promptsCardBinding,
-                        width: size.width,
+                        width: layout.width,
                         overContent: !fitsBeside,
                         onTerminal: mode == .terminal,
-                        maxListHeight: size.height,
+                        maxListHeight: layout.maxListHeight,
+                        explicitHeight: layout.explicitHeight,
+                        maxResizeWidth: layout.maxResizeWidth,
+                        maxResizeHeight: layout.maxResizeHeight,
                         status: mode == .terminal ? promptStatus : nil,
                         onSelect: selectPrompt,
-                        onJumpLatest: jumpToLatest
+                        onJumpLatest: jumpToLatest,
+                        onCommitWidth: { workspace.setPromptsCardDefaultWidth($0) },
+                        onCommitHeight: { workspace.setPromptsCardDefaultHeight($0) }
                     )
                     .interfacePadding(.top, Space.md)
                     .interfacePadding(.trailing, Space.md)
@@ -207,7 +220,7 @@ struct MacPaneView: View {
                     // buttons use withAnimation). A split change that makes the card
                     // stop fitting must not interpolate the reading width: that
                     // reflowed every visible message on every frame of the change.
-                    .interfacePadding(.trailing, reservesCardMargin ? MacPromptsCard.reserve : 0)
+                    .interfacePadding(.trailing, reservesCardMargin ? cardReserve : 0)
                     .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
                     // The strip behind the floating card is pane background too:
                     // terminal keeps its emulator black, chat keeps grouped gray.
@@ -216,13 +229,20 @@ struct MacPaneView: View {
                     .onGeometryChange(for: Bool.self) { $0.size.width >= threshold } action: { fits in
                         if fits != cardFitsBeside { measuredCardFit = fits }
                     }
+                    .onChange(of: threshold) { _, nextThreshold in
+                        let paneWidth = workspace.paneFrames[session.key]?.width ?? retainedPaneWidth
+                        if paneWidth > 0 {
+                            let fits = paneWidth >= nextThreshold
+                            if fits != cardFitsBeside { measuredCardFit = fits }
+                        }
+                    }
             }
             MacPaneHeader(
                 session: session,
                 isFocused: false,
                 focusSignal: workspace.paneSignal(for: session.key),
                 allowsClose: allowsClose,
-                cardReserve: showingWorkflowID == nil && reservesCardMargin ? MacPromptsCard.reserve : 0,
+                cardReserve: showingWorkflowID == nil && reservesCardMargin ? cardReserve : 0,
                 attachedWorkflows: sessionWorkflows,
                 showingWorkflowID: $showingWorkflowID,
                 onSelectWorkflow: { showingWorkflowID = $0 }

@@ -9,6 +9,7 @@ struct HostPluginsView: View {
     @State private var hapticScope = HapticScope()
     @State private var removeTarget: HostPluginItem?
     @State private var purgeDataOnRemove = false
+    @State private var showVoiceSettings = false
 
     init(host: HostInfo) {
         self.host = host
@@ -86,6 +87,9 @@ struct HostPluginsView: View {
         .onDisappear {
             feed.deactivate()
         }
+        .sheet(isPresented: $showVoiceSettings) {
+            VoiceInputPluginRegistry.shared.plugin.makeSettingsSheet()
+        }
         .sheet(item: $removeTarget) { plugin in
             NavigationStack {
                 Form {
@@ -122,7 +126,10 @@ struct HostPluginsView: View {
     @ViewBuilder
     private func readySections(snapshot: HostPluginsSnapshot) -> some View {
         Section {
-            if snapshot.plugins.isEmpty {
+            if VoiceInputPluginRegistry.shared.isAvailable {
+                voiceClientPluginRow
+            }
+            if snapshot.plugins.isEmpty && !VoiceInputPluginRegistry.shared.isAvailable {
                 Text("plugins.empty")
                     .foregroundStyle(.secondary)
             } else {
@@ -173,6 +180,51 @@ struct HostPluginsView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var voiceClientPluginRow: some View {
+        let plugin = VoiceInputPluginRegistry.shared.plugin
+        HStack(spacing: 12) {
+            Button {
+                showVoiceSettings = true
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(verbatim: plugin.name)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.primary)
+                        if !plugin.version.isEmpty {
+                            Text(verbatim: "v\(plugin.version)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("voice.plugin.badge_pro")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(plugin.isEntitled ? Palette.accent : .secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule().fill((plugin.isEntitled ? Palette.accent : Color.secondary).opacity(0.14))
+                            )
+                    }
+                    Text("voice.plugin.description")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: plugin.statusSummary)
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 8)
+            Toggle("", isOn: Binding(
+                get: { plugin.isUserEnabled },
+                set: { plugin.isUserEnabled = $0 }
+            ))
+            .labelsHidden()
+            .accessibilityLabel(Text(verbatim: plugin.name))
         }
     }
 

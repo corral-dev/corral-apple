@@ -1251,6 +1251,10 @@ enum ChatMarkdownDecorator {
             let nsRange = NSRange(run.range, in: source)
             guard nsRange.length > 0, NSMaxRange(nsRange) <= fullLength else { continue }
 
+            if let mathPayload = run.chatMathExpression {
+                mutable.addAttribute(.chatMathExpression, value: mathPayload, range: nsRange)
+            }
+
             var isCodeBlock = false
             var isTableCell = false
             var codeBlockID: Int?

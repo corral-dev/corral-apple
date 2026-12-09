@@ -27,6 +27,10 @@ struct MacRootView: View {
     @State private var showSearch = false
     @State private var showQuotas = false
     @State private var pairingError: String?
+    @State private var terminalVoiceActive = false
+    @State private var terminalVoiceSnapshot = VoiceInputSnapshot()
+    @State private var terminalVoiceTargetKey: String?
+    @State private var showVoiceSetupSheet = false
     /// Non-observed bridge to the isolated `@SceneStorage` owner so persisting
     /// panes after a session switch never re-evaluates `NavigationSplitView`.
     @State private var panesPersistence = ScenePanesBridge()
@@ -324,6 +328,7 @@ struct MacRootView: View {
         .onChange(of: commands.searchRequest) { _, _ in showSearch = true }
         .onChange(of: commands.openInSplitRequest) { _, _ in openSelectionInSplit() }
         .onChange(of: commands.restartRequest) { _, _ in restartFocusedSession() }
+        .onChange(of: commands.toggleVoiceInputRequest) { _, _ in toggleVoiceInput() }
         .onChange(of: commands.backRequest) { _, _ in Task { await workspace.navigateHistory(by: -1) } }
         .onChange(of: commands.forwardRequest) { _, _ in Task { await workspace.navigateHistory(by: 1) } }
         .onChange(of: commands.closePaneRequest) { _, _ in
@@ -401,11 +406,31 @@ struct MacRootView: View {
                 MacQuotasSheet(host: host)
             }
         }
+        .sheet(isPresented: $showVoiceSetupSheet) {
+            VoiceInputPluginRegistry.shared.plugin.makeSettingsSheet()
+                .modifier(MacZoomContent())
+        }
     }
 
     @ViewBuilder
     private var detail: some View {
         detailContent
+            .overlay(alignment: .bottom) {
+                if terminalVoiceActive {
+                    MacTerminalVoiceOverlay(
+                        snapshot: terminalVoiceSnapshot,
+                        onCommitStop: {
+                            VoiceInputPluginRegistry.shared.plugin.stopDictation()
+                        },
+                        onCancel: {
+                            VoiceInputPluginRegistry.shared.plugin.cancelDictation()
+                            terminalVoiceActive = false
+                            terminalVoiceTargetKey = nil
+                            terminalVoiceSnapshot = VoiceInputSnapshot()
+                        }
+                    )
+                }
+            }
             .confirmationDialog(
                 deleteTitle,
                 isPresented: Binding(
@@ -462,6 +487,53 @@ struct MacRootView: View {
                 )
                 .opacity(showNewSession || showSearch || showQuotas ? 0 : 1)
             }
+    }
+
+    private func toggleVoiceInput() {
+        let registry = VoiceInputPluginRegistry.shared
+        guard registry.isEnabled else { return }
+
+        if terminalVoiceActive {
+            registry.plugin.stopDictation()
+            return
+        }
+
+        guard let focusedKey = workspace.focusedKey else { return }
+        let isTerminalTarget = ProjectShell.isShellKey(focusedKey) || focusedAgentPaneMode == .terminal
+
+        if !isTerminalTarget {
+            registry.composerToggleRequest += 1
+            return
+        }
+
+        let plugin = registry.plugin
+        guard plugin.isEntitled else {
+            showVoiceSetupSheet = true
+            return
+        }
+
+        terminalVoiceTargetKey = focusedKey
+        terminalVoiceActive = true
+        terminalVoiceSnapshot = VoiceInputSnapshot(phase: .connecting)
+        plugin.startDictation(
+            contextSummary: nil,
+            onChange: { snap in
+                terminalVoiceSnapshot = snap
+            },
+            onCommit: { finalText in
+                let targetKey = terminalVoiceTargetKey ?? workspace.focusedKey
+                terminalVoiceActive = false
+                terminalVoiceTargetKey = nil
+                terminalVoiceSnapshot = VoiceInputSnapshot()
+                guard !finalText.isEmpty,
+                      let key = targetKey,
+                      let terminal = workspace.terminals.terminal(for: key, client: appModel.client) else {
+                    return
+                }
+                let bytes = Array(finalText.utf8)
+                terminal.stream.input.send(ArraySlice(bytes))
+            }
+        )
     }
 
     private var focusedAgentPaneMode: MacWorkspace.PaneMode? {

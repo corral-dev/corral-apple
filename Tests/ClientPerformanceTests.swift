@@ -201,23 +201,28 @@ final class ClientPerformanceTests: XCTestCase {
     }
 
     func testBenchmarkSinglePassSessionsDecode() throws {
+        var sessions: [[String: Any]] = []
+        sessions.reserveCapacity(200)
+        for i in 0..<200 {
+            let attn: String = i < 5 ? "waiting" : "none"
+            let mark: String = i < 5 ? "waiting" : ""
+            var row: [String: Any] = [:]
+            row["key"] = "codex:bench-\(i)"
+            row["runtime"] = "codex"
+            row["title"] = "Benchmark Session \(i)"
+            row["cwd"] = "/work/repo-\(i % 5)"
+            row["mtime"] = 1_791_097_200.0 - Double(i) * 60.0
+            row["live"] = i < 3
+            row["attention"] = attn
+            row["marker"] = mark
+            sessions.append(row)
+        }
         let raw = try WireMessage.dumps(WireMessage.response(
             id: 1,
             data: [
                 "version": "v100",
                 "unchanged": false,
-                "sessions": (0..<200).map { i in
-                    [
-                        "key": "codex:bench-\(i)",
-                        "runtime": "codex",
-                        "title": "Benchmark Session \(i)",
-                        "cwd": "/work/repo-\(i % 5)",
-                        "mtime": 1_791_097_200.0 - Double(i) * 60,
-                        "live": i < 3,
-                        "attention": i < 5 ? "waiting" : "none",
-                        "marker": i < 5 ? "waiting" : "",
-                    ] as [String: Any]
-                },
+                "sessions": sessions,
             ]
         ))
 

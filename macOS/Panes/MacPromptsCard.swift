@@ -1,39 +1,102 @@
 import AppKit
 import SwiftUI
 
+/// Resolved scaled dimensions and drag bounds for `MacPromptsCard` inside its pane.
+struct MacPromptsCardLayout: Equatable {
+    let width: CGFloat
+    let maxListHeight: CGFloat
+    let explicitHeight: CGFloat?
+    let maxResizeWidth: CGFloat
+    let maxResizeHeight: CGFloat
+}
+
 /// Observe the card's actual limits inside the overlay. Once its width is
 /// capped, a divider step can reposition it without publishing new card size.
 struct MacPromptsCardViewport<Content: View>: View {
     @Environment(\.interfaceScale) private var interfaceScale
-    @State private var limits: CGSize = .zero
+    @State private var paneSize: CGSize = .zero
     let fitsBeside: Bool
-    @ViewBuilder let content: (CGSize) -> Content
+    var preferredWidth: CGFloat? = nil
+    var preferredHeight: CGFloat? = nil
+    @ViewBuilder let content: (MacPromptsCardLayout) -> Content
+
+    private var layout: MacPromptsCardLayout {
+        Self.resolveLayout(
+            paneSize: paneSize,
+            fitsBeside: fitsBeside,
+            interfaceScale: interfaceScale,
+            preferredWidth: preferredWidth,
+            preferredHeight: preferredHeight
+        )
+    }
+
+    static func resolveLayout(
+        paneSize: CGSize,
+        fitsBeside: Bool,
+        interfaceScale: CGFloat,
+        preferredWidth: CGFloat?,
+        preferredHeight: CGFloat?
+    ) -> MacPromptsCardLayout {
+        let margin = Space.md * 2 * interfaceScale
+        let minScaledWidth = MacPromptsCard.minWidth * interfaceScale
+        let maxScaledWidth = MacPromptsCard.maxWidth * interfaceScale
+        let minScaledHeight = MacPromptsCard.minHeight * interfaceScale
+        let maxScaledHeight = MacPromptsCard.maxHeight * interfaceScale
+
+        let availableWidth = max(0, paneSize.width - margin)
+        let availableHeight = max(0, paneSize.height - margin)
+        let maxResizeWidth = min(maxScaledWidth, availableWidth)
+        let maxResizeHeight = max(minScaledHeight, min(maxScaledHeight, availableHeight))
+
+        let width: CGFloat
+        if let preferredWidth {
+            let target = min(max(preferredWidth, MacPromptsCard.minWidth), MacPromptsCard.maxWidth) * interfaceScale
+            let rawWidth = max(0, min(target, maxResizeWidth))
+            width = rawWidth == target ? target : (rawWidth / 4).rounded(.down) * 4
+        } else {
+            let full = MacPromptsCard.width * interfaceScale
+            let minimum = MacPromptsCard.overContentMinimumWidth * interfaceScale
+            let widthFraction = MacPromptsCard.overContentWidthFraction
+            let preferred = fitsBeside ? full : max(minimum, paneSize.width * widthFraction)
+            let rawWidth = max(0, min(full, preferred, availableWidth))
+            width = rawWidth == full ? full : (rawWidth / 4).rounded(.down) * 4
+        }
+
+        let heightFraction = fitsBeside ? 0.7 : MacPromptsCard.overContentHeightFraction
+        let rawListHeight = max(120, paneSize.height * heightFraction - 56)
+        let maxListHeight = max(120, (rawListHeight / 4).rounded(.down) * 4)
+
+        let explicitHeight: CGFloat? = preferredHeight.map { pref in
+            let target = min(max(pref, MacPromptsCard.minHeight), MacPromptsCard.maxHeight) * interfaceScale
+            return max(minScaledHeight, min(target, maxResizeHeight))
+        }
+
+        return MacPromptsCardLayout(
+            width: width,
+            maxListHeight: maxListHeight,
+            explicitHeight: explicitHeight,
+            maxResizeWidth: max(minScaledWidth, maxResizeWidth),
+            maxResizeHeight: maxResizeHeight
+        )
+    }
 
     var body: some View {
-        let full = MacPromptsCard.width * interfaceScale
-        let margin = Space.md * 2 * interfaceScale
-        let minimum = MacPromptsCard.overContentMinimumWidth * interfaceScale
-        let widthFraction = MacPromptsCard.overContentWidthFraction
-        let heightFraction = fitsBeside ? 0.7 : MacPromptsCard.overContentHeightFraction
-        let beside = fitsBeside
+        let resolved = layout
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onGeometryChange(for: CGSize.self) { geometry in
-                let size = geometry.size
-                let preferred = beside ? full : max(minimum, size.width * widthFraction)
-                let rawWidth = max(0, min(full, preferred, size.width - margin))
-                // Quantize to 4 pt while sliding so live split drags never
-                // re-evaluate the card's SwiftUI layout on every pixel.
-                let width = rawWidth == full ? full : (rawWidth / 4).rounded(.down) * 4
-                let rawHeight = max(120, size.height * heightFraction - 56)
-                let height = (rawHeight / 4).rounded(.down) * 4
-                return CGSize(width: width, height: max(120, height))
+                // Quantize pane size to 4 pt while sliding so live split drags
+                // never re-evaluate the card's SwiftUI layout on every pixel.
+                CGSize(
+                    width: (geometry.size.width / 4).rounded(.down) * 4,
+                    height: (geometry.size.height / 4).rounded(.down) * 4
+                )
             } action: { next in
-                if limits != next { limits = next }
+                if paneSize != next { paneSize = next }
             }
             .overlay(alignment: .topTrailing) {
-                if limits.width > 0 { content(limits) }
+                if resolved.width > 0 { content(resolved) }
             }
     }
 }
@@ -56,14 +119,26 @@ struct MacPromptsCard: View {
     var overContent = false
     var onTerminal = false
     var maxListHeight: CGFloat = 360
+    /// Explicit scaled card height when the user resized the card vertically.
+    var explicitHeight: CGFloat? = nil
+    /// Maximum scaled width/height the card may be dragged to inside its pane.
+    var maxResizeWidth: CGFloat? = nil
+    var maxResizeHeight: CGFloat? = nil
     /// The clicked row's jump status, shown in place of its time.
     var status: TerminalPromptRowStatus? = nil
     var onSelect: (RichMessage) -> Void = { _ in }
     /// Fixed footer: return the pane to the latest position (owner 2026-10-25,
     /// pinned to the bottom 2026-10-31).
     var onJumpLatest: () -> Void = {}
+    /// Called when the user finishes resizing (base unscaled points; `nil` resets to default).
+    var onCommitWidth: ((CGFloat?) -> Void)? = nil
+    var onCommitHeight: ((CGFloat?) -> Void)? = nil
 
     static let width: CGFloat = 300
+    static let minWidth: CGFloat = 220
+    static let maxWidth: CGFloat = 640
+    static let minHeight: CGFloat = 160
+    static let maxHeight: CGFloat = 1200
     /// Identity of the fixed footer row, which is not a prompt.
     static let latestRowID = "corral-prompts-latest"
     private static let listBottomID = "corral-prompts-list-bottom"
@@ -74,19 +149,52 @@ struct MacPromptsCard: View {
     static let overContentHeightFraction: CGFloat = 1.0 / 3
     /// Trailing space the conversation gives up when the card sits beside it.
     static let reserve: CGFloat = width + Space.md * 2
+    static func reserve(for width: CGFloat) -> CGFloat { width + Space.md * 2 }
     /// Narrowest reading column the conversation keeps beside the card.
     static let minimumReadingWidth: CGFloat = 600
     static let cornerRadius: CGFloat = 14
     private static let rowInset: CGFloat = 6
+    private static let resizeEdgeThickness: CGFloat = 8
+    private static let resizeCornerSize: CGFloat = 14
+
+    private enum ResizeEdge: Equatable {
+        case leading, bottom, bottomLeading
+
+        var resizesWidth: Bool { self == .leading || self == .bottomLeading }
+        var resizesHeight: Bool { self == .bottom || self == .bottomLeading }
+
+        var cursor: NSCursor {
+            switch self {
+            case .leading:
+                return .frameResize(position: .left, directions: .all)
+            case .bottom:
+                return .frameResize(position: .bottom, directions: .all)
+            case .bottomLeading:
+                return .frameResize(position: .bottomLeft, directions: .all)
+            }
+        }
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var listHeight: CGFloat = 0
+    @State private var renderedCardHeight: CGFloat = 0
     @State private var hoveredID: RichMessage.ID?
     @State private var hoveredLatest = false
     @State private var currentID: RichMessage.ID?
     @State private var followsLatest = true
     @State private var userScrolling = false
+    @State private var activeDragEdge: ResizeEdge?
+    @State private var hoveredResizeEdge: ResizeEdge?
+    @State private var dragStartSize: CGSize?
+    @State private var dragWidth: CGFloat?
+    @State private var dragHeight: CGFloat?
+    @State private var pushedCursorEdge: ResizeEdge?
+
+    private var effectiveWidth: CGFloat { dragWidth ?? width }
+    private var effectiveHeight: CGFloat? { dragHeight ?? explicitHeight }
+    private var desiredCursorEdge: ResizeEdge? { activeDragEdge ?? hoveredResizeEdge }
+    private var supportsResize: Bool { onCommitWidth != nil || onCommitHeight != nil }
 
     var body: some View {
         // Collapsed, only the circular bubble button shows (owned by the
@@ -136,7 +244,10 @@ struct MacPromptsCard: View {
                 } action: { _, atBottom in
                     if userScrolling { followsLatest = atBottom }
                 }
-                .frame(height: min(max(listHeight, 1), maxListHeight))
+                .frame(
+                    minHeight: effectiveHeight == nil ? min(max(listHeight, 1), maxListHeight) : 0,
+                    maxHeight: effectiveHeight == nil ? min(max(listHeight, 1), maxListHeight) : .infinity
+                )
                 .task(id: prompts.count) {
                     followsLatest = true
                     await Task.yield()
@@ -145,7 +256,7 @@ struct MacPromptsCard: View {
                     // list's bottom marker, not the last row's edge.
                     proxy.scrollTo(Self.listBottomID, anchor: .bottom)
                 }
-                .task(id: min(max(listHeight, 1), maxListHeight)) {
+                .task(id: effectiveHeight ?? min(max(listHeight, 1), maxListHeight)) {
                     await Task.yield()
                     guard !Task.isCancelled, followsLatest, !prompts.isEmpty else { return }
                     proxy.scrollTo(Self.listBottomID, anchor: .bottom)
@@ -160,17 +271,134 @@ struct MacPromptsCard: View {
                     .interfacePadding(Self.rowInset)
             }
         }
-        .frame(width: width)
+        .frame(width: effectiveWidth, height: effectiveHeight, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if abs(renderedCardHeight - height) >= 0.5 { renderedCardHeight = height }
+        }
         .background {
             let shape = RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
             shape.fill(onTerminal ? Color(nsColor: TerminalAppearance.background) : Palette.elevatedCanvas)
         }
         .overlay {
+            let isResizing = activeDragEdge != nil
             RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
-                .strokeBorder(Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.08), lineWidth: 0.5)
+                .strokeBorder(
+                    isResizing
+                        ? Color.accentColor.opacity(0.45)
+                        : Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.08),
+                    lineWidth: isResizing ? 1 : 0.5
+                )
+        }
+        .overlay {
+            if supportsResize {
+                resizeHandles
+            }
         }
         .shadow(color: .black.opacity(overContent ? 0.10 : 0.06), radius: 8, y: 3)
         .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous))
+        .onChange(of: desiredCursorEdge) { _, next in
+            syncCursor(to: next)
+        }
+        .onDisappear {
+            syncCursor(to: nil)
+        }
+    }
+
+    // MARK: - Edge resize (anchored at top-trailing)
+
+    private var resizeHandles: some View {
+        let edge = Self.resizeEdgeThickness
+        let corner = Self.resizeCornerSize
+        return ZStack {
+            if onCommitWidth != nil {
+                resizeHandle(.leading)
+                    .frame(width: edge)
+                    .padding(.bottom, corner)
+                    .offset(x: -edge / 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("corral.prompts.resize.leading")
+            }
+            if onCommitHeight != nil {
+                resizeHandle(.bottom)
+                    .frame(height: edge)
+                    .padding(.leading, corner)
+                    .offset(y: edge / 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .accessibilityIdentifier("corral.prompts.resize.bottom")
+            }
+            if onCommitWidth != nil || onCommitHeight != nil {
+                resizeHandle(.bottomLeading)
+                    .frame(width: corner, height: corner)
+                    .offset(x: -edge / 4, y: edge / 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .accessibilityIdentifier("corral.prompts.resize.bottomLeading")
+            }
+        }
+    }
+
+    private func resizeHandle(_ edge: ResizeEdge) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering {
+                    hoveredResizeEdge = edge
+                } else if hoveredResizeEdge == edge {
+                    hoveredResizeEdge = nil
+                }
+            }
+            .onTapGesture(count: 2) {
+                if edge.resizesWidth { onCommitWidth?(nil) }
+                if edge.resizesHeight { onCommitHeight?(nil) }
+            }
+            .highPriorityGesture(resizeGesture(for: edge))
+    }
+
+    private func resizeGesture(for edge: ResizeEdge) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { value in
+                if activeDragEdge == nil {
+                    activeDragEdge = edge
+                    let startHeight = effectiveHeight ?? max(renderedCardHeight, Self.minHeight * interfaceScale)
+                    dragStartSize = CGSize(width: effectiveWidth, height: startHeight)
+                }
+                guard let start = dragStartSize else { return }
+                let dx = value.location.x - value.startLocation.x
+                let dy = value.location.y - value.startLocation.y
+                if edge.resizesWidth, onCommitWidth != nil {
+                    let minW = Self.minWidth * interfaceScale
+                    let maxW = max(minW, maxResizeWidth ?? (Self.maxWidth * interfaceScale))
+                    dragWidth = min(max(start.width - dx, minW), maxW)
+                }
+                if edge.resizesHeight, onCommitHeight != nil {
+                    let minH = Self.minHeight * interfaceScale
+                    let maxH = max(minH, maxResizeHeight ?? (Self.maxHeight * interfaceScale))
+                    dragHeight = min(max(start.height + dy, minH), maxH)
+                }
+            }
+            .onEnded { _ in
+                let scale = max(interfaceScale, 0.1)
+                if edge.resizesWidth, let finalWidth = dragWidth {
+                    onCommitWidth?((finalWidth / scale).rounded())
+                }
+                if edge.resizesHeight, let finalHeight = dragHeight {
+                    onCommitHeight?((finalHeight / scale).rounded())
+                }
+                activeDragEdge = nil
+                dragStartSize = nil
+                dragWidth = nil
+                dragHeight = nil
+            }
+    }
+
+    private func syncCursor(to next: ResizeEdge?) {
+        guard next != pushedCursorEdge else { return }
+        if pushedCursorEdge != nil {
+            NSCursor.pop()
+        }
+        if let next {
+            next.cursor.push()
+        }
+        pushedCursorEdge = next
     }
 
     private var header: some View {

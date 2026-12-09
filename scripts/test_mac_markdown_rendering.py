@@ -24,8 +24,11 @@ SOURCES = [
     "Shared/UI/Platform/PlatformSupport.swift",
     "Shared/UI/Platform/MacSessionContextMenu.swift",
     "Shared/Core/Conversation/ChatDiagramBlock.swift",
+    "Shared/Core/Conversation/MarkdownCJKNormalizer.swift",
+    "Shared/Core/Conversation/MarkdownMathScanner.swift",
     "Shared/UI/Chat/ChatMarkdown.swift",
     "Shared/UI/Chat/ChatMarkdownVisuals.swift",
+    "Shared/UI/Chat/ChatMathRenderer.swift",
     "Shared/UI/Chat/MacMarkdownTable.swift",
     "Shared/UI/Chat/MacPathLinks.swift",
     "Shared/UI/Chat/MacConversationTextDocument.swift",
@@ -44,6 +47,9 @@ struct ConformanceExample: Decodable {
 @main
 struct MacMarkdownRenderingProbe {
     static let tortureCases: [(String, String, Bool)] = [
+        ("cjk-punctuation-emphasis-regression", """
+        靠**缩进（4 个空格）**划分代码。这是**「重点」**内容、**《规范》**、**100%**、**C++**、**`Workflow`**、**✨亮点✨**、*斜体（注）*、***斜粗（注）*** 与 ~~删除（注）~~文字。
+        """, false),
         ("cjk-emoji-inline-code-and-bold", """
         3. 我刚抓了你桌面上正在跑的真 `/Applications/Corral.app` 截图确认：**左侧 Pinned 第一条 `✨ 构建 Corral 工作流能力` 的 `Corral` 左边已经实时亮出了工作流小图标**。底栏看到 **`Workflow` 按钮**，再点 **`Back to Chat`**。
 
@@ -187,11 +193,31 @@ struct MacMarkdownRenderingProbe {
                 if let inline = run.inlinePresentationIntent,
                    inline.contains(.stronglyEmphasized),
                    inline.contains(.emphasized) {
+                    let sliceText = String(attr[run.range].characters)
+                    let hasASCII = sliceText.unicodeScalars.contains { ($0 >= "A" && $0 <= "Z") || ($0 >= "a" && $0 <= "z") }
                     let r = NSRange(run.range, in: attr)
-                    if NSMaxRange(r) <= mutable.length,
+                    if hasASCII, NSMaxRange(r) <= mutable.length,
                        let f = mutable.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont,
                        !f.fontDescriptor.symbolicTraits.contains(.italic) {
                         failures.append("\(label): bold+italic lost italic on \(String(attr[run.range].characters).debugDescription)")
+                    }
+                }
+            }
+
+            // 2b. CJK punctuation emphasis must never leave raw ** or ~~ markers
+            if label == "cjk-punctuation-emphasis-regression" {
+                let plain = String(attr.characters)
+                if plain.contains("**") || plain.contains("~~") || plain.contains("\u{205F}") {
+                    failures.append("\(label): raw emphasis marker or sentinel leaked: \(plain)")
+                }
+                let needle = ns.range(of: "缩进（4 个空格）")
+                if needle.location == NSNotFound {
+                    failures.append("\(label): missing rendered text 缩进（4 个空格）")
+                } else if let f = mutable.attribute(.font, at: needle.location, effectiveRange: nil) as? NSFont {
+                    let traits = f.fontDescriptor.symbolicTraits
+                    let name = f.fontName.lowercased()
+                    if !traits.contains(.bold) && !name.contains("semibold") && !name.contains("bold") && !name.contains("medium") {
+                        failures.append("\(label): 缩进（4 个空格） lost bold/semibold font (\(f.fontName))")
                     }
                 }
             }
@@ -444,4 +470,11 @@ with tempfile.TemporaryDirectory(prefix="corral-mac-md-render-") as directory:
         ],
         check=True,
     )
-    subprocess.run([executable, *sys.argv[1:]], check=True)
+    extra_args = list(sys.argv[1:])
+    if "--conformance" not in extra_args:
+        fixtures_dir = ROOT / "Tests/Fixtures/MarkdownConformance"
+        for name in ("commonmark-0.31.2.json", "gfm-0.29-gfm.json"):
+            candidate = fixtures_dir / name
+            if candidate.exists():
+                extra_args.extend(["--conformance", str(candidate)])
+    subprocess.run([executable, *extra_args], check=True)

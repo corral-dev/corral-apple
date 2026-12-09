@@ -74,6 +74,7 @@ struct CorralMacApp: App {
     init() {
         LaunchClock.markLaunch()
         ClientMemoryPressure.install()
+        ProVoicePluginBootstrap.registerIfAvailable()
         let model = AppModel()
         _appModel = State(initialValue: model)
         // Install before launch finishes so a cold-launch notification tap is retained.
@@ -233,6 +234,7 @@ final class MacCommandCenter {
     var newTerminalTabRequest = 0
     var openInSplitRequest = 0
     var restartRequest = 0
+    var toggleVoiceInputRequest = 0
     var showQuotasRequest = 0
     var openSettingsRequest = 0
     var requestedSettingsPane: MacSettingsPane?
@@ -325,6 +327,11 @@ struct MacCommands: Commands {
             Button("session.actions.restart") { center.restartRequest += 1 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!center.canRestartSession)
+            if VoiceInputPluginRegistry.shared.isEnabled {
+                Button("voice.input.toggle") { center.toggleVoiceInputRequest += 1 }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .disabled(!center.hasFocusedPane)
+            }
             Divider()
             ForEach(0..<4, id: \.self) { index in
                 Button("mac.pane.focus \(index + 1)") {

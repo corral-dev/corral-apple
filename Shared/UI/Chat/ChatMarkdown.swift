@@ -176,10 +176,7 @@ nonisolated enum ChatMarkdown: Sendable {
         options.interpretedSyntax = .full
         options.failurePolicy = .returnPartiallyParsedIfPossible
         options.appliesSourcePositionAttributes = true
-        if let parsed = try? AttributedString(markdown: source, options: options) {
-            return parsed
-        }
-        return AttributedString(source)
+        return MarkdownCJKNormalizer.parse(source, options: options)
     }
 
     static func styledInline(

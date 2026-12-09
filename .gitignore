@@ -27,3 +27,7 @@ __pycache__/
 /CorralMac
 /CorralNSE
 /CorralTests
+
+# Private closed-source Pro build overlay (Open-Core boundary)
+project.pro.yml
+macOS/CorralMacPro.entitlements

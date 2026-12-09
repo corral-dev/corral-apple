@@ -413,6 +413,7 @@ private struct SelectableTextView: UIViewRepresentable {
         )
         MobileMarkdownTable.apply(to: mutable, source: attributed, bodyFont: font, foreground: foreground)
         ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
+        ChatMarkdownDecorator.replaceMathExpressions(in: mutable, bodyFont: font, foreground: foreground)
         return mutable
     }
 
@@ -959,6 +960,7 @@ private enum MacMessageTextRenderer {
         ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: isUser)
         MacMarkdownTable.apply(to: mutable, source: attributed, bodyFont: font)
         ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
+        ChatMarkdownDecorator.replaceMathExpressions(in: mutable, bodyFont: font, foreground: foreground)
         MacPathLinks.apply(to: mutable, workingDirectory: workingDirectory)
         return mutable
     }

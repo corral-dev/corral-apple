@@ -19,6 +19,32 @@ final class HostSmartListFeed {
 
     init(host: HostInfo) {
         self.host = host
+        self.snapshot = Self.loadCachedSnapshot(hostID: host.hostID)
+    }
+
+    private static func cacheURL(hostID: String) -> URL {
+        let safeID = hostID.map { ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")) ? $0 : "_" }
+        return AppStorageLocation.cachesDirectory
+            .appendingPathComponent("smartlist", isDirectory: true)
+            .appendingPathComponent("snapshot-\(String(safeID)).json", isDirectory: false)
+    }
+
+    private static func loadCachedSnapshot(hostID: String) -> SmartListSnapshot? {
+        let url = cacheURL(hostID: hostID)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(SmartListSnapshot.self, from: data)
+    }
+
+    private func applySnapshot(_ snap: SmartListSnapshot) {
+        snapshot = snap
+        errorMessage = nil
+        let url = Self.cacheURL(hostID: host.hostID)
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(snap) else { return }
+            let dir = url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     private var smartlistClient: RemoteClient? {
@@ -85,7 +111,7 @@ final class HostSmartListFeed {
                   appModel.client === client,
                   appModel.connectedHostID == host.hostID else { return }
             if snapshot == nil || response.snapshot.revision >= (snapshot?.revision ?? 0) {
-                snapshot = response.snapshot
+                applySnapshot(response.snapshot)
             }
         } catch {
             guard !Task.isCancelled,
@@ -108,8 +134,7 @@ final class HostSmartListFeed {
             guard !Task.isCancelled, revision == requestRevision,
                   appModel.client === client,
                   appModel.connectedHostID == host.hostID else { return }
-            snapshot = snap
-            errorMessage = nil
+            applySnapshot(snap)
             let isReadonly = SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
             let needsCatchUp = snap.groups.isEmpty || !snap.stagingNew.isEmpty
             if !isReadonly && needsCatchUp {
@@ -142,12 +167,10 @@ final class HostSmartListFeed {
                       self.appModel?.connectedHostID == hostID else { break }
                 if let raw = event.rawEnvelopeData,
                    let envelope = try? JSONDecoder().decode(SmartListEventEnvelope.self, from: raw) {
-                    self.snapshot = envelope.d
-                    self.errorMessage = nil
+                    self.applySnapshot(envelope.d)
                 } else if let data = try? JSONSerialization.data(withJSONObject: event.data),
                           let snap = try? JSONDecoder().decode(SmartListSnapshot.self, from: data) {
-                    self.snapshot = snap
-                    self.errorMessage = nil
+                    self.applySnapshot(snap)
                 }
             }
         }

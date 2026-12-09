@@ -8,17 +8,34 @@ final class MacSessionPresentationPreferences {
     enum Mode: String { case chat, terminal }
 
     static let newSessionModeKey = "corral.mac.newSessionMode"
+    static let promptsCardWidthKey = "corral.mac.promptsCardWidth"
+    static let promptsCardHeightKey = "corral.mac.promptsCardHeight"
+    static let promptsCardMinWidth: CGFloat = 220
+    static let promptsCardMaxWidth: CGFloat = 640
+    static let promptsCardMinHeight: CGFloat = 160
+    static let promptsCardMaxHeight: CGFloat = 1200
+
     private let defaults: UserDefaults
+    private let writes: Bool
     private let modes: Choices<Mode, String>
     private let prompts: Choices<Bool, Bool>
+    private let promptsCardWidthCell: MacSessionChoiceValue<CGFloat>
+    private let promptsCardHeightCell: MacSessionChoiceValue<CGFloat>
 
     init(defaults: UserDefaults = .standard, persists: Bool? = nil, limit: Int = 500) {
         self.defaults = defaults
         let writes = persists ?? Self.writesAllowed
+        self.writes = writes
         modes = Choices(defaults: defaults, writes: writes, key: "corral.mac.paneModes", limit: limit,
                         decode: Mode.init(rawValue:), encode: { $0.rawValue })
         prompts = Choices(defaults: defaults, writes: writes, key: "corral.mac.promptsCardOpen", limit: limit,
                           decode: { $0 }, encode: { $0 })
+        promptsCardWidthCell = MacSessionChoiceValue(
+            Self.loadSize(defaults, key: Self.promptsCardWidthKey, min: Self.promptsCardMinWidth, max: Self.promptsCardMaxWidth)
+        )
+        promptsCardHeightCell = MacSessionChoiceValue(
+            Self.loadSize(defaults, key: Self.promptsCardHeightKey, min: Self.promptsCardMinHeight, max: Self.promptsCardMaxHeight)
+        )
     }
 
     private static var writesAllowed: Bool {
@@ -35,6 +52,52 @@ final class MacSessionPresentationPreferences {
 
     var defaultMode: Mode {
         defaults.string(forKey: Self.newSessionModeKey).flatMap(Mode.init(rawValue:)) ?? .chat
+    }
+
+    var promptsCardWidth: CGFloat? { promptsCardWidthCell.value }
+    var promptsCardHeight: CGFloat? { promptsCardHeightCell.value }
+
+    func setPromptsCardWidth(_ width: CGFloat?) {
+        let clamped = width.flatMap { Self.clampSize($0, min: Self.promptsCardMinWidth, max: Self.promptsCardMaxWidth) }
+        guard promptsCardWidthCell.value != clamped else { return }
+        promptsCardWidthCell.value = clamped
+        guard writes else { return }
+        if let clamped {
+            defaults.set(Double(clamped), forKey: Self.promptsCardWidthKey)
+        } else {
+            defaults.removeObject(forKey: Self.promptsCardWidthKey)
+        }
+    }
+
+    func setPromptsCardHeight(_ height: CGFloat?) {
+        let clamped = height.flatMap { Self.clampSize($0, min: Self.promptsCardMinHeight, max: Self.promptsCardMaxHeight) }
+        guard promptsCardHeightCell.value != clamped else { return }
+        promptsCardHeightCell.value = clamped
+        guard writes else { return }
+        if let clamped {
+            defaults.set(Double(clamped), forKey: Self.promptsCardHeightKey)
+        } else {
+            defaults.removeObject(forKey: Self.promptsCardHeightKey)
+        }
+    }
+
+    private static func loadSize(_ defaults: UserDefaults, key: String, min minValue: CGFloat, max maxValue: CGFloat) -> CGFloat? {
+        guard let object = defaults.object(forKey: key) else { return nil }
+        let raw: Double?
+        if let number = object as? NSNumber {
+            raw = number.doubleValue
+        } else if let text = object as? String {
+            raw = Double(text)
+        } else {
+            raw = nil
+        }
+        guard let raw else { return nil }
+        return clampSize(CGFloat(raw), min: minValue, max: maxValue)
+    }
+
+    private static func clampSize(_ value: CGFloat, min minValue: CGFloat, max maxValue: CGFloat) -> CGFloat? {
+        guard value.isFinite else { return nil }
+        return Swift.min(Swift.max(value.rounded(), minValue), maxValue)
     }
 
     func mode(for key: String, host: String?) -> Mode? { modes.value(for: Self.prefix(host) + key) }

@@ -6,6 +6,22 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.29 (224)
+
+### English
+
+- Added top-right-anchored edge and corner dragging on the macOS Your prompts card to adjust and persist its default width and height (double-click an edge or corner to reset).
+- Added offline SWR snapshot caching and automatic fallback section expansion for Smart Session List, and interleaved Recent Other sessions by recency on Mac and iPhone.
+- Upgraded Markdown rendering with math formula support, CJK emphasis normalization, and expanded CommonMark/GFM conformance coverage.
+- Added Open-Core voice input plugin integration (with `⌘⇧M` dictation in chat and terminal on macOS when the Pro voice plugin is installed).
+
+### 简体中文
+
+- 为 Mac 端 Your prompts 悬浮小窗新增以右上角为锚点的左边缘、下边缘与左下角拖拽调大小功能，并持久化默认长宽（双击边缘或角点恢复默认）。
+- 为 Mac 与 iPhone 端智能会话列表新增离线 SWR 快照缓存与兜底分组自动展开，并按最近活跃时间穿插排序其他近期会话。
+- 升级 Markdown 渲染能力，新增数学公式渲染支持、中文标点加粗/斜体规范化与 CommonMark/GFM 回归测试覆盖。
+- 接入 Open-Core 语音输入插件协议与界面入口（安装 Pro 语音插件后，Mac 端支持在对话与终端按 `⌘⇧M` 听写输入）。
+
 ## Mac 1.0.28 (223) / iPhone 1.0.244 (271)
 
 ### English

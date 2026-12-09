@@ -976,18 +976,22 @@ struct SessionListView: View {
         switch section {
         case .waiting, .pinned, .today, .smartStagingNew, .smartPinnedActive:
             defaultExpanded = true
-        case .smartGroup:
+        case .smartGroup, .smartFallback:
             let pool = allSections ?? visibleSections
             let smartIDs = pool.compactMap { s -> String? in
-                if case .smartGroup = s { return s.id }
-                return nil
+                switch s {
+                case .smartGroup, .smartFallback: return s.id
+                default: return nil
+                }
             }
-            if let idx = smartIDs.firstIndex(of: section.id) {
+            if smartIDs.count <= 1 {
+                defaultExpanded = true
+            } else if let idx = smartIDs.firstIndex(of: section.id) {
                 defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
             } else {
                 defaultExpanded = true
             }
-        case .yesterday, .earlier, .smartFallback:
+        case .yesterday, .earlier:
             defaultExpanded = false
         }
         return sectionExpansion.isExpanded(

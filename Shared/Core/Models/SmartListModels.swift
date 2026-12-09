@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated struct SmartListMember: Decodable, Equatable, Sendable, Identifiable {
+nonisolated struct SmartListMember: Codable, Equatable, Sendable, Identifiable {
     let key: String
     let ref: String
     let title: String
@@ -49,7 +49,7 @@ nonisolated struct SmartListMember: Decodable, Equatable, Sendable, Identifiable
     }
 }
 
-nonisolated struct SmartListGroup: Decodable, Equatable, Sendable, Identifiable {
+nonisolated struct SmartListGroup: Codable, Equatable, Sendable, Identifiable {
     let id: String
     let name: String
     let desc: String
@@ -83,7 +83,7 @@ nonisolated struct SmartListGroup: Decodable, Equatable, Sendable, Identifiable 
     }
 }
 
-nonisolated struct SmartListFailureState: Decodable, Equatable, Sendable {
+nonisolated struct SmartListFailureState: Codable, Equatable, Sendable {
     let reason: String?
     let failedAt: Double
     let cooldownUntil: Double
@@ -105,7 +105,7 @@ nonisolated struct SmartListFailureState: Decodable, Equatable, Sendable {
     }
 }
 
-nonisolated struct SmartListSnapshot: Decodable, Equatable, Sendable {
+nonisolated struct SmartListSnapshot: Codable, Equatable, Sendable {
     let schemaVersion: Int
     let revision: Int
     let generatedAt: Double

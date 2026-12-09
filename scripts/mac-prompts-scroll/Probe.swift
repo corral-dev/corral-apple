@@ -119,11 +119,141 @@ private struct PromptSurface: View {
             }
             window.close()
         }
+        failures.append(contentsOf: verifyResizeLayoutAndPreferences())
         if !failures.isEmpty {
             for failure in failures { print("FAIL \(failure)") }
             exit(1)
         }
-        print("PASS production prompt views: initial and append layout, Mac resize and reopen; user gestures not covered")
+        print("PASS production prompt views: initial and append layout, Mac resize, top-right anchor, persistence and reopen; user gestures not covered")
+    }
+
+    @MainActor static func verifyResizeLayoutAndPreferences() -> [String] {
+        var failures: [String] = []
+
+        // 1. Default size persistence, clamping, observation and reset.
+        let suite = "corral-prompts-resize-probe-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return ["could not create probe UserDefaults suite"]
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = MacSessionPresentationPreferences(defaults: defaults, persists: true)
+        if prefs.promptsCardWidth != nil || prefs.promptsCardHeight != nil {
+            failures.append("fresh preferences should start with nil prompts card width/height")
+        }
+        prefs.setPromptsCardWidth(412.4)
+        prefs.setPromptsCardHeight(480.6)
+        if prefs.promptsCardWidth != 412 || prefs.promptsCardHeight != 481 {
+            failures.append("prompts card size did not round/store: w=\(String(describing: prefs.promptsCardWidth)) h=\(String(describing: prefs.promptsCardHeight))")
+        }
+        let reloaded = MacSessionPresentationPreferences(defaults: defaults, persists: true)
+        if reloaded.promptsCardWidth != 412 || reloaded.promptsCardHeight != 481 {
+            failures.append("prompts card size did not persist across reload")
+        }
+        prefs.setPromptsCardWidth(100)
+        prefs.setPromptsCardHeight(50)
+        if prefs.promptsCardWidth != MacSessionPresentationPreferences.promptsCardMinWidth
+            || prefs.promptsCardHeight != MacSessionPresentationPreferences.promptsCardMinHeight {
+            failures.append("prompts card size did not clamp to minimum")
+        }
+        prefs.setPromptsCardWidth(2000)
+        prefs.setPromptsCardHeight(3000)
+        if prefs.promptsCardWidth != MacSessionPresentationPreferences.promptsCardMaxWidth
+            || prefs.promptsCardHeight != MacSessionPresentationPreferences.promptsCardMaxHeight {
+            failures.append("prompts card size did not clamp to maximum")
+        }
+        let dry = MacSessionPresentationPreferences(defaults: defaults, persists: false)
+        dry.setPromptsCardWidth(340)
+        dry.setPromptsCardHeight(350)
+        if defaults.double(forKey: MacSessionPresentationPreferences.promptsCardWidthKey) != Double(MacSessionPresentationPreferences.promptsCardMaxWidth)
+            || defaults.double(forKey: MacSessionPresentationPreferences.promptsCardHeightKey) != Double(MacSessionPresentationPreferences.promptsCardMaxHeight) {
+            failures.append("dry-run preferences overwrote persisted prompts card size")
+        }
+        prefs.setPromptsCardWidth(nil)
+        prefs.setPromptsCardHeight(nil)
+        if prefs.promptsCardWidth != nil || prefs.promptsCardHeight != nil
+            || defaults.object(forKey: MacSessionPresentationPreferences.promptsCardWidthKey) != nil
+            || defaults.object(forKey: MacSessionPresentationPreferences.promptsCardHeightKey) != nil {
+            failures.append("resetting prompts card size did not clear persisted values")
+        }
+
+        // 2. Layout resolution and clamping across scales and pane bounds.
+        let defaultLayout = MacPromptsCardViewport<EmptyView>.resolveLayout(
+            paneSize: CGSize(width: 1200, height: 800),
+            fitsBeside: true,
+            interfaceScale: 1,
+            preferredWidth: nil,
+            preferredHeight: nil
+        )
+        if defaultLayout.width != MacPromptsCard.width || defaultLayout.explicitHeight != nil {
+            failures.append("default layout changed unexpectedly: \(defaultLayout)")
+        }
+        let customLayout = MacPromptsCardViewport<EmptyView>.resolveLayout(
+            paneSize: CGSize(width: 1200, height: 800),
+            fitsBeside: true,
+            interfaceScale: 1.5,
+            preferredWidth: 400,
+            preferredHeight: 360
+        )
+        if customLayout.width != 600 || customLayout.explicitHeight != 540 {
+            failures.append("scaled custom layout mismatch: \(customLayout)")
+        }
+        let clampedLayout = MacPromptsCardViewport<EmptyView>.resolveLayout(
+            paneSize: CGSize(width: 360, height: 300),
+            fitsBeside: false,
+            interfaceScale: 1,
+            preferredWidth: 500,
+            preferredHeight: 600
+        )
+        if clampedLayout.width > 360 - Space.md * 2 || (clampedLayout.explicitHeight ?? 0) > 300 - Space.md * 2 {
+            failures.append("custom layout overflowed narrow pane: \(clampedLayout)")
+        }
+
+        // 3. Top-right anchor verification in a mounted AppKit window.
+        let fixtureState = ResizeFixtureState()
+        fixtureState.prompts = messages(0..<30)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ResizeFixtureView(state: fixtureState))
+        host.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        pump(0.25)
+        guard let beforeScroll = scrollView(host) else {
+            window.close()
+            failures.append("anchor fixture: missing scroll view before resize")
+            return failures
+        }
+        let beforeRect = beforeScroll.convert(beforeScroll.bounds, to: host)
+        fixtureState.preferredWidth = 440
+        fixtureState.preferredHeight = 560
+        host.layoutSubtreeIfNeeded()
+        pump(0.25)
+        let afterRect = beforeScroll.convert(beforeScroll.bounds, to: host)
+        window.close()
+        let beforeTopY = host.isFlipped ? beforeRect.minY : beforeRect.maxY
+        let afterTopY = host.isFlipped ? afterRect.minY : afterRect.maxY
+        let beforeHeight = beforeRect.height
+        let afterHeight = afterRect.height
+        if abs(afterRect.maxX - beforeRect.maxX) > 2 {
+            failures.append("top-right anchor drifted horizontally: beforeMaxX=\(beforeRect.maxX) afterMaxX=\(afterRect.maxX)")
+        }
+        if abs(afterTopY - beforeTopY) > 2 {
+            failures.append("top-right anchor drifted vertically: beforeTopY=\(beforeTopY) afterTopY=\(afterTopY)")
+        }
+        if afterRect.width - beforeRect.width < 120 {
+            failures.append("card width did not grow after preferredWidth resize: before=\(beforeRect.width) after=\(afterRect.width)")
+        }
+        if afterRect.minX >= beforeRect.minX - 120 {
+            failures.append("card leading edge did not move left: beforeMinX=\(beforeRect.minX) afterMinX=\(afterRect.minX)")
+        }
+        if afterHeight <= beforeHeight + 40 {
+            failures.append("card height did not grow after preferredHeight resize: before=\(beforeHeight) after=\(afterHeight)")
+        }
+        print("Mac card top-right anchor: maxX \(beforeRect.maxX)->\(afterRect.maxX) topY \(beforeTopY)->\(afterTopY) width \(beforeRect.width)->\(afterRect.width) height \(beforeHeight)->\(afterHeight)")
+        return failures
     }
 
     @MainActor static func showCaptureFixture() {
@@ -166,5 +296,39 @@ private struct PromptSurface: View {
     }
     @MainActor static func pump(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+}
+
+@MainActor @Observable
+private final class ResizeFixtureState {
+    var preferredWidth: CGFloat? = nil
+    var preferredHeight: CGFloat? = nil
+    var prompts: [RichMessage] = []
+}
+
+private struct ResizeFixtureView: View {
+    @Bindable var state: ResizeFixtureState
+    var body: some View {
+        MacPromptsCardViewport(
+            fitsBeside: true,
+            preferredWidth: state.preferredWidth,
+            preferredHeight: state.preferredHeight
+        ) { layout in
+            MacPromptsCard(
+                prompts: state.prompts,
+                isOpen: .constant(true),
+                width: layout.width,
+                overContent: false,
+                maxListHeight: layout.maxListHeight,
+                explicitHeight: layout.explicitHeight,
+                maxResizeWidth: layout.maxResizeWidth,
+                maxResizeHeight: layout.maxResizeHeight,
+                onCommitWidth: { state.preferredWidth = $0 },
+                onCommitHeight: { state.preferredHeight = $0 }
+            )
+            .interfacePadding(.top, Space.md)
+            .interfacePadding(.trailing, Space.md)
+        }
+        .frame(width: 900, height: 700)
     }
 }

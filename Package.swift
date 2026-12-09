@@ -42,6 +42,7 @@ let package = Package(
                 // Xcode-only tests (UIKit/SwiftUI/AppModel/iOS-gated sources).
                 // AppModelIdentityTests drives the real AppModel and runs
                 // under Xcode only.
+                "Fixtures",
                 "AppModelIdentityTests.swift",
                 "ChatActivityStateTests.swift",
                 "ChatFileViewerTests.swift",
@@ -127,6 +128,7 @@ let package = Package(
                 "TerminalInputPassiveTests.swift",
                 "ClientPerformanceTests.swift",
                 "WorkflowGraphLayoutTests.swift",
+                "MarkdownConformanceAndTortureTests.swift",
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),

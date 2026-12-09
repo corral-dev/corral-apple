@@ -71,7 +71,7 @@ struct HostSettingsView: View {
                 Toggle("hosts.prefer_direct", isOn: Bindable(appModel).preferDirectConnection)
             }
 
-            if showsPluginsLink {
+            if showsPluginsLink || VoiceInputPluginRegistry.shared.isAvailable {
                 Section {
                     NavigationLink {
                         HostPluginsView(host: host)

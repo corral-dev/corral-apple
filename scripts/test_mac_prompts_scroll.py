@@ -15,6 +15,7 @@ SOURCES = [
     "Shared/UI/Design/Space.swift",
     "Shared/UI/Platform/NativeOverlayScrollers.swift",
     "Shared/UI/Chat/UserPromptsView.swift",
+    "macOS/Workspace/MacSessionPresentationPreferences.swift",
     "macOS/Panes/MacPromptsCard.swift",
     "scripts/mac-prompts-scroll/Probe.swift",
 ]

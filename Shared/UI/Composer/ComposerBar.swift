@@ -84,6 +84,11 @@ struct ComposerBar: View {
     @State private var openingImageID: UUID?
     @State private var previewFailed = false
     @State private var attachmentError: String?
+    @State private var isDictatingHere = false
+    @State private var dictationPrefix = ""
+    @State private var dictationSnapshot = VoiceInputSnapshot()
+    @State private var dictationError: String?
+    @State private var showVoiceSetupSheet = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.composerRecedes) private var recedes
 
@@ -242,6 +247,21 @@ struct ComposerBar: View {
                     .foregroundStyle(Palette.danger)
             }
 
+            if let dictationError {
+                Text(verbatim: dictationError)
+                    .interfaceFont(.caption)
+                    .foregroundStyle(Palette.danger)
+            } else if isDictatingHere {
+                HStack(spacing: Space.xs * interfaceScale) {
+                    Circle()
+                        .fill(dictationSnapshot.phase == .listening ? Palette.danger : Palette.accent)
+                        .frame(width: 6 * interfaceScale, height: 6 * interfaceScale)
+                    Text(dictationStatusKey)
+                        .interfaceFont(.caption)
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+            }
+
             textField
                 .interfaceFrame(maxWidth: .infinity, alignment: .topLeading)
                 .contentShape(Rectangle())
@@ -398,6 +418,10 @@ struct ComposerBar: View {
 
             Spacer(minLength: 0)
 
+            if VoiceInputPluginRegistry.shared.isEnabled {
+                voiceButton
+            }
+
             sendButton
         }
         .interfaceFrame(minHeight: Self.sendVisual)
@@ -521,6 +545,99 @@ struct ComposerBar: View {
 
     private func isCurrentModel(_ option: SessionModelOption) -> Bool {
         modelCatalog?.isCurrentModel(option, currentModel: effectiveModelKey) == true
+    }
+
+    private var dictationStatusKey: LocalizedStringKey {
+        switch dictationSnapshot.phase {
+        case .connecting: return "voice.input.connecting"
+        case .listening: return "voice.input.listening"
+        case .finishing: return "voice.input.finishing"
+        case .idle, .error: return "voice.input.toggle"
+        }
+    }
+
+    private var voiceButton: some View {
+        let active = isDictatingHere
+        let label: LocalizedStringKey = active ? "voice.input.stop" : "voice.input.start"
+        return Button {
+            toggleVoiceDictation()
+        } label: {
+            Image(systemName: active ? "waveform" : "mic")
+                .contentTransition(.symbolEffect(.replace))
+                .interfaceFont(.body.weight(.medium))
+                .foregroundStyle(active ? Palette.onAccent : Color.primary)
+                .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
+                .background(
+                    Circle().fill(active ? Palette.danger : Color.clear)
+                )
+        }
+        .buttonStyle(PressableButtonStyle())
+        .modifier(ComposerHitTarget(visual: Self.sendVisual))
+        .disabled(isBusy)
+        .accessibilityIdentifier("composer.voice")
+        .accessibilityLabel(Text(label))
+        #if os(macOS)
+        .help(Text(label))
+        .onChange(of: VoiceInputPluginRegistry.shared.composerToggleRequest) { _, _ in
+            guard !recedes else { return }
+            toggleVoiceDictation()
+        }
+        #endif
+        .sheet(isPresented: $showVoiceSetupSheet) {
+            VoiceInputPluginRegistry.shared.plugin.makeSettingsSheet()
+        }
+        .onDisappear {
+            if isDictatingHere {
+                VoiceInputPluginRegistry.shared.plugin.cancelDictation()
+                isDictatingHere = false
+            }
+        }
+    }
+
+    private func toggleVoiceDictation() {
+        let registry = VoiceInputPluginRegistry.shared
+        guard registry.isEnabled else { return }
+        let plugin = registry.plugin
+        if isDictatingHere {
+            plugin.stopDictation()
+            return
+        }
+        dictationError = nil
+        guard plugin.isEntitled else {
+            showVoiceSetupSheet = true
+            return
+        }
+        dictationPrefix = text
+        isDictatingHere = true
+        dictationSnapshot = VoiceInputSnapshot(phase: .connecting)
+        plugin.startDictation(
+            contextSummary: nil,
+            onChange: { snap in
+                dictationSnapshot = snap
+                if case .error(let msg) = snap.phase {
+                    dictationError = msg
+                    isDictatingHere = false
+                    return
+                }
+                if !snap.combinedText.isEmpty {
+                    text = mergedVoiceDraft(prefix: dictationPrefix, spoken: snap.combinedText)
+                }
+            },
+            onCommit: { finalText in
+                if !finalText.isEmpty {
+                    text = mergedVoiceDraft(prefix: dictationPrefix, spoken: finalText)
+                }
+                isDictatingHere = false
+                dictationSnapshot = VoiceInputSnapshot()
+            }
+        )
+    }
+
+    private func mergedVoiceDraft(prefix: String, spoken: String) -> String {
+        let trimmedPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPrefix.isEmpty else { return spoken }
+        let needsSpace = !prefix.hasSuffix(" ") && !prefix.hasSuffix("\n")
+        return needsSpace ? "\(prefix) \(spoken)" : "\(prefix)\(spoken)"
     }
 
     /// Send, or stop while the assistant runs and nothing is drafted.
@@ -848,6 +965,10 @@ struct ComposerBar: View {
     }
 
     private func sendDraft() {
+        if isDictatingHere {
+            VoiceInputPluginRegistry.shared.plugin.cancelDictation()
+            isDictatingHere = false
+        }
         guard let taken = takeSubmittedDraft() else { return }
         onSend(taken.text, taken.images, taken.files)
     }

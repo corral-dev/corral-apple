@@ -19,7 +19,8 @@ nonisolated enum NotificationPreview {
             interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible
         )
         var plain = ""
-        if let parsed = try? AttributedString(markdown: input, options: options) {
+        do {
+            let parsed = MarkdownCJKNormalizer.parse(input, options: options)
             var previousBlock: Int?
             for run in parsed.runs {
                 if run.presentationIntent?.components.contains(where: {
@@ -46,8 +47,6 @@ nonisolated enum NotificationPreview {
                 plain.append(text)
                 previousBlock = block
             }
-        } else {
-            plain = input
         }
         plain = plain.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !plain.isEmpty else { return fallback }

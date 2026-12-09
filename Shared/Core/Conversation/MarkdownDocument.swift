@@ -158,7 +158,7 @@ nonisolated struct MarkdownDocument: Sendable {
         options.failurePolicy = .returnPartiallyParsedIfPossible
         options.appliesSourcePositionAttributes = true
         let preprocessed = preprocessImages(in: source)
-        let parsed = (try? AttributedString(markdown: preprocessed.text, options: options)) ?? AttributedString(source)
+        let parsed = MarkdownCJKNormalizer.parse(preprocessed.text, options: options)
         let extracted = buildBlocks(from: parsed, source: source, linkedImageURLs: preprocessed.linkedImageURLs)
         return MarkdownDocument(
             blocks: extracted.blocks,

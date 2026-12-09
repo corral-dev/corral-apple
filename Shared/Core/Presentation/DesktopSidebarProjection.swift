@@ -238,17 +238,34 @@ enum DesktopSidebarProjection {
 
         var stagingItems = resolve(snapshot.stagingNew, seen: &seen, allowFallback: false)
         let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
-        var groupSections: [Section] = []
-        for group in snapshot.groups {
+        var orderedSections: [(lastActiveAt: Double, order: Int, section: Section)] = []
+        for (idx, group) in snapshot.groups.enumerated() {
             let groupItems = resolve(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
             if !groupItems.isEmpty {
-                groupSections.append(Section(
-                    kind: .smartGroup(id: group.id, name: group.name, desc: group.desc),
-                    items: groupItems
+                let lastActive = groupItems.map(\.session.mtime).max() ?? group.lastActiveAt
+                orderedSections.append((
+                    lastActive,
+                    idx,
+                    Section(
+                        kind: .smartGroup(id: group.id, name: group.name, desc: group.desc),
+                        items: groupItems
+                    )
                 ))
             }
         }
         let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
+        if !fallbackItems.isEmpty {
+            let fallbackLastActive = fallbackItems.map(\.session.mtime).max() ?? 0
+            orderedSections.append((
+                fallbackLastActive,
+                snapshot.groups.count,
+                Section(kind: .smartFallback, items: fallbackItems)
+            ))
+        }
+        orderedSections.sort {
+            if $0.lastActiveAt != $1.lastActiveAt { return $0.lastActiveAt > $1.lastActiveAt }
+            return $0.order < $1.order
+        }
 
         // Surface any newly created live session immediately (0ms) even before the next smartlist poll,
         // while excluding stale live sessions outside the smartlist window.
@@ -271,10 +288,7 @@ enum DesktopSidebarProjection {
         if !pinnedItems.isEmpty {
             result.append(Section(kind: .smartPinnedActive, items: pinnedItems))
         }
-        result.append(contentsOf: groupSections)
-        if !fallbackItems.isEmpty {
-            result.append(Section(kind: .smartFallback, items: fallbackItems))
-        }
+        result.append(contentsOf: orderedSections.map(\.section))
 
         if result.isEmpty {
             let fallback = sessions

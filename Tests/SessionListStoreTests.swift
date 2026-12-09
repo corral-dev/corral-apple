@@ -1238,4 +1238,89 @@ final class SessionListStoreTests: XCTestCase {
         XCTAssertEqual(macStagingKeys, ["claude:staging-alive"])
         XCTAssertEqual(macGroupKeys, ["codex:grouped-alive", "codex:outside-window"])
     }
+
+    func testSmartFallbackInterleavesByRecencyOnIOSAndMac() throws {
+        let now: Double = 1_796_700_000
+        let newestGroupSession = SessionSummary(
+            key: "codex:g-new", runtime: "codex", corralID: "codex:g-new",
+            title: "Newest Group", cwd: "/work/A", cwdDisplay: "A",
+            mtime: now - 10, live: true, attention: .none
+        )
+        let recentFallbackSession = SessionSummary(
+            key: "codex:fb-mid", runtime: "codex", corralID: "codex:fb-mid",
+            title: "Fresh Uncategorized", cwd: "/work/Codes", cwdDisplay: "Codes",
+            mtime: now - 60, live: true, attention: .none
+        )
+        let olderGroupSession = SessionSummary(
+            key: "codex:g-old", runtime: "codex", corralID: "codex:g-old",
+            title: "Older Group", cwd: "/work/B", cwdDisplay: "B",
+            mtime: now - 300, live: false, attention: .none
+        )
+        let sessions = [newestGroupSession, recentFallbackSession, olderGroupSession]
+
+        let snapshotJSON = """
+        {
+          "schema_version": 1,
+          "revision": 10,
+          "generated_at": \(now),
+          "session_ttl_seconds": 129600,
+          "staging_new": [],
+          "pinned_active": [],
+          "groups": [
+            {
+              "id": "grp_new",
+              "name": "Group New",
+              "desc": "New",
+              "last_active_at": \(now - 10),
+              "session_count": 1,
+              "sessions": [
+                {"key": "codex:g-new", "ref": "codex:g-new", "title": "Newest Group", "runtime": "codex", "mtime": \(now - 10), "live": true, "attention_kind": "none", "project": "A"}
+              ]
+            },
+            {
+              "id": "grp_old",
+              "name": "Group Old",
+              "desc": "Old",
+              "last_active_at": \(now - 300),
+              "session_count": 1,
+              "sessions": [
+                {"key": "codex:g-old", "ref": "codex:g-old", "title": "Older Group", "runtime": "codex", "mtime": \(now - 300), "live": false, "attention_kind": "none", "project": "B"}
+              ]
+            }
+          ],
+          "fallback_recent": [
+            {"key": "codex:fb-mid", "ref": "codex:fb-mid", "title": "Fresh Uncategorized", "runtime": "codex", "mtime": \(now - 60), "live": true, "attention_kind": "none", "project": "Codes"}
+          ]
+        }
+        """
+        let snapshot = try JSONDecoder().decode(SmartListSnapshot.self, from: Data(snapshotJSON.utf8))
+
+        let iosSections = SessionListStore.Section.smartSections(
+            snapshot: snapshot,
+            sessions: sessions,
+            now: now,
+            allowEmbeddedFallback: true,
+            isDeleted: { _ in false },
+            resolveKey: { $0 }
+        )
+        XCTAssertEqual(
+            iosSections.map(\.id),
+            ["smart:group:grp_new", "smart:fallback", "smart:group:grp_old"],
+            "iOS Recent Other should interleave by recency instead of sinking to the bottom"
+        )
+
+        let macSections = DesktopSidebarProjection.smartSections(
+            snapshot: snapshot,
+            sessions: sessions,
+            layout: .empty,
+            allowEmbeddedFallback: true,
+            isDeleted: { _ in false },
+            resolveKey: { $0 }
+        )
+        XCTAssertEqual(
+            macSections.map(\.id),
+            ["smart:group:grp_new", "smart:fallback", "smart:group:grp_old"],
+            "macOS Recent Other should interleave by recency instead of sinking to the bottom"
+        )
+    }
 }

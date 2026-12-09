@@ -9,6 +9,7 @@ struct MacPluginsSettings: View {
     @State private var feed: HostPluginFeed?
     @State private var removeTarget: HostPluginItem?
     @State private var purgeDataOnRemove = false
+    @State private var showVoiceSettings = false
 
     private var selectedHost: HostInfo? {
         if let selectedHostID, let matched = appModel.hosts.first(where: { $0.hostID == selectedHostID }) {
@@ -20,6 +21,11 @@ struct MacPluginsSettings: View {
     var body: some View {
         Form {
             if appModel.hosts.isEmpty {
+                if VoiceInputPluginRegistry.shared.isAvailable {
+                    Section("plugins.installed") {
+                        voiceClientPluginRow
+                    }
+                }
                 Section {
                     ContentUnavailableView("hosts.empty.title", systemImage: "desktopcomputer")
                         .frame(maxWidth: .infinity)
@@ -55,6 +61,10 @@ struct MacPluginsSettings: View {
         }
         .onDisappear {
             feed?.deactivate()
+        }
+        .sheet(isPresented: $showVoiceSettings) {
+            VoiceInputPluginRegistry.shared.plugin.makeSettingsSheet()
+                .modifier(MacZoomContent())
         }
         .sheet(item: $removeTarget) { plugin in
             RemovePluginConfirmSheet(
@@ -147,7 +157,10 @@ struct MacPluginsSettings: View {
     @ViewBuilder
     private func readySections(feed: HostPluginFeed, snapshot: HostPluginsSnapshot) -> some View {
         Section {
-            if snapshot.plugins.isEmpty {
+            if VoiceInputPluginRegistry.shared.isAvailable {
+                voiceClientPluginRow
+            }
+            if snapshot.plugins.isEmpty && !VoiceInputPluginRegistry.shared.isAvailable {
                 Text("plugins.empty")
                     .foregroundStyle(.secondary)
             } else {
@@ -207,6 +220,62 @@ struct MacPluginsSettings: View {
                         Text(verbatim: "corral-\(ext.command)")
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var voiceClientPluginRow: some View {
+        let plugin = VoiceInputPluginRegistry.shared.plugin
+        LabeledContent {
+            HStack(spacing: 10 * interfaceScale) {
+                Toggle("", isOn: Binding(
+                    get: { plugin.isUserEnabled },
+                    set: { plugin.isUserEnabled = $0 }
+                ))
+                .labelsHidden()
+                .accessibilityLabel(Text(verbatim: plugin.name))
+
+                Menu {
+                    Button("voice.plugin.configure") {
+                        showVoiceSettings = true
+                    }
+                } label: {
+                    Label("action.more", systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .tint(.secondary)
+                .fixedSize()
+                .help(Text("action.more"))
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 3 * interfaceScale) {
+                HStack(spacing: 6 * interfaceScale) {
+                    Text(verbatim: plugin.name)
+                        .fontWeight(.medium)
+                    if !plugin.version.isEmpty {
+                        Text(verbatim: "v\(plugin.version)")
+                            .interfaceFont(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("voice.plugin.badge_pro")
+                        .interfaceFont(.caption2.weight(.semibold))
+                        .foregroundStyle(plugin.isEntitled ? Palette.accent : Palette.inkSecondary)
+                        .padding(.horizontal, 5 * interfaceScale)
+                        .padding(.vertical, 1 * interfaceScale)
+                        .background(
+                            Capsule().fill((plugin.isEntitled ? Palette.accent : Palette.inkSecondary).opacity(0.14))
+                        )
+                }
+                Text("voice.plugin.description")
+                    .interfaceFont(.caption)
+                    .foregroundStyle(.secondary)
+                Text(verbatim: "⌘⇧M · \(plugin.statusSummary)")
+                    .interfaceFont(.caption.monospaced())
+                    .foregroundStyle(.tertiary)
             }
         }
     }

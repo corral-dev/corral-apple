@@ -336,6 +336,22 @@ final class MacWorkspace {
         sessionPresentation.setPromptsOpen(open, for: canonicalPaneKey(key), host: hostID)
     }
 
+    var promptsCardDefaultWidth: CGFloat? {
+        sessionPresentation.promptsCardWidth
+    }
+
+    var promptsCardDefaultHeight: CGFloat? {
+        sessionPresentation.promptsCardHeight
+    }
+
+    func setPromptsCardDefaultWidth(_ width: CGFloat?) {
+        sessionPresentation.setPromptsCardWidth(width)
+    }
+
+    func setPromptsCardDefaultHeight(_ height: CGFloat?) {
+        sessionPresentation.setPromptsCardHeight(height)
+    }
+
     #if DEBUG
     func promptsCardChoicesSnapshot() -> [String: Bool] { sessionPresentation.promptsSnapshot() }
     func restorePromptsCardChoices(_ snapshot: [String: Bool]) { sessionPresentation.restorePrompts(snapshot) }

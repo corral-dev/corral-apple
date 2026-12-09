@@ -945,7 +945,44 @@ struct LifecycleProbe {
         bounded.setPromptsOpen(false, for: "latest", host: "one")
         check(eviction.value == 1 && bounded.promptsOpen(for: "oldest", host: "one") == nil,
               "eviction did not invalidate the previously read value")
-        print("PASS presentation choices: legacy reload, isolated fields/hosts, three promotion paths, bounded eviction and inspection")
+
+        // Default prompts card width/height persistence, clamping, observation and reset.
+        let widthChanged = ModeChangeCounter(), heightChanged = ModeChangeCounter()
+        withObservationTracking { _ = workspace.promptsCardDefaultWidth }
+            onChange: { widthChanged.increment() }
+        withObservationTracking { _ = workspace.promptsCardDefaultHeight }
+            onChange: { heightChanged.increment() }
+        workspace.setPromptsCardDefaultWidth(412.4)
+        check(workspace.promptsCardDefaultWidth == 412 && widthChanged.value == 1 && heightChanged.value == 0,
+              "setting prompts card default width did not round, observe independently, or store")
+        workspace.setPromptsCardDefaultHeight(520.6)
+        check(workspace.promptsCardDefaultHeight == 521 && heightChanged.value == 1,
+              "setting prompts card default height did not round or observe")
+        let reloadedSize = MacSessionPresentationPreferences(defaults: defaults, persists: true)
+        check(reloadedSize.promptsCardWidth == 412 && reloadedSize.promptsCardHeight == 521,
+              "prompts card default size did not persist across relaunch")
+        workspace.setPromptsCardDefaultWidth(100)
+        workspace.setPromptsCardDefaultHeight(50)
+        check(workspace.promptsCardDefaultWidth == MacSessionPresentationPreferences.promptsCardMinWidth
+              && workspace.promptsCardDefaultHeight == MacSessionPresentationPreferences.promptsCardMinHeight,
+              "prompts card default size did not clamp to minimums")
+        workspace.setPromptsCardDefaultWidth(2000)
+        workspace.setPromptsCardDefaultHeight(3000)
+        check(workspace.promptsCardDefaultWidth == MacSessionPresentationPreferences.promptsCardMaxWidth
+              && workspace.promptsCardDefaultHeight == MacSessionPresentationPreferences.promptsCardMaxHeight,
+              "prompts card default size did not clamp to maximums")
+        dry.setPromptsCardWidth(350)
+        dry.setPromptsCardHeight(360)
+        check(defaults.double(forKey: MacSessionPresentationPreferences.promptsCardWidthKey) == Double(MacSessionPresentationPreferences.promptsCardMaxWidth)
+              && defaults.double(forKey: MacSessionPresentationPreferences.promptsCardHeightKey) == Double(MacSessionPresentationPreferences.promptsCardMaxHeight),
+              "dry-run inspection overwrote persisted prompts card default size")
+        workspace.setPromptsCardDefaultWidth(nil)
+        workspace.setPromptsCardDefaultHeight(nil)
+        check(workspace.promptsCardDefaultWidth == nil && workspace.promptsCardDefaultHeight == nil
+              && defaults.object(forKey: MacSessionPresentationPreferences.promptsCardWidthKey) == nil
+              && defaults.object(forKey: MacSessionPresentationPreferences.promptsCardHeightKey) == nil,
+              "resetting prompts card default size did not clear persisted values")
+        print("PASS presentation choices: legacy reload, isolated fields/hosts, three promotion paths, bounded eviction, prompts card default size and inspection")
     }
 
     /// Settings → "New Sessions Open In" also fills the first open of a session

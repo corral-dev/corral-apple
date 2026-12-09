@@ -1027,18 +1027,22 @@ struct MacSidebar: View {
         switch section.kind {
         case .pinned, .bucket(.today), .smartStagingNew, .smartPinnedActive:
             defaultExpanded = true
-        case .smartGroup:
+        case .smartGroup, .smartFallback:
             let pool = allSections ?? sidebarSections
             let smartGroupIDs = pool.compactMap { s -> String? in
-                if case .smartGroup = s.kind { return s.id }
-                return nil
+                switch s.kind {
+                case .smartGroup, .smartFallback: return s.id
+                default: return nil
+                }
             }
-            if let idx = smartGroupIDs.firstIndex(of: section.id) {
+            if smartGroupIDs.count <= 1 {
+                defaultExpanded = true
+            } else if let idx = smartGroupIDs.firstIndex(of: section.id) {
                 defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
             } else {
                 defaultExpanded = true
             }
-        case .bucket, .smartFallback:
+        case .bucket:
             defaultExpanded = false
         }
         return Binding(

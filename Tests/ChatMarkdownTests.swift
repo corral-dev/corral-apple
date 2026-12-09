@@ -455,6 +455,68 @@ final class ChatMarkdownTests: XCTestCase {
         XCTAssertEqual(purges, 3, "explicit purge must remain unthrottled")
     }
 
+    func testCJKPunctuationEmphasisStrongStrikethroughAndCode() {
+        let samples: [(String, String, String)] = [
+            ("靠**缩进（4 个空格）**划分代码", "靠缩进（4 个空格）划分代码", "缩进（4 个空格）"),
+            ("这是**「重点」**内容", "这是「重点」内容", "「重点」"),
+            ("使用**《规范》**来检查", "使用《规范》来检查", "《规范》"),
+            ("用**100%**性能与**C++**语言", "用100%性能与C++语言", "100%"),
+            ("点开**`Workflow`**试试看", "点开Workflow试试看", "Workflow"),
+            ("这是**✨重点✨**吗", "这是✨重点✨吗", "✨重点✨"),
+            ("这是***斜粗（说明）***文字", "这是斜粗（说明）文字", "斜粗（说明）"),
+        ]
+        for (source, expectedText, boldNeedle) in samples {
+            let attributed = ChatMarkdown.attributed(source)
+            let rendered = String(attributed.characters)
+            XCTAssertEqual(rendered, expectedText, source)
+            XCTAssertFalse(rendered.contains("**"), source)
+            XCTAssertFalse(rendered.contains("\u{205F}"), source)
+            XCTAssertTrue(
+                nsString(attributed).hasSemiboldOrBoldFont(containing: boldNeedle),
+                "expected bold/semibold on \(boldNeedle) in \(source)"
+            )
+        }
+
+        let strike = ChatMarkdown.attributed("这是~~删除（说明）~~文字")
+        XCTAssertEqual(String(strike.characters), "这是删除（说明）文字")
+        XCTAssertFalse(String(strike.characters).contains("~~"))
+        XCTAssertTrue(strike.runs.contains { $0.inlinePresentationIntent?.contains(.strikethrough) == true })
+    }
+
+    func testLatexMathRendersSwiftMathAttachmentsAndPreservesCopy() {
+        let source = #"""
+        - **BF16**：$70\text{亿} \times 2\text{ B} \approx 14\text{ GB}$
+        - **QLoRA 4-bit**：再除以 4 $\approx 3.5\text{ GB}$(实际约 4.5–5 GB)
+
+        $$
+        E = mc^2
+        $$
+        """#
+        let attributed = ChatMarkdown.attributed(source)
+        let font = UIFont.systemFont(ofSize: 16)
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+        mutable.addAttribute(.font, value: font, range: NSRange(location: 0, length: mutable.length))
+        ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: font, isUser: false)
+        ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
+        ChatMarkdownDecorator.replaceMathExpressions(in: mutable, bodyFont: font, foreground: .label)
+
+        var mathAttachments: [ChatMathAttachment] = []
+        mutable.enumerateAttribute(.attachment, in: NSRange(location: 0, length: mutable.length)) { val, _, _ in
+            if let att = val as? ChatMathAttachment {
+                mathAttachments.append(att)
+            }
+        }
+        XCTAssertEqual(mathAttachments.count, 3, "expected 2 inline + 1 display SwiftMath attachments")
+        for att in mathAttachments {
+            XCTAssertNotNil(att.image)
+            XCTAssertGreaterThan(att.bounds.width, 4)
+            XCTAssertGreaterThan(att.bounds.height, 4)
+        }
+        XCTAssertEqual(mathAttachments[0].original, #"$70\text{亿} \times 2\text{ B} \approx 14\text{ GB}$"#)
+        XCTAssertEqual(mathAttachments[1].original, #"$\approx 3.5\text{ GB}$"#)
+        XCTAssertEqual(mathAttachments[2].original, "$$E = mc^2$$")
+    }
+
     private func nsString(_ attributed: AttributedString) -> NSAttributedString {
         NSAttributedString(attributed)
     }

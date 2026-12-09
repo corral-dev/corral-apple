@@ -100,14 +100,27 @@ final class SessionListStore {
             var result: [Section] = []
             var stagingItems = resolve(snapshot.stagingNew, seen: &seen, allowFallback: false)
             let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
-            var groupSections: [Section] = []
-            for group in snapshot.groups {
+            var orderedSections: [(lastActiveAt: Double, order: Int, section: Section)] = []
+            for (idx, group) in snapshot.groups.enumerated() {
                 let items = resolve(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
                 if !items.isEmpty {
-                    groupSections.append(.smartGroup(id: group.id, name: group.name, desc: group.desc, sessions: items))
+                    let lastActive = items.map(\.mtime).max() ?? group.lastActiveAt
+                    orderedSections.append((
+                        lastActive,
+                        idx,
+                        .smartGroup(id: group.id, name: group.name, desc: group.desc, sessions: items)
+                    ))
                 }
             }
             let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
+            if !fallbackItems.isEmpty {
+                let fallbackLastActive = fallbackItems.map(\.mtime).max() ?? 0
+                orderedSections.append((fallbackLastActive, snapshot.groups.count, .smartFallback(fallbackItems)))
+            }
+            orderedSections.sort {
+                if $0.lastActiveAt != $1.lastActiveAt { return $0.lastActiveAt > $1.lastActiveAt }
+                return $0.order < $1.order
+            }
 
             for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
                 && !isDeleted(s.key)
@@ -123,8 +136,7 @@ final class SessionListStore {
 
             if !stagingItems.isEmpty { result.append(.smartStagingNew(stagingItems)) }
             if !pinnedItems.isEmpty { result.append(.smartPinnedActive(pinnedItems)) }
-            result.append(contentsOf: groupSections)
-            if !fallbackItems.isEmpty { result.append(.smartFallback(fallbackItems)) }
+            result.append(contentsOf: orderedSections.map(\.section))
             if result.isEmpty {
                 let fallback = sessions.filter {
                     ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key))

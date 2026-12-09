@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "fixtureDirectory": "Tests/Fixtures/MarkdownConformance",
+  "retrieved": "2026-11-15",
+  "checksSupported": [
+    "utf8-byte-identity: the block partition reassembles the source bytes exactly",
+    "block-partition: contiguous, non-overlapping block ranges covering the whole document",
+    "line-index: physical line records with exact UTF-16 and UTF-8 starts that rejoin the source",
+    "coordinates: UTF-8 column <-> UTF-16 offset round trip cross-checked against an independent scalar walk",
+    "edit-reversal: partition and coordinate invariants hold after deterministic edits and their reversal"
+  ],
+  "checksUnsupported": [
+    "semantic HTML rendering conformance: the core stores source ranges and spans, it does not render HTML, so the published `html` field is retained as provenance only and is never compared",
+    "inline/block classification against the specification's element type: no AST-to-HTML projection exists in the core"
+  ],
+  "fixtures": [
+    {
+      "dialect": "CommonMark",
+      "version": "0.31.2",
+      "license": "CC BY-SA 4.0",
+      "attribution": "CommonMark Spec by John MacFarlane",
+      "source": "https://spec.commonmark.org/0.31.2/spec.json",
+      "path": "commonmark-0.31.2.json",
+      "exampleCount": 652,
+      "disabledExampleCount": 0,
+      "sha256": "d431b29d97b6f73e69d547109cf5081578fac931e72afe95639ebe766c1b2a20",
+      "bytes": 140487,
+      "retrieved": "2026-11-15",
+      "notes": "Unmodified official JSON download; the `html` field is retained as provenance only and is not compared."
+    },
+    {
+      "dialect": "GFM",
+      "version": "0.29-gfm",
+      "specFileVersion": "0.29",
+      "license": "CC BY-SA 4.0",
+      "attribution": "GitHub Flavored Markdown Spec, based on the CommonMark Spec by John MacFarlane",
+      "source": "https://raw.githubusercontent.com/github/cmark-gfm/27d942c8b0a62d192f616e5bf3578f4b6a89e180/test/spec.txt",
+      "extractor": "https://raw.githubusercontent.com/github/cmark-gfm/27d942c8b0a62d192f616e5bf3578f4b6a89e180/test/spec_tests.py",
+      "upstreamCommit": "27d942c8b0a62d192f616e5bf3578f4b6a89e180",
+      "path": "gfm-0.29-gfm.json",
+      "exampleCount": 672,
+      "disabledExampleCount": 2,
+      "sha256": "1cbdc145d0669ce6312f8d79eb8068a7b55474ab330645a34060170838519e7f",
+      "bytes": 178883,
+      "retrieved": "2026-11-15",
+      "notes": "Generated from the published spec.txt with the upstream get_tests() algorithm; disabled examples (task lists) are kept and flagged instead of skipped."
+    }
+  ]
+}
