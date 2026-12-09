@@ -41,7 +41,5 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Corral uses the local network to connect directly to your computer without a public relay.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Corral uses the microphone for real-time voice input to your assistant sessions and terminal.</string>
 </dict>
 </plist>
