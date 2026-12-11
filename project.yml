@@ -89,6 +89,7 @@ targets:
         UILaunchScreen: {}
         NSCameraUsageDescription: Corral uses the camera to scan the pairing QR code on your computer.
         NSPhotoLibraryUsageDescription: Corral lets you pick a photo to send to a running assistant session.
+        NSMicrophoneUsageDescription: Corral uses the microphone for real-time voice input to your assistant sessions.
         NSLocalNetworkUsageDescription: Corral uses the local network to connect directly to your computer without a public relay.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -218,6 +219,7 @@ targets:
         NSBonjourServices:
           - _corral._tcp.
         NSLocalNetworkUsageDescription: Corral uses the local network to connect directly to your computer without a public relay.
+        NSMicrophoneUsageDescription: Corral uses the microphone for real-time voice input to your assistant sessions and terminal.
         CFBundleURLTypes:
           - CFBundleURLName: com.example.corral
             CFBundleURLSchemes:
