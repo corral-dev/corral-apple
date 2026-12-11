@@ -729,11 +729,18 @@ private struct MacWorkflowCanvasViewport: View {
 
 private struct MacWorkflowNodeCard: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppModel.self) private var appModel
     let node: WorkflowNodeSummary
     let isSelected: Bool
     let onSelect: () -> Void
 
     @State private var isHovered = false
+
+    private var visibleRuntime: String? {
+        guard let runtime = node.effectiveRuntime,
+              appModel.connectedRuntimes.contains(where: { $0.id.lowercased() == runtime.lowercased() }) else { return nil }
+        return runtime
+    }
 
     var body: some View {
         let cardBg = MacWorkflowFormatting.cardSurface(colorScheme: colorScheme)
@@ -762,13 +769,14 @@ private struct MacWorkflowNodeCard: View {
                 Spacer(minLength: 6)
 
                 HStack(spacing: 6) {
-                    Text(verbatim: node.effectiveTargetLabel)
+                    Text(verbatim: visibleRuntime == nil && node.effectiveRuntime != nil
+                         ? (node.requested?.capability ?? node.kind) : node.effectiveTargetLabel)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    if node.degraded, let runtime = node.effectiveRuntime {
+                    if node.degraded, let runtime = visibleRuntime {
                         Text(verbatim: "↪ \(Palette.runtimeDisplayName(runtime))")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(MacWorkflowFormatting.waitingTextColor(colorScheme: colorScheme))
@@ -846,7 +854,7 @@ private struct MacWorkflowNodeCard: View {
 
     @ViewBuilder
     private var nodeBadge: some View {
-        if node.kind == "agent", let runtime = node.effectiveRuntime {
+        if node.kind == "agent", let runtime = visibleRuntime {
             RuntimeBadge(runtimeID: runtime, size: 22)
         } else {
             let symbol = switch node.kind {

@@ -190,7 +190,6 @@ private struct MacGeneralSettings: View {
     var body: some View {
         Form {
             MacDisplaySettingsSection()
-            MacConnectionSettingsSection()
             #if CORRAL_DIRECT_DOWNLOAD
             MacUpdateSettings()
             #endif
@@ -256,18 +255,6 @@ private struct MacZoomPickerRow: View {
         }
         if zoom.persistenceFailed {
             Text("mac.zoom.save_failed").foregroundStyle(.red)
-        }
-    }
-}
-
-private struct MacConnectionSettingsSection: View {
-    @Environment(AppModel.self) private var appModel
-
-    var body: some View {
-        @Bindable var model = appModel
-        Section("settings.connection") {
-            Toggle("hosts.prefer_direct", isOn: $model.preferDirectConnection)
-                .help(Text("hosts.prefer_direct.help"))
         }
     }
 }

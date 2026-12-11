@@ -85,11 +85,7 @@ struct SessionRuntimeFilterRow: View {
     var onSmartRefresh: (() -> Void)? = nil
 
     var body: some View {
-        let activeRuntimes = SessionListFiltering.visibleRuntimes(
-            hostRuntimes: hostRuntimes,
-            sessions: sessions,
-            selected: selected
-        )
+        let activeRuntimes = SessionListFiltering.visibleRuntimes(hostRuntimes: hostRuntimes)
         let quickCountText = quickFilter.count(sessions: sessions).formatted()
         SessionFilterScrollView { viewportWidth in
             AdaptiveFilterRowLayout(
@@ -162,6 +158,9 @@ struct SessionRuntimeFilterRow: View {
             }
         }
         .padding(.horizontal, SessionListLayout.rowHorizontal)
+        .onChange(of: activeRuntimes, initial: true) { _, available in
+            selected.formIntersection(available)
+        }
         #if DEBUG
         .task {
             if ProcessInfo.processInfo.arguments.contains("-CorralInspectSelectedFilters") {

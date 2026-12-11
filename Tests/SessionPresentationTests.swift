@@ -194,4 +194,29 @@ final class SessionPresentationTests: XCTestCase {
         XCTAssertEqual(store.session(for: "pi:u")?.lastMessageRole, "user")
         XCTAssertEqual(SessionPresentation.preview(for: store.session(for: "pi:u")!), "新提问")
     }
+
+    func testSmartGroupStatusDotDetectionAndPreviewReveal() {
+        let plain1 = SessionSummary(key: "codex:1", attention: .none, marker: "")
+        let plain2 = SessionSummary(key: "codex:2", attention: .none, marker: "")
+        let plain3 = SessionSummary(key: "codex:3", attention: .none, marker: "")
+        let unreadDot = SessionSummary(key: "codex:4", attention: .unread, marker: "unread")
+        let plain5 = SessionSummary(key: "codex:5", attention: .none, marker: "")
+        let workingDot = SessionSummary(key: "codex:6", attention: .working, marker: "working")
+        let waitingDot = SessionSummary(key: "codex:7", attention: .waiting, marker: "waiting")
+        let recentDot = SessionSummary(key: "codex:8", attention: .none, marker: "recent")
+
+        XCTAssertFalse(SessionPresentation.hasStatusDot(for: plain1))
+        XCTAssertTrue(SessionPresentation.hasStatusDot(for: unreadDot))
+        XCTAssertTrue(SessionPresentation.hasStatusDot(for: workingDot))
+        XCTAssertTrue(SessionPresentation.hasStatusDot(for: waitingDot))
+        XCTAssertTrue(SessionPresentation.hasStatusDot(for: recentDot))
+
+        let all = [plain1, plain2, plain3, unreadDot, plain5, workingDot]
+        let preview = SessionPresentation.smartGroupPreviewItems(all, previewLimit: 3, session: { $0 })
+        XCTAssertEqual(
+            preview.map(\.key),
+            ["codex:1", "codex:2", "codex:3", "codex:4", "codex:6"],
+            "Collapsed smart group preview must keep first 3 rows and reveal any dotted sessions beyond the limit"
+        )
+    }
 }

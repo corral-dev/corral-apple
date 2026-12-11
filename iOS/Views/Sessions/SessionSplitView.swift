@@ -447,7 +447,7 @@ private struct SessionSplitView: View {
                 if pendingLookupTicket == ticket { pendingLookupTicket = nil }
                 return
             }
-            guard ActiveRuntimeVisibility.isListVisible(summary) else {
+            guard feed.listStore.isRuntimeVisible(summary) else {
                 if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
                     pendingLookupTicket = nil
                     pendingNotificationRequest = nil

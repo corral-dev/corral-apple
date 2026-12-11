@@ -20,12 +20,6 @@ private enum LaunchPrewarmer {
             return
         }
         #endif
-        let preferDirect: Bool
-        if UserDefaults.standard.object(forKey: "corral.preferDirect") == nil {
-            preferDirect = true
-        } else {
-            preferDirect = UserDefaults.standard.bool(forKey: "corral.preferDirect")
-        }
         let deviceName = UIDeviceName.current
         let terminalTheme: TerminalTheme = {
             let stored = AppAppearance.resolve(
@@ -48,7 +42,7 @@ private enum LaunchPrewarmer {
                 LaunchHandshakePrewarmer.prewarm(
                     host: host,
                     devicePrivateKey: key,
-                    includeLocal: preferDirect,
+                    includeLocal: true,
                     deviceName: deviceName,
                     terminalTheme: terminalTheme
                 )

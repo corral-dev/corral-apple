@@ -34,14 +34,6 @@ final class AppModel {
     let restarts = SessionRestartTracker()
     /// Follow-up prompt queue shared across active and background sessions.
     let followUpQueue = FollowUpQueueStore()
-    /// 开启时局域网与中继并发抢答；关闭时只走中继（写入 UserDefaults）。
-    var preferDirectConnection: Bool {
-        didSet {
-            guard preferDirectConnection != oldValue else { return }
-            UserDefaults.standard.set(preferDirectConnection, forKey: "corral.preferDirect")
-            client?.setIncludeLocal(preferDirectConnection)
-        }
-    }
     /// 会话对话内容字号档位（写入 UserDefaults）。
     var sessionTextSize: SessionTextSize {
         didSet {
@@ -117,11 +109,6 @@ final class AppModel {
     init(hostStore: HostStore = .shared) {
         self.hostStore = hostStore
         hosts = hostStore.hosts
-        if UserDefaults.standard.object(forKey: "corral.preferDirect") == nil {
-            preferDirectConnection = true
-        } else {
-            preferDirectConnection = UserDefaults.standard.bool(forKey: "corral.preferDirect")
-        }
         let resolvedTextSize = SessionTextSize.resolve(
             stored: UserDefaults.standard.string(forKey: SessionTextSize.storageKey)
         )
@@ -169,7 +156,7 @@ final class AppModel {
 
     static func loadCachedRuntimes(for hostID: String) -> [RuntimeEntry]? {
         guard let data = UserDefaults.standard.data(forKey: runtimesCacheKey(for: hostID)) else { return nil }
-        return try? JSONDecoder().decode([RuntimeEntry].self, from: data)
+        return (try? JSONDecoder().decode([RuntimeEntry].self, from: data))?.filter(\.isInstalled)
     }
 
     private static func saveCachedCapabilities(_ caps: HostCapabilities, for hostID: String) {
@@ -183,14 +170,11 @@ final class AppModel {
         }
     }
 
-    private static func saveCachedRuntimes(_ runtimes: [RuntimeEntry], for hostID: String) {
-        guard !hostID.isEmpty, !runtimes.isEmpty else { return }
+    static func saveCachedRuntimes(_ runtimes: [RuntimeEntry], for hostID: String) {
+        guard !hostID.isEmpty, let data = try? JSONEncoder().encode(runtimes) else { return }
         let key = runtimesCacheKey(for: hostID)
-        DispatchQueue.global(qos: .utility).async {
-            guard let data = try? JSONEncoder().encode(runtimes) else { return }
-            if UserDefaults.standard.data(forKey: key) != data {
-                UserDefaults.standard.set(data, forKey: key)
-            }
+        if UserDefaults.standard.data(forKey: key) != data {
+            UserDefaults.standard.set(data, forKey: key)
         }
     }
 
@@ -311,7 +295,7 @@ final class AppModel {
             if let prewarmed = LaunchHandshakePrewarmer.claimAuthenticated(
                 hostID: host.hostID,
                 publicKeyHex: host.publicKeyHex,
-                includeLocal: preferDirectConnection
+                includeLocal: true
             ) {
                 do {
                     let boot = try await prewarmed.value
@@ -322,32 +306,26 @@ final class AppModel {
                     hello = try remote.adoptPrewarmedBootstrap(
                         boot,
                         host: host,
-                        includeLocal: preferDirectConnection
+                        includeLocal: true
                     )
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
                     guard client === remote else { return }
-                    try await remote.connect(
-                        host: host,
-                        includeLocal: preferDirectConnection,
-                        bonjourHints: []
-                    )
+                    try await remote.connect(host: host)
                     guard client === remote else { return }
                     hello = try await remote.hello(name: UIDeviceName.current)
                 }
             } else {
-                try await remote.connect(
-                    host: host,
-                    includeLocal: preferDirectConnection,
-                    bonjourHints: []
-                )
+                try await remote.connect(host: host)
                 guard client === remote else { return }
                 hello = try await remote.hello(name: UIDeviceName.current)
             }
             guard client === remote else { return }
             Self.saveCachedCapabilities(remote.hostCapabilities, for: host.hostID)
-            Self.saveCachedRuntimes(remote.hostRuntimes, for: host.hostID)
+            if let runtimes = remote.hostRuntimeCatalog {
+                Self.saveCachedRuntimes(runtimes, for: host.hostID)
+            }
             applyHelloRelayIfNeeded(hello, hostID: host.hostID)
             applyHelloLocalHintsIfNeeded(hello, hostID: host.hostID)
             applyHelloHostNameIfNeeded(hello, hostID: host.hostID)
@@ -361,7 +339,7 @@ final class AppModel {
             )
             suppressPathReconnectUntil = nil
             if deferredPathCheck { deferredPathCheck = false; handleSceneBecameActive() }
-            if preferDirectConnection, remote.activeTransport == .relay {
+            if remote.activeTransport == .relay {
                 Task { [weak remote, weak self] in
                     await remote?.tryUpgradeToLocalIfNeeded()
                     guard let self, let remote, self.client === remote else { return }
@@ -448,7 +426,6 @@ final class AppModel {
             return
         }
         if let client {
-            client.setIncludeLocal(preferDirectConnection)
             if client.state == .ready {
                 Task { [weak self] in
                     _ = await client.probeAndMigrateIfNeeded()
@@ -477,19 +454,9 @@ final class AppModel {
 
         // 与日常连接同一套抢答：局域网候选与中继并发，禁止串行死等。
         // 本地别名由 HostStore 持有：抢答用的 HostInfo 只需路由身份，显示走 displayName。
-        var host = HostInfo(from: payload)
-        if !preferDirectConnection {
-            host = HostInfo(
-                hostID: host.hostID,
-                name: host.name,
-                publicKeyHex: host.publicKeyHex,
-                relayURL: host.relayURL,
-                localHints: [],
-                pairedAt: host.pairedAt
-            )
-        }
+        let host = HostInfo(from: payload)
         do {
-            try await remote.connect(host: host, includeLocal: preferDirectConnection)
+            try await remote.connect(host: host)
             try Task.checkCancellation()
             guard client === remote else { throw CancellationError() }
             _ = try await remote.pair(code: payload.pairingCode, name: deviceName, platform: UIDeviceName.pairingPlatform)

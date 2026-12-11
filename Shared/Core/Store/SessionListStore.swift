@@ -52,6 +52,7 @@ final class SessionListStore {
             sessions: [SessionSummary],
             now: TimeInterval = Date().timeIntervalSince1970,
             allowEmbeddedFallback: Bool = true,
+            installedRuntimeIDs: Set<String>? = nil,
             isDeleted: (String) -> Bool = { _ in false },
             resolveKey: (String) -> String = { $0 }
         ) -> [Section] {
@@ -81,7 +82,7 @@ final class SessionListStore {
                         items.append(live)
                     } else if allowFallback {
                         let fallback = m.fallbackSessionSummary()
-                        if ActiveRuntimeVisibility.isListVisible(fallback) {
+                        if ActiveRuntimeVisibility.isListVisible(fallback, installedIDs: installedRuntimeIDs) {
                             items.append(fallback)
                         }
                     }
@@ -147,6 +148,8 @@ final class SessionListStore {
         }
     }
 
+    private(set) var installedRuntimes: [RuntimeEntry]?
+    private(set) var installedRuntimeIDs: Set<String>?
     private(set) var sections: [Section] = []
     private(set) var windowSessions: [SessionSummary] = []
     private(set) var waitingCount: Int = 0
@@ -227,7 +230,7 @@ final class SessionListStore {
         return true
     }
 
-    func loadPersisted(hostID: String) {
+    func loadPersisted(hostID: String, runtimes: [RuntimeEntry]? = nil) {
         refreshCalendar()
         guard self.hostID != hostID else { return }
         if self.hostID != hostID {
@@ -247,6 +250,7 @@ final class SessionListStore {
             metadataEpoch &+= 1
         }
         self.hostID = hostID
+        updateInstalledRuntimes(runtimes)
         guard let cached = SessionListCache.load(hostID: hostID) else {
             rebuildSections()
             return
@@ -277,12 +281,27 @@ final class SessionListStore {
         }
     }
 
-    func applyListResponse(_ response: SessionsListResponse, persist: Bool = true) {
+    func updateInstalledRuntimes(_ runtimes: [RuntimeEntry]?) {
+        let installed = runtimes?.filter(\.isInstalled)
+        guard installedRuntimes != installed else { return }
+        installedRuntimes = installed
+        installedRuntimeIDs = installed.map { Set($0.map { $0.id.lowercased() }) }
+        metadataEpoch &+= 1
+        rebuildSections()
+    }
+
+    func isRuntimeVisible(_ session: SessionSummary) -> Bool {
+        ActiveRuntimeVisibility.isListVisible(session, installedIDs: installedRuntimeIDs)
+    }
+
+    @discardableResult
+    func applyListResponse(_ response: SessionsListResponse, persist: Bool = true) -> Bool {
         let calendarChanged = updateCalendarContext()
         // Ordering covers the entire reply, including aliases and retirement.
         // A delayed unchanged reply must not mutate a newer metadata epoch.
-        if let revision = response.revision, revision < acceptedRevision { return }
+        if let revision = response.revision, revision < acceptedRevision { return false }
         if let revision = response.revision { acceptedRevision = revision }
+        if let runtimes = response.runtimes { updateInstalledRuntimes(runtimes) }
         // Install canonical evidence before migration, otherwise an old green
         // placeholder is copied to an out-of-window canonical identity.
         var mutated = false
@@ -303,12 +322,12 @@ final class SessionListStore {
                 version = next
                 versionChanged = true
             }
-            guard anyPriorMutation || calendarChanged || versionChanged else { return }
             if persist && (anyPriorMutation || versionChanged) { persistIfNeeded() }
             if anyPriorMutation || calendarChanged { rebuildSections() }
-            return
+            return true
         }
         replaceWindow(response.sessions, version: response.version, revision: response.revision, persist: persist, priorMutation: anyPriorMutation)
+        return true
     }
 
     /// Follow host-authoritative provisional → canonical keys.
@@ -418,7 +437,7 @@ final class SessionListStore {
     func session(for key: String) -> SessionSummary? {
         _ = metadataEpoch
         guard let found = recordsByKey[resolvedKey(key)],
-              ActiveRuntimeVisibility.isListVisible(found)
+              isRuntimeVisible(found)
         else { return nil }
         return found
     }
@@ -437,7 +456,7 @@ final class SessionListStore {
     /// A deliberate open joins ordinary navigation without modifying activity.
     /// Keep preview retention separate: rendering a search row is not a visit.
     func revealSession(_ session: SessionSummary) {
-        guard !isDeleted(session.key), ActiveRuntimeVisibility.isListVisible(session) else { return }
+        guard !isDeleted(session.key), isRuntimeVisible(session) else { return }
         let key = resolvedKey(session.key)
         revealedKeys.removeAll { $0 == key }
         revealedKeys.append(key)
@@ -512,7 +531,7 @@ final class SessionListStore {
         if lastServerQuery == searchQuery, let hits = searchKeys { sourceKeys = hits }
         else { sourceKeys = browsableKeys }
         return sourceKeys.compactMap { recordsByKey[$0] }.filter { session in
-            ActiveRuntimeVisibility.isListVisible(session)
+            isRuntimeVisible(session)
                 && session.matches(query: searchQuery)
         }
     }
@@ -672,9 +691,7 @@ final class SessionListStore {
 
     private func rebuildSections() {
         updateCalendarContext()
-        let nextWindow = browsableKeys.compactMap { recordsByKey[$0] }.filter {
-            ActiveRuntimeVisibility.isListVisible($0)
-        }
+        let nextWindow = browsableKeys.compactMap { recordsByKey[$0] }.filter { isRuntimeVisible($0) }
         if nextWindow != windowSessions {
             windowSessions = nextWindow
             windowRevision &+= 1

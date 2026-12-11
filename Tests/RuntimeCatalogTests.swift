@@ -28,8 +28,7 @@ final class RuntimeCatalogTests: XCTestCase {
         XCTAssertTrue(catalog.isLoaded)
         XCTAssertFalse(catalog.isLoading)
         XCTAssertNil(catalog.errorMessage)
-        XCTAssertEqual(catalog.runtimes.map(\.id), ["claude", "pi", "antigravity", "cursor"])
-        XCTAssertFalse(catalog.runtimes[3].isUsable)
+        XCTAssertEqual(catalog.runtimes.map(\.id), ["claude", "pi", "antigravity"])
     }
 
     func testEmptySuccessIsNotFailureAndDoesNotRefetch() async {

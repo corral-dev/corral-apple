@@ -129,7 +129,21 @@ final class TerminalInputPassiveTests: XCTestCase {
         XCTAssertEqual(stream.inspectionBacklogBytes, 0)
     }
 
-    private func snapshot(seq: Int, bytes: Int) -> [String: Any] {
+    func testDictationSanitizerFlattensShellLineBreaksWithoutLosingCJK() {
+        let input = "  echo 你好\r\nrm -rf /tmp/demo\n第三行\u{2028}第四行  "
+        let shellSafe = TerminalInputSender.sanitizedDictatedText(input, isShell: true)
+        XCTAssertEqual(shellSafe, "echo 你好 rm -rf /tmp/demo 第三行 第四行")
+        XCTAssertFalse(shellSafe.contains("\n"))
+        XCTAssertFalse(shellSafe.contains("\r"))
+
+        let agentSafe = TerminalInputSender.sanitizedDictatedText(input, isShell: false)
+        XCTAssertEqual(agentSafe, "echo 你好\nrm -rf /tmp/demo\n第三行\n第四行")
+        XCTAssertFalse(agentSafe.contains("\r"))
+
+        XCTAssertEqual(TerminalInputSender.sanitizedDictatedText(" \r\n\t ", isShell: true), "")
+    }
+
+        private func snapshot(seq: Int, bytes: Int) -> [String: Any] {
         snapshot(seq: seq, text: String(repeating: "A", count: bytes))
     }
 

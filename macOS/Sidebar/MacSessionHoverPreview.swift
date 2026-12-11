@@ -84,10 +84,17 @@ struct MacSessionHoverDigest: Equatable {
         for msg in recentMessages where msg.seq > 0 {
             let role = msg.role.lowercased()
             guard role == "user" || role == "assistant" else { continue }
+            let isUser = (role == "user")
+            if isUser {
+                if !promptOrderBySeq.isEmpty {
+                    guard promptOrderBySeq[msg.seq] != nil else { continue }
+                } else if ConversationMessagePolicy.userPrompts(from: [msg]).isEmpty {
+                    continue
+                }
+            }
             let raw = msg.chatBodyText ?? msg.text ?? ""
             let cleaned = HoverExcerptFormatter.clean(raw, maxChars: 520)
             guard !cleaned.isEmpty else { continue }
-            let isUser = (role == "user")
             // Merge consecutive assistant prose bubbles into one progress block.
             if !isUser, let last = turns.last, !last.isUser {
                 let merged = last.text + " " + cleaned
@@ -104,6 +111,33 @@ struct MacSessionHoverDigest: Equatable {
                     promptIndex: isUser ? promptOrderBySeq[msg.seq] : nil,
                     text: cleaned
                 ))
+            }
+        }
+
+        // Defense-in-depth for older hosts or tool-heavy caches where `recentMessages`
+        // only captured trailing assistant prose after many tool calls: splice in the
+        // latest human prompt from `session.userPrompts` at its chronological position
+        // so the card still shows the recent turn instead of pairing #1 with the last reply.
+        if !turns.isEmpty,
+           userPrompts.count >= 2,
+           let latestPrompt = userPrompts.last,
+           latestPrompt.seq != userPrompts.first?.seq,
+           !turns.contains(where: { $0.isUser && $0.seq == latestPrompt.seq }) {
+            let latestText = HoverExcerptFormatter.clean(
+                latestPrompt.chatBodyText ?? latestPrompt.text ?? "",
+                maxChars: 520
+            )
+            if !latestText.isEmpty {
+                let insertIdx = turns.firstIndex(where: { $0.seq > latestPrompt.seq }) ?? turns.count
+                turns.insert(
+                    RawTurn(
+                        seq: latestPrompt.seq,
+                        isUser: true,
+                        promptIndex: promptOrderBySeq[latestPrompt.seq],
+                        text: latestText
+                    ),
+                    at: insertIdx
+                )
             }
         }
 
@@ -166,8 +200,22 @@ struct MacSessionHoverDigest: Equatable {
         let openingPrompt = tailContainsOpening ? nil : firstPromptText
         let hasOmittedMiddle: Bool = {
             guard openingPrompt != nil else { return false }
+            if let firstSeq = firstPromptSeq,
+               let openingIdx = turns.firstIndex(where: { $0.isUser && $0.seq == firstSeq }) {
+                let tailStartIdx = turns.count - tailSlice.count
+                return tailStartIdx > openingIdx + 1
+            }
             if let firstTailUserIndex = tailSlice.first(where: \.isUser)?.promptIndex {
-                return firstTailUserIndex > 2
+                if firstTailUserIndex > 2 {
+                    return true
+                }
+                if firstTailUserIndex == 2 {
+                    return tailSlice.first?.isUser == true
+                }
+                return false
+            }
+            if let totalPrompts, totalPrompts > 1 {
+                return true
             }
             return turns.count > tailSlice.count + 1
         }()
@@ -441,10 +489,10 @@ struct MacSessionHoverCardView: View {
     }
 }
 
-// MARK: - Single-Panel Floating Controller (Cold 300ms / Warm 60ms / Close 120ms)
+// MARK: - Single-Panel Floating Controller
 
 @MainActor
-final class MacSessionHoverPreviewController {
+final class MacSessionHoverPreviewController: NSResponder {
     /// Cold open delay: fast enough to feel crisp, slow enough to ignore pointer sweeps.
     static let coldOpenDelay: Duration = .milliseconds(300)
     /// Warm switch delay when scanning across adjacent rows while already open.
@@ -465,6 +513,7 @@ final class MacSessionHoverPreviewController {
     private var hostingView: NSHostingView<MacSessionHoverCardView>?
     private weak var attachedParentWindow: NSWindow?
     private weak var observedScrollView: NSScrollView?
+    private var listTrackingArea: NSTrackingArea?
     private weak var observedWindow: NSWindow?
     private weak var activeAnchorView: HoverAnchorView?
 
@@ -500,6 +549,9 @@ final class MacSessionHoverPreviewController {
         hideTask?.cancel()
         fetchTask?.cancel()
         scrollResyncTask?.cancel()
+        if let listTrackingArea {
+            observedScrollView?.removeTrackingArea(listTrackingArea)
+        }
         if let monitor = pointerMonitor {
             NSEvent.removeMonitor(monitor)
         }
@@ -658,6 +710,7 @@ final class MacSessionHoverPreviewController {
         scrollResyncTask = nil
         dismissImmediately()
         removePointerMonitor()
+        removeListTrackingArea()
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
@@ -667,6 +720,11 @@ final class MacSessionHoverPreviewController {
     }
 
     // MARK: - Pointer Hit-Testing (Scroll & Cell-Reuse Safe)
+
+    override func mouseExited(with event: NSEvent) {
+        guard let listTrackingArea, event.trackingArea === listTrackingArea else { return }
+        dismissImmediately()
+    }
 
     private func handlePointerMoved(in eventWindow: NSWindow?, locationInWindow: NSPoint) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -683,13 +741,8 @@ final class MacSessionHoverPreviewController {
         } else {
             pointInWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
         }
-        let pointInScrollView = scrollView.convert(pointInWindow, from: nil)
-        guard scrollView.bounds.contains(pointInScrollView) else {
-            if pendingKey != nil || panel?.isVisible == true {
-                if let key = pendingKey ?? currentItem?.key {
-                    rowExited(key: key)
-                }
-            }
+        guard containsListPoint(pointInWindow, in: scrollView) else {
+            dismissImmediately()
             return
         }
 
@@ -705,10 +758,21 @@ final class MacSessionHoverPreviewController {
         return hitTestAnchor(atWindowPoint: pointInWindow, in: window)
     }
 
+    private func containsListPoint(_ pointInWindow: NSPoint, in scrollView: NSScrollView) -> Bool {
+        // SwiftUI's safe-area bar sits over the scroll view and reserves a content inset.
+        let frame = scrollView.convert(scrollView.visibleRect, to: nil)
+        let insets = scrollView.contentInsets
+        return NSRect(
+            x: frame.minX + insets.left,
+            y: frame.minY + insets.bottom,
+            width: max(0, frame.width - insets.left - insets.right),
+            height: max(0, frame.height - insets.top - insets.bottom)
+        ).contains(pointInWindow)
+    }
+
     private func hitTestAnchor(atWindowPoint pointInWindow: NSPoint, in window: NSWindow) -> HoverAnchorView? {
-        guard let scrollView = observedScrollView, scrollView.window === window else { return nil }
-        let pointInScrollView = scrollView.convert(pointInWindow, from: nil)
-        guard scrollView.bounds.contains(pointInScrollView) else { return nil }
+        guard let scrollView = observedScrollView, scrollView.window === window,
+              containsListPoint(pointInWindow, in: scrollView) else { return nil }
 
         for anchor in mountedAnchors.allObjects {
             guard anchor.window === window, !anchor.isHiddenOrHasHiddenAncestor else { continue }
@@ -782,7 +846,7 @@ final class MacSessionHoverPreviewController {
 
             async let messagesResp: SessionMessagesResponse? = try? await client.call(
                 WireProtocol.mSessionMessages,
-                params: ["key": key, "limit": 20],
+                params: ["key": key, "limit": 32, "text_only": true],
                 as: SessionMessagesResponse.self
             )
             async let promptsResp: SessionUserPromptsResponse? = supportsUserPrompts
@@ -1001,11 +1065,21 @@ final class MacSessionHoverPreviewController {
             NotificationCenter.default.removeObserver(token)
         }
         notificationTokens.removeAll()
+        removeListTrackingArea()
         observedScrollView = scrollView
         observedWindow = window
 
         let center = NotificationCenter.default
         if let scrollView {
+            // The local mouse-move monitor does not receive moves outside the app window.
+            let area = NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            listTrackingArea = area
+            scrollView.addTrackingArea(area)
             notificationTokens.append(
                 center.addObserver(
                     forName: NSScrollView.willStartLiveScrollNotification,
@@ -1066,6 +1140,13 @@ final class MacSessionHoverPreviewController {
         )
     }
 
+    private func removeListTrackingArea() {
+        if let listTrackingArea {
+            observedScrollView?.removeTrackingArea(listTrackingArea)
+            self.listTrackingArea = nil
+        }
+    }
+
     private func installPointerMonitorIfNeeded() {
         guard pointerMonitor == nil else { return }
         pointerMonitor = NSEvent.addLocalMonitorForEvents(
@@ -1074,7 +1155,8 @@ final class MacSessionHoverPreviewController {
             let eventType = event.type
             let eventWindow = event.window
             let loc = event.locationInWindow
-            Task { @MainActor in
+            // AppKit delivers local monitors on the main thread. Keep exit and move events ordered.
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 if eventType == .scrollWheel {
                     // Only suppress when scrolling inside our sidebar scroll view.

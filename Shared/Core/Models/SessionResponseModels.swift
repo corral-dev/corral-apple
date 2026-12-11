@@ -17,6 +17,8 @@ nonisolated struct SessionsListResponse: Codable, Sendable {
     /// Exact host reconciliation of explicit visits outside its bounded window.
     let retainedSessions: [SessionSummary]?
     let missingKeys: [String]?
+    /// A present empty catalog is authoritative; nil is a legacy host reply.
+    let runtimes: [RuntimeEntry]?
 
     enum CodingKeys: String, CodingKey {
         case sessions, version, unchanged
@@ -26,6 +28,7 @@ nonisolated struct SessionsListResponse: Codable, Sendable {
         case aliases
         case retainedSessions = "retained_sessions"
         case missingKeys = "missing_keys"
+        case runtimes
     }
 
     init(
@@ -37,7 +40,8 @@ nonisolated struct SessionsListResponse: Codable, Sendable {
         revision: UInt64? = nil,
         aliases: [String: String]? = nil,
         retainedSessions: [SessionSummary]? = nil,
-        missingKeys: [String]? = nil
+        missingKeys: [String]? = nil,
+        runtimes: [RuntimeEntry]? = nil
     ) {
         self.sessions = sessions
         self.version = version
@@ -48,6 +52,7 @@ nonisolated struct SessionsListResponse: Codable, Sendable {
         self.aliases = aliases
         self.retainedSessions = retainedSessions
         self.missingKeys = missingKeys
+        self.runtimes = runtimes
     }
 
     init(from decoder: Decoder) throws {
@@ -73,6 +78,8 @@ nonisolated struct SessionsListResponse: Codable, Sendable {
             [FailableDecodable<SessionSummary>].self, forKey: .retainedSessions
         ))?.compactMap(\.value)
         missingKeys = try? container.decodeIfPresent([String].self, forKey: .missingKeys)
+        runtimes = (try? container.decodeIfPresent([FailableDecodable<RuntimeEntry>].self, forKey: .runtimes))?
+            .compactMap(\.value).filter(\.isInstalled)
         if unchanged {
             sessions = []
             return
@@ -99,6 +106,7 @@ nonisolated struct SessionsListResponse: Codable, Sendable {
         try container.encodeIfPresent(aliases, forKey: .aliases)
         try container.encodeIfPresent(retainedSessions, forKey: .retainedSessions)
         try container.encodeIfPresent(missingKeys, forKey: .missingKeys)
+        try container.encodeIfPresent(runtimes, forKey: .runtimes)
     }
 }
 

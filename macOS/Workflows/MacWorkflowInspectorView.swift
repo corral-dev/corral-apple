@@ -18,6 +18,12 @@ struct MacWorkflowInspectorView: View {
     let isReadonly: Bool
     var onOpenSession: (String) -> Void
 
+    private var visibleRuntime: String? {
+        guard let runtime = node.effectiveRuntime,
+              sessionFeed?.listStore.installedRuntimeIDs?.contains(runtime.lowercased()) == true else { return nil }
+        return runtime
+    }
+
     @State private var selectedTab: Tab = .summary
     @State private var copiedOutput = false
     @State private var copiedSession = false
@@ -119,7 +125,7 @@ struct MacWorkflowInspectorView: View {
 
     @ViewBuilder
     private var inspectorBadge: some View {
-        if node.kind == "agent", let runtime = node.effectiveRuntime {
+        if node.kind == "agent", let runtime = visibleRuntime {
             RuntimeBadge(runtimeID: runtime, size: 28)
         } else {
             let symbol = switch node.nodeType {
@@ -305,7 +311,8 @@ struct MacWorkflowInspectorView: View {
                 runtimeID: nil
             ))
         }
-        if let resolved = node.resolved?.targetID, !resolved.isEmpty {
+        if let resolved = node.resolved?.targetID, !resolved.isEmpty,
+           node.effectiveRuntime == nil || visibleRuntime != nil {
             entries.append(MetadataEntry(
                 id: "resolved",
                 label: String(localized: "workflows.field.resolved_target"),
@@ -314,7 +321,7 @@ struct MacWorkflowInspectorView: View {
                 runtimeID: nil
             ))
         }
-        if let runtime = node.effectiveRuntime, !runtime.isEmpty {
+        if let runtime = visibleRuntime {
             entries.append(MetadataEntry(
                 id: "runtime",
                 label: String(localized: "workflows.field.runtime"),

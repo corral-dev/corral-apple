@@ -6,6 +6,24 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.30 (225) / iPhone 1.0.245 (272)
+
+### English
+
+- On Mac and iPhone, connected hosts show only the coding agents installed on that host. Corral automatically tries the local network when connecting, without a separate setting.
+- Smart Session List opens groups for sessions that need attention and keeps sessions with status dots visible in collapsed groups.
+- On Mac, sidebar previews show conversation text even when sessions contain many tool calls, and close when the pointer leaves the session list. Group dividers stay in place on hover, and the Your prompts card adjusts its height to fit while you resize its width.
+- Voice capture starts immediately and shows the mic level in the existing controls when the Pro voice plugin is available. On Mac, terminal dictation inserts text for review without submitting it.
+- iPhone chat now renders math formulas and handles emphasis around Chinese and other East Asian punctuation more consistently. Smart Session List also loads its saved view offline and orders other recent sessions by recency.
+
+### 简体中文
+
+- Mac 和 iPhone 连接主机后，只显示该主机已安装的编程助手。连接时会自动尝试局域网，无需额外设置。
+- 智能会话列表会为需要关注的会话展开分组；分组收起时，带状态圆点的会话依然可见。
+- Mac 侧边栏预览在会话含有大量工具调用时也会显示对话正文，鼠标移出会话列表后自动关闭。悬停时分组分隔线保持稳定；「你的提示词」卡片可调宽度，高度随内容自动适配。
+- 支持 Pro 语音插件时，录音立即开始，麦克风音量直接显示在现有控件上。Mac 终端听写会先插入文字供检查，不会自动提交。
+- iPhone 对话新增数学公式渲染，并改善中文等东亚文字标点附近的加粗和斜体显示。智能会话列表也能离线载入已保存的视图，并按活跃时间排列其他近期会话。
+
 ## Mac 1.0.29 (224)
 
 ### English

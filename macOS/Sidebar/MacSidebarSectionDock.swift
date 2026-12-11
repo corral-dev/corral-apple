@@ -201,35 +201,39 @@ struct MacSidebarInlineSectionHeader: View {
     let count: Int
     let interfaceScale: CGFloat
     let style: MacSidebarSectionHeaderContent.HeaderStyle
-    var showsTopSeparator: Bool = false
+    var separatorListWidth: CGFloat?
     let action: () -> Void
 
     @State private var isHovered = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            if showsTopSeparator {
+        Button(action: action) {
+            MacSidebarSectionHeaderContent(
+                title: title,
+                count: count,
+                interfaceScale: interfaceScale,
+                isHovered: isHovered,
+                isDocked: false,
+                style: style
+            )
+            // Native headers extend 14 pt beyond session content, independent of text zoom.
+            .padding(.trailing, 14)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        // The native chevron centers on the entire header. Keep the count there too.
+        .padding(.vertical, separatorListWidth == nil ? 0 : 7 * interfaceScale)
+        .overlay(alignment: .topLeading) {
+            if let listWidth = separatorListWidth, listWidth > 0 {
+                // The chevron can narrow the header's relative container too. The
+                // outer list measurement excludes that change; keep 14/16 pt margins.
                 Divider()
                     .overlay(Color(nsColor: .separatorColor).opacity(0.65))
-                    .padding(.top, 8 * interfaceScale)
-                    .padding(.bottom, 6 * interfaceScale)
-                    .padding(.trailing, 14)
-            }
-            Button(action: action) {
-                MacSidebarSectionHeaderContent(
-                    title: title,
-                    count: count,
-                    interfaceScale: interfaceScale,
-                    isHovered: isHovered,
-                    isDocked: false,
-                    style: style
-                )
-                // Native headers extend 14 pt beyond session content, independent of text zoom.
-                .padding(.trailing, 14)
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering in
-                isHovered = hovering
+                    .frame(width: max(0, listWidth - 14 - 16))
+                    .padding(.top, 4 * interfaceScale)
+                    .allowsHitTesting(false)
             }
         }
     }

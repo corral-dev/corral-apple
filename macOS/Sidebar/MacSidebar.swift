@@ -28,6 +28,7 @@ struct MacSidebar: View {
     @State private var clock = SessionClock()
     @State private var selectedKeys: Set<String> = []
     @State private var sectionDock = MacSidebarSectionDockState()
+    @State private var sessionListWidth: CGFloat = 0
     @State private var revealedPulseKey: String?
     @State private var revealedPulseSerial = 0
     @State private var hoverPreview = MacSessionHoverPreviewController()
@@ -69,9 +70,7 @@ struct MacSidebar: View {
         return feed.listStore.session(for: key)
     }
     private var effectiveHostRuntimes: [RuntimeEntry] {
-        if workspace.runtimeCatalog.isLoaded { return workspace.runtimes }
-        if appModel.connectedHostID == feed.host.hostID { return appModel.connectedRuntimes }
-        return []
+        feed.listStore.installedRuntimes ?? workspace.runtimes
     }
     /// Text search uses the same host-catalog hits as the iPhone. The ordinary
     /// 80-row display window is only the immediate/local fallback, not the
@@ -325,6 +324,7 @@ struct MacSidebar: View {
     }
 
     private var list: some View {
+        let listWidth = sessionListWidth
         let sections = sidebarSections
         let expanded = Set(sections.filter { expansion(for: $0).wrappedValue }.map(\.id))
         let visible = orderBox.projection.visibleKeys(expanding: expanded)
@@ -381,7 +381,7 @@ struct MacSidebar: View {
                     ForEach(displayItems, id: \.session.key) { item in
                         itemView(item)
                     }
-                    if case .smartGroup = section.kind, section.items.count > Self.smartGroupPreviewLimit, !hasActiveScope {
+                    if case .smartGroup = section.kind, section.items.count > Self.smartGroupPreviewLimit, !hasActiveScope, (hiddenCount > 0 || isShowingAll) {
                         HStack(spacing: 4 * interfaceScale) {
                             Image(systemName: isShowingAll ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 9 * interfaceScale, weight: .semibold))
@@ -412,7 +412,7 @@ struct MacSidebar: View {
                         count: section.items.count,
                         interfaceScale: interfaceScale,
                         style: headerStyle(for: section),
-                        showsTopSeparator: isSmartModeActive && section.id != sections.first?.id,
+                        separatorListWidth: isSmartModeActive && section.id != sections.first?.id ? listWidth : nil,
                         action: { toggleSection(section) }
                     )
                     .help(sectionHelp(for: section))
@@ -428,6 +428,9 @@ struct MacSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+            sessionListWidth = width
+        }
         .onDisappear {
             hoverPreview.tearDown()
             smartListFeed?.deactivate()
@@ -881,6 +884,7 @@ struct MacSidebar: View {
                 sessions: scoped,
                 layout: sidebarLayout,
                 allowEmbeddedFallback: !hasActiveScope,
+                installedRuntimeIDs: feed.listStore.installedRuntimeIDs,
                 isDeleted: { feed.listStore.isDeleted($0) },
                 resolveKey: { feed.listStore.resolvedKey($0) }
             )
@@ -1012,7 +1016,11 @@ struct MacSidebar: View {
               section.items.count > Self.smartGroupPreviewLimit else {
             return section.items
         }
-        return Array(section.items.prefix(Self.smartGroupPreviewLimit))
+        return SessionPresentation.smartGroupPreviewItems(
+            section.items,
+            previewLimit: Self.smartGroupPreviewLimit,
+            session: \.session
+        )
     }
 
     private func headerStyle(for section: DesktopSidebarProjection.Section) -> MacSidebarSectionHeaderContent.HeaderStyle {
@@ -1028,19 +1036,23 @@ struct MacSidebar: View {
         case .pinned, .bucket(.today), .smartStagingNew, .smartPinnedActive:
             defaultExpanded = true
         case .smartGroup, .smartFallback:
-            let pool = allSections ?? sidebarSections
-            let smartGroupIDs = pool.compactMap { s -> String? in
-                switch s.kind {
-                case .smartGroup, .smartFallback: return s.id
-                default: return nil
-                }
-            }
-            if smartGroupIDs.count <= 1 {
+            if section.items.contains(where: { SessionPresentation.hasStatusDot(for: $0.session) }) {
                 defaultExpanded = true
-            } else if let idx = smartGroupIDs.firstIndex(of: section.id) {
-                defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
             } else {
-                defaultExpanded = true
+                let pool = allSections ?? sidebarSections
+                let smartGroupIDs = pool.compactMap { s -> String? in
+                    switch s.kind {
+                    case .smartGroup, .smartFallback: return s.id
+                    default: return nil
+                    }
+                }
+                if smartGroupIDs.count <= 1 {
+                    defaultExpanded = true
+                } else if let idx = smartGroupIDs.firstIndex(of: section.id) {
+                    defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
+                } else {
+                    defaultExpanded = true
+                }
             }
         case .bucket:
             defaultExpanded = false

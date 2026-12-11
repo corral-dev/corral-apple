@@ -183,6 +183,7 @@ enum DesktopSidebarProjection {
         sessions: [SessionSummary],
         layout: DesktopLayout,
         allowEmbeddedFallback: Bool = true,
+        installedRuntimeIDs: Set<String>? = nil,
         isDeleted: (String) -> Bool = { _ in false },
         resolveKey: (String) -> String = { $0 }
     ) -> [Section] {
@@ -218,7 +219,7 @@ enum DesktopSidebarProjection {
                     items.append(Item(session: live, split: splitByKey[live.key] ?? splitByKey[resolved] ?? splitByKey[m.key]))
                 } else if allowFallback {
                     let fallback = m.fallbackSessionSummary()
-                    if ActiveRuntimeVisibility.isListVisible(fallback) {
+                    if ActiveRuntimeVisibility.isListVisible(fallback, installedIDs: installedRuntimeIDs) {
                         items.append(Item(session: fallback, split: splitByKey[resolved] ?? splitByKey[m.key]))
                     }
                 }

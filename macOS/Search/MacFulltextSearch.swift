@@ -16,6 +16,15 @@ struct MacFulltextSearch: View {
     }
     @State private var retrySerial = 0
     private var searchStore: FulltextSearchStore { state.store }
+    private var installedRuntimeIDs: [String] { appModel.connectedRuntimes.map { $0.id.lowercased() }.sorted() }
+    private var visibleResult: FulltextSearchResponse? {
+        guard var result = searchStore.result else { return nil }
+        let installed = Set(installedRuntimeIDs)
+        result.matches.removeAll { match in
+            !ActiveRuntimeVisibility.isListVisible(runtime: match.session?.runtime, key: match.key, installedIDs: installed)
+        }
+        return result
+    }
     /// Highlighted hit: first by default, moved by ↑/↓ in the field, opened
     /// by Return. A click selects and opens a hit directly.
     private var selection: String? {
@@ -48,7 +57,7 @@ struct MacFulltextSearch: View {
                     .onKeyPress(.upArrow) { moveHighlight(by: -1) }
                 if searchStore.isSearching || openingKey != nil {
                     ProgressView().interfaceControlSize(.small)
-                } else if let result = searchStore.result,
+                } else if let result = visibleResult,
                           !query.trimmingCharacters(in: .whitespaces).isEmpty,
                           result.total > 0 {
                     Text("search.count \(result.total)")
@@ -95,8 +104,9 @@ struct MacFulltextSearch: View {
             }
             #endif
         }
-        .task(id: SearchConnectionKey(query: query, client: appModel.clientIdentity, ready: appModel.connectionState == .connected, retry: retrySerial)) {
-            searchStore.prepare(query, client: appModel.client)
+        .task(id: SearchConnectionKey(query: query, client: appModel.clientIdentity, ready: appModel.connectionState == .connected, runtimes: installedRuntimeIDs, retry: retrySerial)) {
+            let runtimes = installedRuntimeIDs
+            searchStore.prepare(query, runtimes: runtimes, client: appModel.client)
             #if DEBUG
             inspectionStarted = Date()
             if ProcessInfo.processInfo.environment["CORRAL_INSPECTION_SEARCH_ACTION"] == "loading" {
@@ -105,14 +115,14 @@ struct MacFulltextSearch: View {
             #endif
             try? await Task.sleep(for: .milliseconds(50))
             guard !Task.isCancelled else { return }
-            await searchStore.search(query, client: appModel.client) { client in appModel.client === client }
+            await searchStore.search(query, runtimes: runtimes, client: appModel.client) { client in appModel.client === client }
         }
         .onChange(of: appModel.clientIdentity) { _, _ in cancelOpening(); cancelLoadMore(); searchStore.invalidate(); searchStore.prepare(query, client: appModel.client) }
         .onChange(of: appModel.connectionState) { _, _ in cancelOpening(); cancelLoadMore(); searchStore.invalidate(); searchStore.prepare(query, client: appModel.client) }
         .onDisappear { state.detachScroll(); cancelOpening(); cancelLoadMore(); searchStore.cancelPending() }
         .onExitCommand { dismissSearch() }
         #if DEBUG
-        .onChange(of: searchStore.result?.matches.map(\.key)) { _, keys in
+        .onChange(of: visibleResult?.matches.map(\.key)) { _, keys in
             guard !inspectionClaimed, let keys, !keys.isEmpty,
                   ProcessInfo.processInfo.environment["CORRAL_INSPECTION_SEARCH_ACTION"] == "open" else { return }
             inspectionClaimed = true
@@ -121,7 +131,7 @@ struct MacFulltextSearch: View {
                 "matches": keys.count, "uncached": workspace.feed?.listStore.session(for: target) == nil])
             Task {
                 try? await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled, searchStore.result?.matches.contains(where: { $0.key == target }) == true else { return }
+                guard !Task.isCancelled, visibleResult?.matches.contains(where: { $0.key == target }) == true else { return }
                 selection = target
                 openSelection()
             }
@@ -141,7 +151,7 @@ struct MacFulltextSearch: View {
             }
             .interfaceFrame(maxHeight: .infinity)
             .transition(.opacity)
-        } else if let result = searchStore.result, !query.trimmingCharacters(in: .whitespaces).isEmpty {
+        } else if let result = visibleResult, !query.trimmingCharacters(in: .whitespaces).isEmpty {
             if result.matches.isEmpty {
                 ContentUnavailableView.search(text: query)
                     .interfaceFrame(maxHeight: .infinity)
@@ -201,7 +211,7 @@ struct MacFulltextSearch: View {
     private var resultsState: ResultsState {
         if searchStore.errorMessage != nil { return .failed }
         if searchStore.isSearching { return .searching }
-        guard let result = searchStore.result, !query.trimmingCharacters(in: .whitespaces).isEmpty else { return .hint }
+        guard let result = visibleResult, !query.trimmingCharacters(in: .whitespaces).isEmpty else { return .hint }
         return result.matches.isEmpty ? .empty : .matches
     }
 
@@ -392,14 +402,14 @@ struct MacFulltextSearch: View {
 
     private func openSelection() {
         if searchStore.errorMessage != nil { retrySearch(); return }
-        guard let matches = searchStore.result?.matches, !matches.isEmpty else { return }
+        guard let matches = visibleResult?.matches, !matches.isEmpty else { return }
         let match = matches.first { $0.key == selection } ?? matches[0]
         openMatch(match.key, line: match.lines.first)
     }
 
     private func openMatch(_ key: String, line: FulltextLine? = nil) {
-        guard openingKey == nil else { return }
-        let resolvedLine = line ?? searchStore.result?.matches.first(where: { $0.key == key })?.lines.first
+        guard openingKey == nil, let match = visibleResult?.matches.first(where: { $0.key == key }) else { return }
+        let resolvedLine = line ?? match.lines.first
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let target: FulltextJumpTarget? = (resolvedLine != nil || !trimmedQuery.isEmpty)
             ? FulltextJumpTarget(line: resolvedLine, query: trimmedQuery)
@@ -477,7 +487,7 @@ struct MacFulltextSearch: View {
         if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() {
             return .ignored
         }
-        guard let matches = searchStore.result?.matches, !matches.isEmpty else { return .ignored }
+        guard let matches = visibleResult?.matches, !matches.isEmpty else { return .ignored }
         let index = matches.firstIndex { $0.key == selection } ?? -1
         let next = min(max(index + step, 0), matches.count - 1)
         if next >= max(0, matches.count - 6) {
@@ -494,6 +504,7 @@ private struct SearchConnectionKey: Hashable {
     let query: String
     let client: ObjectIdentifier?
     let ready: Bool
+    let runtimes: [String]
     let retry: Int
 }
 

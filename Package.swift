@@ -57,7 +57,6 @@ let package = Package(
                 "NewSessionChoiceLayoutTests.swift",
                 "RuntimeLogoTests.swift",
                 "SessionActionsMenuTests.swift",
-                "SessionHeaderPresentationTests.swift",
                 "SessionDeletionPresentationTests.swift",
                 "SessionTextSizeTests.swift",
                 "TerminalFunctionKeypadTests.swift",

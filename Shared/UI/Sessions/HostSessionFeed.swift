@@ -58,7 +58,7 @@ final class HostSessionFeed {
     /// Cache first, then connect, watch and refresh. Call from the surface's task;
     /// `beforeConnect` runs after the cached snapshot loads (iOS opens cached taps).
     func loadCacheIfNeeded() {
-        listStore.loadPersisted(hostID: host.hostID)
+        listStore.loadPersisted(hostID: host.hostID, runtimes: AppModel.loadCachedRuntimes(for: host.hostID) ?? [])
         if !listStore.sections.isEmpty {
             isLoading = false
         }
@@ -236,8 +236,17 @@ final class HostSessionFeed {
                   appModel.client === client,
                   appModel.connectedHostID == host.hostID else { return }
             didWatch = true
-            listStore.applyListResponse(response)
+            applyListResponse(response, client: client)
             loadError = nil
+            // Older hosts send availability only through runtimes.list.
+            if client.hostRuntimeCatalog == nil,
+               let catalog = try? await client.call(WireProtocol.mRuntimesList, as: SessionsListResponse.self),
+               !Task.isCancelled, revision == refreshRevision, appModel.client === client,
+               appModel.connectedHostID == host.hostID, client.hostRuntimeCatalog == nil,
+               let runtimes = catalog.runtimes {
+                listStore.updateInstalledRuntimes(runtimes)
+                applyRuntimeCatalog(runtimes, client: client)
+            }
         } catch {
             // A stale failure must not clear a newer loading state or assign errors.
             guard !Task.isCancelled, revision == refreshRevision,
@@ -265,6 +274,7 @@ final class HostSessionFeed {
               let client = appModel.client,
               client.reconnectHost?.hostID == host.hostID else { return }
         watchClient = client
+        if let runtimes = client.hostRuntimeCatalog { listStore.updateInstalledRuntimes(runtimes) }
         listStore.beginConnectionEpoch(preserveCachedVersion: !didWatch && !listStore.hasAcceptedServerRevision)
         let events = client.subscribe(channel: WireProtocol.chSessions)
         let hostID = host.hostID
@@ -280,10 +290,11 @@ final class HostSessionFeed {
                           self.appModel?.connectedHostID == hostID else { break }
                     switch decoded {
                     case let .notification(summary, kind):
+                        guard self.listStore.isRuntimeVisible(summary) else { continue }
                         client.warmRecentConversationTail([summary])
                         await self.onNotification?(summary, kind)
                     case let .list(response):
-                        self.listStore.applyListResponse(response)
+                        self.applyListResponse(response, client: client)
                         self.loadError = nil
                         await self.publishListChange(client)
                     case let .migrated(oldKey, newKey):
@@ -301,7 +312,8 @@ final class HostSessionFeed {
                 if event.data["kind"] as? String == "notification" {
                     if let payload = event.data["notification"] as? [String: Any],
                        let kind = event.data["notification_kind"] as? String,
-                       let summary = try? RemoteJSONDecoder.decode(SessionSummary.self, from: payload) {
+                       let summary = try? RemoteJSONDecoder.decode(SessionSummary.self, from: payload),
+                       self.listStore.isRuntimeVisible(summary) {
                         client.warmRecentConversationTail([summary])
                         await self.onNotification?(summary, kind)
                     }
@@ -313,7 +325,7 @@ final class HostSessionFeed {
                         from: JSONValueBox(value: event.data)
                     ), !Task.isCancelled, self.appModel?.client === client,
                        self.appModel?.connectedHostID == hostID {
-                        self.listStore.applyListResponse(response)
+                        self.applyListResponse(response, client: client)
                         self.loadError = nil
                         await self.publishListChange(client)
                     }
@@ -343,10 +355,25 @@ final class HostSessionFeed {
                       self.appModel?.client === handlerClient,
                       self.appModel?.connectedHostID == hostID else { return }
                 self.listStore.beginConnectionEpoch()
+                if let runtimes = handlerClient.hostRuntimeCatalog {
+                    self.listStore.updateInstalledRuntimes(runtimes)
+                    AppModel.saveCachedRuntimes(runtimes, for: hostID)
+                }
                 self.didWatch = false
                 await self.refresh(showLoading: false)
             }
         }
+    }
+
+    private func applyListResponse(_ response: SessionsListResponse, client: RemoteClient) {
+        guard listStore.applyListResponse(response), let runtimes = response.runtimes else { return }
+        applyRuntimeCatalog(runtimes, client: client)
+    }
+
+    private func applyRuntimeCatalog(_ runtimes: [RuntimeEntry], client: RemoteClient) {
+        guard client.hostRuntimeCatalog != runtimes else { return }
+        client.hostRuntimeCatalog = runtimes
+        AppModel.saveCachedRuntimes(runtimes, for: host.hostID)
     }
 
     // MARK: - Search

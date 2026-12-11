@@ -65,12 +65,12 @@ struct NewSessionSheet: View {
                             }
                         }
                     }
-                    if !recentCombos.isEmpty {
+                    if !visibleRecentCombos.isEmpty {
                         Divider()
                         VStack(alignment: .leading, spacing: Space.sm) {
                             mobileFieldLabel("session.new.quick")
                             NewSessionChoiceFlow {
-                                ForEach(recentCombos) { mobileQuickStart($0) }
+                                ForEach(visibleRecentCombos) { mobileQuickStart($0) }
                             }
                         }
                     }
@@ -105,7 +105,12 @@ struct NewSessionSheet: View {
     }
     #endif
 
-    private var usableRuntimes: [RuntimeEntry] { options.runtimes.filter(\.isUsable) }
+    private var usableRuntimes: [RuntimeEntry] { options.runtimes }
+
+    private var visibleRecentCombos: [RecentSessionCombo] {
+        let installed = Set(usableRuntimes.map { $0.id.lowercased() })
+        return recentCombos.filter { installed.contains($0.runtimeID.lowercased()) }
+    }
 
     private var canStart: Bool {
         #if os(macOS)
@@ -197,7 +202,7 @@ struct NewSessionSheet: View {
 
             macFooter
 
-            if !recentCombos.isEmpty {
+            if !visibleRecentCombos.isEmpty {
                 Divider()
                 macQuickStartTray
             }
@@ -213,15 +218,14 @@ struct NewSessionSheet: View {
         }
     }
 
-    /// Remembered starts sit in a visually quieter bottom tray below Cancel / Start
-    /// and remain usable without waiting for the catalog.
+    /// Remembered starts for installed runtimes sit below Cancel / Start.
     private var macQuickStartTray: some View {
         VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
             Text("session.new.quick")
                 .interfaceFont(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             MacFilterChoices {
-                ForEach(recentCombos) { quickStartButton($0) }
+                ForEach(visibleRecentCombos) { quickStartButton($0) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -573,7 +577,7 @@ struct NewSessionSheet: View {
     /// The project name already says where; the path only tells apart two
     /// rows that would otherwise read the same.
     private func needsPath(_ combo: RecentSessionCombo) -> Bool {
-        !combo.projectPath.isEmpty && recentCombos.contains { $0.id != combo.id && $0.title == combo.title }
+        !combo.projectPath.isEmpty && visibleRecentCombos.contains { $0.id != combo.id && $0.title == combo.title }
     }
     #endif
 
@@ -587,9 +591,8 @@ struct NewSessionSheet: View {
             return try await client.call(method)
         }
         // Both clients start from the most recent still-usable combination.
-        if let combo = recentCombos.first(where: { combo in
-            options.runtimes.contains { $0.id == combo.runtimeID && $0.isUsable }
-                && options.projects.contains { $0.path == combo.projectPath }
+        if let combo = visibleRecentCombos.first(where: { combo in
+            options.projects.contains { $0.path == combo.projectPath }
         }) {
             options.selectedRuntime = combo.runtimeID
             options.selectedProject = combo.projectPath
@@ -612,7 +615,7 @@ struct NewSessionSheet: View {
             Self.inspectedCreation = true
             await create()
         }
-        if !Self.inspectedCreation, arguments.contains("-CorralInspectCreateRecentSession"), let combo = recentCombos.first {
+        if !Self.inspectedCreation, arguments.contains("-CorralInspectCreateRecentSession"), let combo = visibleRecentCombos.first {
             Self.inspectedCreation = true
             await createFromCombo(combo)
         }
@@ -634,10 +637,9 @@ struct NewSessionSheet: View {
         )
     }
 
-    /// One-tap create from a remembered combo. A stale combo (assistant or
-    /// project removed on the host) surfaces the host error in the sheet
-    /// instead of silently creating something else.
+    /// One-tap create for an installed runtime using a remembered project.
     private func createFromCombo(_ combo: RecentSessionCombo) async {
+        guard visibleRecentCombos.contains(where: { $0.id == combo.id }) else { return }
         await createSession(
             runtimeID: combo.runtimeID,
             runtimeName: combo.runtimeName,

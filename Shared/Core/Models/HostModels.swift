@@ -200,8 +200,7 @@ nonisolated struct HelloResponse: Codable, Sendable {
         }
         if container.contains(.runtimes),
            let raw = try? container.decodeIfPresent([FailableDecodable<RuntimeEntry>].self, forKey: .runtimes) {
-            let entries = raw.compactMap(\.value).filter(\.isActive)
-            runtimes = entries.isEmpty ? nil : entries
+            runtimes = raw.compactMap(\.value).filter(\.isInstalled)
         } else {
             runtimes = nil
         }

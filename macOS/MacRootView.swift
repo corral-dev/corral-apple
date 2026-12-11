@@ -423,7 +423,9 @@ struct MacRootView: View {
                             VoiceInputPluginRegistry.shared.plugin.stopDictation()
                         },
                         onCancel: {
-                            VoiceInputPluginRegistry.shared.plugin.cancelDictation()
+                            if terminalVoiceSnapshot.isActive {
+                                VoiceInputPluginRegistry.shared.plugin.cancelDictation()
+                            }
                             terminalVoiceActive = false
                             terminalVoiceTargetKey = nil
                             terminalVoiceSnapshot = VoiceInputSnapshot()
@@ -493,10 +495,12 @@ struct MacRootView: View {
         let registry = VoiceInputPluginRegistry.shared
         guard registry.isEnabled else { return }
 
-        if terminalVoiceActive {
+        if terminalVoiceActive && terminalVoiceSnapshot.isActive {
             registry.plugin.stopDictation()
             return
         }
+        terminalVoiceActive = false
+        terminalVoiceTargetKey = nil
 
         guard let focusedKey = workspace.focusedKey else { return }
         let isTerminalTarget = ProjectShell.isShellKey(focusedKey) || focusedAgentPaneMode == .terminal
@@ -512,26 +516,30 @@ struct MacRootView: View {
             return
         }
 
-        terminalVoiceTargetKey = focusedKey
+        let boundKey = focusedKey
+        terminalVoiceTargetKey = boundKey
         terminalVoiceActive = true
         terminalVoiceSnapshot = VoiceInputSnapshot(phase: .connecting)
         plugin.startDictation(
             contextSummary: nil,
             onChange: { snap in
+                guard terminalVoiceTargetKey == boundKey else { return }
                 terminalVoiceSnapshot = snap
+                if snap.phase == .idle {
+                    terminalVoiceActive = false
+                    terminalVoiceTargetKey = nil
+                }
             },
             onCommit: { finalText in
-                let targetKey = terminalVoiceTargetKey ?? workspace.focusedKey
+                guard terminalVoiceTargetKey == boundKey else { return }
                 terminalVoiceActive = false
                 terminalVoiceTargetKey = nil
                 terminalVoiceSnapshot = VoiceInputSnapshot()
                 guard !finalText.isEmpty,
-                      let key = targetKey,
-                      let terminal = workspace.terminals.terminal(for: key, client: appModel.client) else {
+                      let terminal = workspace.terminals.terminal(for: boundKey, client: appModel.client) else {
                     return
                 }
-                let bytes = Array(finalText.utf8)
-                terminal.stream.input.send(ArraySlice(bytes))
+                terminal.stream.input.insertDictation(finalText, isShell: ProjectShell.isShellKey(boundKey))
             }
         )
     }

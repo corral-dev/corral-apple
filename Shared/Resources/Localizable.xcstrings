@@ -2474,39 +2474,6 @@
         }
       }
     },
-    "hosts.prefer_direct": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Prefer local network"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "优先局域网直连"
-          }
-        }
-      }
-    },
-    "hosts.prefer_direct.help": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect directly over your local network when reachable, falling back to relay otherwise."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "局域网可达时优先直连，否则自动回退至中继连接。"
-          }
-        }
-      }
-    },
     "hosts.unpair": {
       "extractionState": "manual",
       "localizations": {
@@ -7715,23 +7682,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "跟随系统"
-          }
-        }
-      }
-    },
-    "settings.connection": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connection"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接"
           }
         }
       }

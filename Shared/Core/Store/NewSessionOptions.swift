@@ -40,6 +40,7 @@ nonisolated struct RuntimeEntry: Codable, Identifiable, Sendable, Equatable {
     /// Catalog membership stays a strict allowlist: unknown ids must never be
     /// listed, auto-selected, or creatable in new-session/handoff pickers.
     var isActive: Bool { Self.activeIDs.contains(id.lowercased()) }
+    var isInstalled: Bool { isActive && isUsable }
 }
 
 /// Phone-wide session-history visibility. Known dormant identities keep stored
@@ -66,6 +67,19 @@ nonisolated enum ActiveRuntimeVisibility {
     }
     static func isListVisible(_ session: SessionSummary) -> Bool {
         !isDormant(runtime: session.runtime, key: session.key)
+    }
+
+    static func isListVisible(_ session: SessionSummary, installedIDs: Set<String>?) -> Bool {
+        isListVisible(runtime: session.runtime, key: session.key, installedIDs: installedIDs)
+    }
+
+    static func isListVisible(runtime: String?, key: String, installedIDs: Set<String>?) -> Bool {
+        guard !isDormant(runtime: runtime, key: key) else { return false }
+        guard let installedIDs else { return true }
+        let prefix = key.split(separator: ":", maxSplits: 1).first.map(String.init)
+        let value = runtime.flatMap { $0.isEmpty ? nil : $0 } ?? prefix
+        guard let id = value?.lowercased() else { return false }
+        return id == "shell" || installedIDs.contains(id)
     }
 }
 
@@ -101,7 +115,7 @@ final class NewSessionOptions {
                 guard let id = item["id"] as? String, !id.isEmpty else { return nil }
                 let entry = RuntimeEntry(id: id, name: item["name"] as? String,
                                     available: item["available"] as? Bool)
-                guard entry.isActive else { return nil }
+                guard entry.isInstalled else { return nil }
                 return entry
             }
             if !runtimes.contains(where: { $0.id == selectedRuntime && $0.isUsable }) {

@@ -561,7 +561,7 @@ final class SessionListFilteringTests: XCTestCase {
                        remembered.map(\.path))
     }
 
-    func testVisibleRuntimesHideUninstalledEmptyAndKeepInstalledOrSessionBacked() {
+    func testVisibleRuntimesUseOnlyInstalledHostCatalog() {
         let hostRuntimes = [
             RuntimeEntry(id: "claude", name: "Claude", available: true),
             RuntimeEntry(id: "codex", name: "Codex", available: true),
@@ -571,33 +571,13 @@ final class SessionListFilteringTests: XCTestCase {
             RuntimeEntry(id: "antigravity", name: "Antigravity", available: false),
             RuntimeEntry(id: "kimi", name: "Kimi", available: true),
         ]
-        let sessions = [
-            summary(key: "pi:1", runtime: "pi"),
-            summary(key: "kimi:1", runtime: "kimi"),
-        ]
-        XCTAssertEqual(
-            SessionListFiltering.visibleRuntimes(
-                hostRuntimes: hostRuntimes,
-                sessions: sessions
-            ),
-            [.claude, .codex, .pi]
-        )
-        // Explicitly selected filter stays visible even if uninstalled and empty.
-        XCTAssertEqual(
-            SessionListFiltering.visibleRuntimes(
-                hostRuntimes: hostRuntimes,
-                sessions: sessions,
-                selected: [.antigravity]
-            ),
-            [.claude, .codex, .pi, .antigravity]
-        )
-        XCTAssertEqual(
-            SessionListFiltering.visibleRuntimes(hostRuntimes: [], sessions: []),
-            []
-        )
+        let choices = SessionListFiltering.visibleRuntimes(hostRuntimes: hostRuntimes)
+        XCTAssertEqual(choices, [.claude, .codex])
+        XCTAssertEqual(Set([SessionRuntimeFilter.pi, .claude]).intersection(choices), [.claude])
+        XCTAssertEqual(SessionListFiltering.visibleRuntimes(hostRuntimes: []), [])
     }
 
-    func testHelloResponseDecodesActiveRuntimesAndHandlesLegacyAbsence() throws {
+    func testHelloResponseDistinguishesInstalledEmptyAndLegacyAbsence() throws {
         let payload = Data("""
         {
           "protocol": 1,
@@ -612,8 +592,10 @@ final class SessionListFilteringTests: XCTestCase {
         }
         """.utf8)
         let decoded = try JSONDecoder().decode(HelloResponse.self, from: payload)
-        XCTAssertEqual(decoded.runtimes?.map(\.id), ["claude", "antigravity"])
-        XCTAssertEqual(decoded.runtimes?.map(\.isUsable), [true, false])
+        XCTAssertEqual(decoded.runtimes?.map(\.id), ["claude"])
+
+        let empty = Data(#"{"protocol":1,"paired":true,"runtimes":[]}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(HelloResponse.self, from: empty).runtimes, [])
 
         let legacy = Data(#"{"protocol":1,"paired":true,"capabilities":{}}"#.utf8)
         let legacyDecoded = try JSONDecoder().decode(HelloResponse.self, from: legacy)

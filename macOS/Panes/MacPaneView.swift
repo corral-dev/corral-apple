@@ -87,8 +87,7 @@ struct MacPaneView: View {
                 let fitsBeside = cardFitsBeside
                 MacPromptsCardViewport(
                     fitsBeside: fitsBeside,
-                    preferredWidth: workspace.promptsCardDefaultWidth,
-                    preferredHeight: workspace.promptsCardDefaultHeight
+                    preferredWidth: workspace.promptsCardDefaultWidth
                 ) { layout in
                     MacPromptsCard(
                         prompts: prompts,
@@ -97,14 +96,11 @@ struct MacPaneView: View {
                         overContent: !fitsBeside,
                         onTerminal: mode == .terminal,
                         maxListHeight: layout.maxListHeight,
-                        explicitHeight: layout.explicitHeight,
                         maxResizeWidth: layout.maxResizeWidth,
-                        maxResizeHeight: layout.maxResizeHeight,
                         status: mode == .terminal ? promptStatus : nil,
                         onSelect: selectPrompt,
                         onJumpLatest: jumpToLatest,
-                        onCommitWidth: { workspace.setPromptsCardDefaultWidth($0) },
-                        onCommitHeight: { workspace.setPromptsCardDefaultHeight($0) }
+                        onCommitWidth: { workspace.setPromptsCardDefaultWidth($0) }
                     )
                     .interfacePadding(.top, Space.md)
                     .interfacePadding(.trailing, Space.md)

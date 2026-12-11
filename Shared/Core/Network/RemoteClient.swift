@@ -88,12 +88,13 @@ final class RemoteClient: NSObject {
             if oldValue != hostCapabilities { notifyStateChangeHandlers() }
         }
     }
-    /// Active runtimes from the last successful control-plane hello.
-    var hostRuntimes: [RuntimeEntry] = [] {
+    /// Installed runtimes from the host, with nil reserved for an absent catalog.
+    var hostRuntimeCatalog: [RuntimeEntry]? {
         didSet {
-            if oldValue != hostRuntimes { notifyStateChangeHandlers() }
+            if oldValue != hostRuntimeCatalog { notifyStateChangeHandlers() }
         }
     }
+    var hostRuntimes: [RuntimeEntry] { hostRuntimeCatalog ?? [] }
     /// Convenience: durable `command_id` receipts are available on this connection.
     var supportsCommandReceipts: Bool { hostCapabilities.commandReceipts }
     /// Convenience: history wire omits tool bodies; fetch via `session.toolDetail`.
@@ -608,7 +609,7 @@ final class RemoteClient: NSObject {
         activeTransport = nil
         hasBeenReady = false
         hostCapabilities = .empty
-        hostRuntimes = []
+        hostRuntimeCatalog = nil
         supportsMediaImage = false
         supportsMediaFile = false
         supportsInputFile = false

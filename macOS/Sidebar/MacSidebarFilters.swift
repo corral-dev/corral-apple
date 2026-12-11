@@ -83,11 +83,7 @@ struct MacSidebarFilters: View {
     }
 
     var body: some View {
-        let activeRuntimes = SessionListFiltering.visibleRuntimes(
-            hostRuntimes: hostRuntimes,
-            sessions: sessions,
-            selected: runtimes
-        )
+        let activeRuntimes = SessionListFiltering.visibleRuntimes(hostRuntimes: hostRuntimes)
         let quickCountText = quickFilter.count(sessions: sessions).formatted()
         VStack(alignment: .leading, spacing: 6 * interfaceScale) {
             MacAdaptiveFilterScrollView(
@@ -201,6 +197,9 @@ struct MacSidebarFilters: View {
                 .accessibilityHidden(true)
             }
             .accessibilityLabel(Text("sessions.filter.project"))
+        }
+        .onChange(of: activeRuntimes, initial: true) { _, available in
+            runtimes.formIntersection(available)
         }
         .onChange(of: sessions) { _, next in
             let reconciled = SessionListFiltering.reconcileChoices(

@@ -10,35 +10,28 @@ struct MacTerminalVoiceOverlay: View {
 
     var body: some View {
         HStack(spacing: Space.sm * interfaceScale) {
-            ZStack {
-                Circle()
-                    .fill(statusColor.opacity(0.16))
-                    .frame(width: 28 * interfaceScale, height: 28 * interfaceScale)
-                Image(systemName: iconName)
-                    .interfaceFont(.subheadline.weight(.semibold))
-                    .foregroundStyle(statusColor)
+            if !previewText.isEmpty {
+                Text(verbatim: previewText)
+                    .interfaceFont(.subheadline)
+                    .foregroundStyle(snapshot.errorMessage == nil ? Palette.inkPrimary : Palette.danger)
+                    .lineLimit(2)
+                    .truncationMode(.head)
+                    .frame(maxWidth: 420 * interfaceScale, alignment: .leading)
             }
-
-            VStack(alignment: .leading, spacing: 2 * interfaceScale) {
-                Text(statusTitle)
-                    .interfaceFont(.caption.weight(.semibold))
-                    .foregroundStyle(statusColor)
-                if !previewText.isEmpty {
-                    Text(verbatim: previewText)
-                        .interfaceFont(.subheadline)
-                        .foregroundStyle(Palette.inkPrimary)
-                        .lineLimit(2)
-                        .truncationMode(.head)
-                }
-            }
-            .frame(maxWidth: 420 * interfaceScale, alignment: .leading)
 
             Spacer(minLength: Space.xs * interfaceScale)
 
             if snapshot.isActive {
-                Button("voice.input.insert", action: onCommitStop)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                Button(action: onCommitStop) {
+                    HStack(spacing: Space.xs * interfaceScale) {
+                        VoiceInputMeter(level: snapshot.rmsLevel)
+                            .interfaceFont(.subheadline.weight(.semibold))
+                        Text("voice.input.insert")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(snapshot.phase == .finishing)
             }
 
             Button(role: .cancel, action: onCancel) {
@@ -60,33 +53,6 @@ struct MacTerminalVoiceOverlay: View {
         .shadow(color: Color.black.opacity(0.14), radius: 12, y: 4)
         .padding(.horizontal, Space.base * interfaceScale)
         .padding(.bottom, Space.base * interfaceScale)
-    }
-
-    private var iconName: String {
-        switch snapshot.phase {
-        case .error: return "exclamationmark.triangle.fill"
-        case .connecting, .finishing: return "waveform"
-        case .listening, .idle: return "mic.fill"
-        }
-    }
-
-    private var statusColor: Color {
-        switch snapshot.phase {
-        case .error: return Palette.danger
-        case .listening: return Palette.danger
-        case .connecting, .finishing: return Palette.accent
-        case .idle: return Palette.inkSecondary
-        }
-    }
-
-    private var statusTitle: LocalizedStringKey {
-        switch snapshot.phase {
-        case .connecting: return "voice.input.connecting"
-        case .listening: return "voice.input.listening"
-        case .finishing: return "voice.input.finishing"
-        case .error: return "voice.input.toggle"
-        case .idle: return "voice.input.toggle"
-        }
     }
 
     private var previewText: String {

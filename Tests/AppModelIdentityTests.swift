@@ -18,29 +18,32 @@ final class AppModelIdentityTests: XCTestCase {
     }
 
 #if DEBUG
+    func testLegacyRelayOnlyPreferenceCannotDisableLocalReconnect() {
+        let defaults = UserDefaults.standard
+        let key = "corral.preferDirect"
+        let saved = defaults.object(forKey: key)
+        defaults.set(false, forKey: key)
+        defer {
+            if let saved {
+                defaults.set(saved, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+
+        let model = AppModel()
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 9, count: 32))
+        defer { model.disconnect() }
+        model.observeConnectionForTesting(client, hostID: "host-a")
+        model.handleSceneBecameActive()
+        XCTAssertTrue(client.reconnectIncludeLocal)
+    }
+
     /// True regression for the relabel bug: the watcher must publish the host
     /// captured at observe time (A), even when the selection moved to B before
     /// the captured client turned ready. The old
     /// `connectedHostID = selectedHostID` line would publish B and fail here.
     func testWatcherKeepsCapturedHostWhenSelectionChanges() async throws {
-        let defaults = UserDefaults.standard
-        let preferKey = "corral.preferDirect"
-        let sizeKey = SessionTextSize.storageKey
-        let savedPrefer = defaults.object(forKey: preferKey)
-        let savedSize = defaults.object(forKey: sizeKey)
-        defer {
-            if let savedPrefer {
-                defaults.set(savedPrefer, forKey: preferKey)
-            } else {
-                defaults.removeObject(forKey: preferKey)
-            }
-            if let savedSize {
-                defaults.set(savedSize, forKey: sizeKey)
-            } else {
-                defaults.removeObject(forKey: sizeKey)
-            }
-        }
-
         let model = AppModel()
         let client = RemoteClient(devicePrivateKey: Data(repeating: 9, count: 32))
         defer { client.disconnect() }

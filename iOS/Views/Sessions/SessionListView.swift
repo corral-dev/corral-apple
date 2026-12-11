@@ -219,7 +219,7 @@ struct SessionListView: View {
                                     .listRowBackground(listBackground)
                                     .onAppear { listStore.rememberOpened(session) }
                                 }
-                                if case .smartGroup = section, section.sessions.count > Self.smartGroupPreviewLimit, !hasActiveScope {
+                                if case .smartGroup = section, section.sessions.count > Self.smartGroupPreviewLimit, !hasActiveScope, (hiddenCount > 0 || isShowingAll) {
                                     Button {
                                         if isShowingAll {
                                             expandedSmartGroupFullIDs.remove(section.id)
@@ -509,7 +509,9 @@ struct SessionListView: View {
     // MARK: - Full-text search
 
     private var activeRuntimeFilterIDs: [String] {
-        runtimeFilter.filter { $0 != .all }.map(\.rawValue).sorted()
+        let installed = Set(effectiveHostRuntimes.map { $0.id.lowercased() })
+        let selected = installed.intersection(runtimeFilter.map(\.rawValue))
+        return (selected.isEmpty ? installed : selected).sorted()
     }
 
     private var fulltextQueryKey: FulltextQueryKey {
@@ -546,7 +548,7 @@ struct SessionListView: View {
         let rows = result.matches.compactMap { match -> FulltextRow? in
             guard !listStore.isDeleted(match.key) else { return nil }
             let summary = listStore.session(for: match.key)
-                ?? match.session.flatMap { ActiveRuntimeVisibility.isListVisible($0) ? $0 : nil }
+                ?? match.session.flatMap { listStore.isRuntimeVisible($0) ? $0 : nil }
             return summary.map { FulltextRow(session: $0, match: match) }
         }
         let kept = Set(quickFilter.apply(
@@ -818,6 +820,7 @@ struct SessionListView: View {
                 snapshot: smartListFeed?.snapshot,
                 sessions: scoped,
                 allowEmbeddedFallback: !hasActiveScope,
+                installedRuntimeIDs: listStore.installedRuntimeIDs,
                 isDeleted: { listStore.isDeleted($0) },
                 resolveKey: { listStore.resolvedKey($0) }
             )
@@ -965,7 +968,11 @@ struct SessionListView: View {
               section.sessions.count > Self.smartGroupPreviewLimit else {
             return section.sessions
         }
-        return Array(section.sessions.prefix(Self.smartGroupPreviewLimit))
+        return SessionPresentation.smartGroupPreviewItems(
+            section.sessions,
+            previewLimit: Self.smartGroupPreviewLimit,
+            session: { $0 }
+        )
     }
 
     private func isSectionExpanded(
@@ -977,19 +984,23 @@ struct SessionListView: View {
         case .waiting, .pinned, .today, .smartStagingNew, .smartPinnedActive:
             defaultExpanded = true
         case .smartGroup, .smartFallback:
-            let pool = allSections ?? visibleSections
-            let smartIDs = pool.compactMap { s -> String? in
-                switch s {
-                case .smartGroup, .smartFallback: return s.id
-                default: return nil
-                }
-            }
-            if smartIDs.count <= 1 {
+            if section.sessions.contains(where: SessionPresentation.hasStatusDot(for:)) {
                 defaultExpanded = true
-            } else if let idx = smartIDs.firstIndex(of: section.id) {
-                defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
             } else {
-                defaultExpanded = true
+                let pool = allSections ?? visibleSections
+                let smartIDs = pool.compactMap { s -> String? in
+                    switch s {
+                    case .smartGroup, .smartFallback: return s.id
+                    default: return nil
+                    }
+                }
+                if smartIDs.count <= 1 {
+                    defaultExpanded = true
+                } else if let idx = smartIDs.firstIndex(of: section.id) {
+                    defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
+                } else {
+                    defaultExpanded = true
+                }
             }
         case .yesterday, .earlier:
             defaultExpanded = false
@@ -1165,9 +1176,7 @@ struct SessionListView: View {
     }
 
     private var effectiveHostRuntimes: [RuntimeEntry] {
-        if runtimeCatalog.isLoaded { return runtimeCatalog.runtimes }
-        if appModel.connectedHostID == host.hostID { return appModel.connectedRuntimes }
-        return []
+        listStore.installedRuntimes ?? runtimeCatalog.runtimes
     }
 
     private func loadRuntimes(retry: Bool = false) async {
@@ -1187,8 +1196,8 @@ struct SessionListView: View {
             runsElsewhere: session.live && !session.hosted
         )
         return SessionListContextActions(
-            runtimes: runtimeCatalog.runtimes,
-            runtimesLoaded: runtimeCatalog.isLoaded,
+            runtimes: effectiveHostRuntimes,
+            runtimesLoaded: runtimeCatalog.isLoaded || appModel.client?.hostRuntimeCatalog != nil,
             runtimesLoading: runtimeCatalog.isLoading,
             runtimesError: runtimeCatalog.errorMessage,
             onRetryRuntimes: { Task { await loadRuntimes(retry: true) } },

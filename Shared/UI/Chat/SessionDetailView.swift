@@ -403,8 +403,8 @@ struct SessionDetailView: View {
     private var actionsMenu: some View {
         SessionActionsMenuView(
             session: session,
-            runtimes: runtimeCatalog.runtimes,
-            runtimesLoaded: runtimeCatalog.isLoaded,
+            runtimes: appModel.client?.hostRuntimeCatalog == nil ? runtimeCatalog.runtimes : appModel.connectedRuntimes,
+            runtimesLoaded: runtimeCatalog.isLoaded || appModel.client?.hostRuntimeCatalog != nil,
             runtimesLoading: runtimeCatalog.isLoading,
             runtimesError: runtimeCatalog.errorMessage,
             onRetryRuntimes: { Task { await loadRuntimes(retry: true) } },

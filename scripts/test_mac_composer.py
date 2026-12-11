@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [
     "Shared/UI/Composer/ComposerBar.swift", "Shared/UI/Composer/MacComposerTextView.swift",
+    "Shared/UI/Composer/VoiceInputMeter.swift", "Shared/Core/Plugins/VoiceInputPlugin.swift",
     "Shared/UI/Composer/ImageAttachmentEncoder.swift",
     "Shared/Core/Conversation/ChatFileReference.swift",
     "Shared/UI/Composer/DraftImagePreview.swift", "Shared/UI/Composer/DraftImageInspection.swift", "Shared/UI/Design/Space.swift",

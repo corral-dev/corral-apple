@@ -177,6 +177,29 @@ enum SessionPresentation {
         }
     }
 
+    /// True when a session row renders any status dot (red unread, yellow waiting, or green working/recent).
+    static func hasStatusDot(for session: SessionSummary) -> Bool {
+        activityMarker(for: session) != nil || hasUnread(for: session)
+    }
+
+    /// Preview slice for a collapsed smart group: keeps the first `previewLimit` items
+    /// and always reveals any remaining session that has a red/yellow/green status dot.
+    static func smartGroupPreviewItems<T>(
+        _ items: [T],
+        previewLimit: Int,
+        session: (T) -> SessionSummary
+    ) -> [T] {
+        guard items.count > previewLimit else { return items }
+        var result: [T] = []
+        result.reserveCapacity(items.count)
+        for (idx, item) in items.enumerated() {
+            if idx < previewLimit || hasStatusDot(for: session(item)) {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
     /// 列表时间：按 `mtime` 现算相对文案（刚刚 / N分钟前 / N小时前），超过一天用 `MM-dd HH:mm`。
     /// 与电脑端 `_format_relative_time` 同档；不直接用服务端绝对 `time` 字符串。
     static func timeLabel(for session: SessionSummary, now: Date = Date()) -> String {

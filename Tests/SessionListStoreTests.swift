@@ -7,6 +7,32 @@ import XCTest
 final class SessionListStoreTests: XCTestCase {
     private var scratch: URL!
 
+    func testInstalledCatalogHidesCachedVisitsWithoutRetiringThem() throws {
+        let store = SessionListStore()
+        let claude = RuntimeEntry(id: "claude", name: "Claude", available: true)
+        let pi = RuntimeEntry(id: "pi", name: "Pi", available: true)
+        let installed = SessionSummary(key: "claude:1", runtime: "claude", title: "Example")
+        let old = SessionSummary(key: "pi:1", title: "Example visit")
+        store.loadPersisted(hostID: "runtime-visibility", runtimes: [claude, pi])
+        store.updateSessions([installed, old])
+        store.revealSession(old)
+        store.applyListResponse(SessionsListResponse(sessions: [installed], revision: 1, runtimes: [claude]))
+        XCTAssertEqual(store.windowSessions.map(\.key), [installed.key])
+        XCTAssertNil(store.session(for: old.key))
+        XCTAssertEqual(store.retainedSessionKeys, [old.key])
+        store.searchQuery = "Example"
+        XCTAssertEqual(store.filteredSessions.map(\.key), [installed.key])
+
+        let empty = try JSONDecoder().decode(SessionsListResponse.self, from: Data(#"{"unchanged":true,"revision":2,"runtimes":[]}"#.utf8))
+        store.applyListResponse(empty)
+        XCTAssertEqual(store.installedRuntimes, [])
+        XCTAssertTrue(store.windowSessions.isEmpty)
+        XCTAssertFalse(store.applyListResponse(SessionsListResponse(sessions: [installed], revision: 1, runtimes: [claude])))
+        XCTAssertTrue(store.windowSessions.isEmpty)
+        store.applyListResponse(SessionsListResponse(sessions: [], unchanged: true, revision: 3, runtimes: [pi]))
+        XCTAssertEqual(store.windowSessions.map(\.key), [old.key])
+    }
+
     func testLegacyOrphanVisitsRetireOnUnchangedReplyAndStayRetiredAfterReload() throws {
         let store = SessionListStore()
         store.loadPersisted(hostID: "orphan-host")

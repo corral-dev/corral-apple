@@ -141,7 +141,7 @@ final class MacWorkspace {
     var batchError: String?
     /// Assistants installed on the host (for "Add pane" and Continue with…).
     let runtimeCatalog = RuntimeCatalog()
-    var runtimes: [RuntimeEntry] { runtimeCatalog.runtimes }
+    var runtimes: [RuntimeEntry] { feed?.listStore.installedRuntimes ?? runtimeCatalog.runtimes }
     /// Selecting a pane is where the keys go: the pane whose composer should
     /// hold the caret, and a serial bumped on every request.
     @ObservationIgnored private(set) var keyFocusTarget: String?
@@ -340,16 +340,8 @@ final class MacWorkspace {
         sessionPresentation.promptsCardWidth
     }
 
-    var promptsCardDefaultHeight: CGFloat? {
-        sessionPresentation.promptsCardHeight
-    }
-
     func setPromptsCardDefaultWidth(_ width: CGFloat?) {
         sessionPresentation.setPromptsCardWidth(width)
-    }
-
-    func setPromptsCardDefaultHeight(_ height: CGFloat?) {
-        sessionPresentation.setPromptsCardHeight(height)
     }
 
     #if DEBUG
@@ -507,8 +499,9 @@ final class MacWorkspace {
             }
             session = try await client.call(WireProtocol.mSessionGet, params: ["key": key], as: SessionSummary.self)
         }
-        guard !Task.isCancelled, hostID == host, self.feed === feed, appModel?.client === client else { return nil }
-        guard !feed.listStore.isDeleted(session.key), ActiveRuntimeVisibility.isListVisible(session) else {
+        guard !Task.isCancelled, hostID == host, self.feed === feed, appModel?.client === client,
+              feed.listStore.isRuntimeVisible(session) else { return nil }
+        guard !feed.listStore.isDeleted(session.key) else {
             throw NSError(domain: "Corral", code: 2, userInfo: [NSLocalizedDescriptionKey:
                 String(localized: "notification.unavailable")])
         }
@@ -551,6 +544,10 @@ final class MacWorkspace {
         cancelSplitMotion()
         var unique: [String] = []
         for key in keys.map(canonicalPaneKey) where !unique.contains(key) {
+            guard ProjectShell.isShellKey(key) || ActiveRuntimeVisibility.isListVisible(
+                runtime: feed?.listStore.session(for: key)?.runtime, key: key,
+                installedIDs: feed?.listStore.installedRuntimeIDs
+            ) else { continue }
             if !ProjectShell.isShellKey(key), let agentProject,
                let session = feed?.listStore.session(for: key),
                Self.projectIdentity(session.cwd) != Self.projectIdentity(agentProject) {
@@ -1484,6 +1481,7 @@ final class MacWorkspace {
             actionError = String(localized: "error.not_connected")
             return
         }
+        guard runtimes.contains(where: { $0.id == runtimeID }) else { return }
         let project = splitAgentProject
         // Reserve the pane before the RPC (owner request 2026-11-07): creation
         // receipt polling can take seconds, and until now the split showed

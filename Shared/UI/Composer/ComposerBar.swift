@@ -251,15 +251,6 @@ struct ComposerBar: View {
                 Text(verbatim: dictationError)
                     .interfaceFont(.caption)
                     .foregroundStyle(Palette.danger)
-            } else if isDictatingHere {
-                HStack(spacing: Space.xs * interfaceScale) {
-                    Circle()
-                        .fill(dictationSnapshot.phase == .listening ? Palette.danger : Palette.accent)
-                        .frame(width: 6 * interfaceScale, height: 6 * interfaceScale)
-                    Text(dictationStatusKey)
-                        .interfaceFont(.caption)
-                        .foregroundStyle(Palette.inkSecondary)
-                }
             }
 
             textField
@@ -547,33 +538,29 @@ struct ComposerBar: View {
         modelCatalog?.isCurrentModel(option, currentModel: effectiveModelKey) == true
     }
 
-    private var dictationStatusKey: LocalizedStringKey {
-        switch dictationSnapshot.phase {
-        case .connecting: return "voice.input.connecting"
-        case .listening: return "voice.input.listening"
-        case .finishing: return "voice.input.finishing"
-        case .idle, .error: return "voice.input.toggle"
-        }
-    }
-
     private var voiceButton: some View {
         let active = isDictatingHere
         let label: LocalizedStringKey = active ? "voice.input.stop" : "voice.input.start"
         return Button {
             toggleVoiceDictation()
         } label: {
-            Image(systemName: active ? "waveform" : "mic")
-                .contentTransition(.symbolEffect(.replace))
-                .interfaceFont(.body.weight(.medium))
-                .foregroundStyle(active ? Palette.onAccent : Color.primary)
-                .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
-                .background(
-                    Circle().fill(active ? Palette.danger : Color.clear)
-                )
+            Group {
+                if active {
+                    VoiceInputMeter(level: dictationSnapshot.rmsLevel)
+                } else {
+                    Image(systemName: "mic")
+                }
+            }
+            .interfaceFont(.body.weight(.medium))
+            .foregroundStyle(active ? Palette.onAccent : Color.primary)
+            .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
+            .background {
+                Circle().fill(active ? Palette.danger : Color.clear)
+            }
         }
         .buttonStyle(PressableButtonStyle())
         .modifier(ComposerHitTarget(visual: Self.sendVisual))
-        .disabled(isBusy)
+        .disabled(dictationSnapshot.phase == .finishing || (isBusy && !active))
         .accessibilityIdentifier("composer.voice")
         .accessibilityLabel(Text(label))
         #if os(macOS)
@@ -613,18 +600,18 @@ struct ComposerBar: View {
         plugin.startDictation(
             contextSummary: nil,
             onChange: { snap in
+                let previousText = dictationSnapshot.combinedText
                 dictationSnapshot = snap
-                if case .error(let msg) = snap.phase {
-                    dictationError = msg
-                    isDictatingHere = false
-                    return
+                isDictatingHere = snap.isActive
+                if case .error(let message) = snap.phase {
+                    dictationError = message
                 }
-                if !snap.combinedText.isEmpty {
+                if snap.combinedText != previousText {
                     text = mergedVoiceDraft(prefix: dictationPrefix, spoken: snap.combinedText)
                 }
             },
             onCommit: { finalText in
-                if !finalText.isEmpty {
+                if !finalText.isEmpty || !dictationSnapshot.combinedText.isEmpty {
                     text = mergedVoiceDraft(prefix: dictationPrefix, spoken: finalText)
                 }
                 isDictatingHere = false
@@ -634,6 +621,7 @@ struct ComposerBar: View {
     }
 
     private func mergedVoiceDraft(prefix: String, spoken: String) -> String {
+        guard !spoken.isEmpty else { return prefix }
         let trimmedPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrefix.isEmpty else { return spoken }
         let needsSpace = !prefix.hasSuffix(" ") && !prefix.hasSuffix("\n")

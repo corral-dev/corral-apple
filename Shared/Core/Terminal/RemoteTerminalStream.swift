@@ -923,6 +923,33 @@ final class TerminalInputSender {
         enqueue(.paste(text))
     }
 
+    /// Normalizes voice dictation text before pasting into a terminal pane.
+    /// Project shells collapse embedded line breaks to single spaces so an
+    /// unbracketed shell never executes a command before the user presses Return.
+    nonisolated static func sanitizedDictatedText(_ text: String, isShell: Bool) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let normalized = trimmed
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
+        guard isShell else { return normalized }
+        return normalized
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    /// Inserts voice dictation via the host paste path (`input.text` with
+    /// `submit: false` and a command receipt), never raw keystroke bytes.
+    func insertDictation(_ text: String, isShell: Bool) {
+        let safe = Self.sanitizedDictatedText(text, isShell: isShell)
+        guard !safe.isEmpty else { return }
+        paste(safe)
+    }
+
     private func enqueue(_ input: Input, typed: Bool = true) {
         if typed { revision &+= 1 }
         queue.append(input)

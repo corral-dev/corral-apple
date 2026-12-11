@@ -237,7 +237,7 @@ import Foundation
             }
         }
         if let runtimes = hello.runtimes {
-            hostRuntimes = runtimes
+            hostRuntimeCatalog = runtimes
         }
         supportsMediaImage = WireProtocol.supportsMediaImage(fromHelloPayload: payload)
         supportsMediaFile = WireProtocol.supportsMediaFile(fromHelloPayload: payload)

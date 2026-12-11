@@ -44,6 +44,8 @@
 	<string>Corral uses the camera to scan the pairing QR code on your computer.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Corral uses the local network to connect directly to your computer without a public relay.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Corral uses the microphone for real-time voice input to your assistant sessions.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Corral lets you pick a photo to send to a running assistant session.</string>
 	<key>UIBackgroundModes</key>

@@ -43,7 +43,7 @@ final class RuntimeCatalog {
                 throw InvalidResponse()
             }
             let decoded = try items.map { try RemoteJSONDecoder.decode(RuntimeEntry.self, from: $0) }
-            runtimes = decoded.filter(\.isActive)
+            runtimes = decoded.filter(\.isInstalled)
             isLoaded = true
         } catch is CancellationError {
             // A disappearing view is not a failed host. The next owner task can retry.
