@@ -39,3 +39,6 @@ fp:aa10488e1ff6bfd7
 fp:1a03baf119b5fb31
 fp:b3cd0438e409a037
 fp:5fffeaa103c64285
+# Reviewed 2026-12-13: RFC 6455 section 1.3 textbook WebSocket handshake example
+# nonce used in website/scripts/deploy.sh smoke check; standard constant, not a key.
+fp:2d3e4f767d5f699e
