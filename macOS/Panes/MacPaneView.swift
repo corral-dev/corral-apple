@@ -48,6 +48,12 @@ struct MacPaneView: View {
 
     private var mode: MacWorkspace.PaneMode { workspace.mode(for: session.key) }
 
+    /// Key-scoped live metadata so title, activity dots, and menu actions update
+    /// reactively without `MacPaneSurface` re-wrapping the pane's `NSHostingView`.
+    private var liveSession: SessionSummary {
+        metadataStore?.observedSession(for: session.key) ?? session
+    }
+
     // MARK: - Prompts card (design: Prompts card)
 
     private var prompts: [RichMessage] {
@@ -98,7 +104,21 @@ struct MacPaneView: View {
                         maxListHeight: layout.maxListHeight,
                         maxResizeWidth: layout.maxResizeWidth,
                         status: mode == .terminal ? promptStatus : nil,
+                        canInsertIntoComposer: !SessionActionsMenu.isReadonly(access: appModel.connectedAccess),
+                        isCustomWidth: workspace.promptsCardDefaultWidth != nil,
                         onSelect: selectPrompt,
+                        onCopy: { prompt in
+                            let text = UserPromptActions.copyableText(for: prompt)
+                            workspace.copyPrompt(text, key: session.key)
+                        },
+                        onInsertIntoComposer: { prompt in
+                            let text = UserPromptActions.copyableText(for: prompt)
+                            workspace.insertIntoComposer(text, in: session.key)
+                        },
+                        onCopyAll: {
+                            let all = UserPromptActions.copyAllText(from: prompts)
+                            workspace.copyAllPrompts(all, key: session.key)
+                        },
                         onJumpLatest: jumpToLatest,
                         onCommitWidth: { workspace.setPromptsCardDefaultWidth($0) }
                     )
@@ -150,6 +170,29 @@ struct MacPaneView: View {
         .help(Text("mac.prompts.show"))
         .accessibilityLabel(Text("mac.prompts.title \(count)"))
         .accessibilityIdentifier("corral.prompts.toggle")
+        .contextMenu {
+            let allPrompts = UserPromptActions.copyAllText(from: prompts)
+            Group {
+                Button {
+                    workspace.focus(session.key)
+                    workspace.requestKeyFocus(session.key)
+                    withAnimation(MacMotion.disclosure(reduceMotion: reduceMotion)) {
+                        workspace.setPromptsCardOpen(true, for: session.key)
+                    }
+                } label: {
+                    Label("mac.prompts.show", systemImage: "bubble")
+                }
+
+                Button {
+                    workspace.copyAllPrompts(allPrompts, key: session.key)
+                } label: {
+                    Label("prompts.menu.copy_all", systemImage: "list.bullet.clipboard")
+                }
+                .disabled(allPrompts.isEmpty)
+            }
+            .labelStyle(.titleAndIcon)
+            .tint(nil)
+        }
         .transition(.scale(scale: 0.96, anchor: .topTrailing).combined(with: .opacity))
     }
 
@@ -222,6 +265,13 @@ struct MacPaneView: View {
                     // terminal keeps its emulator black, chat keeps grouped gray.
                     .background(mode == .terminal ? Color(nsColor: TerminalAppearance.background) : Color(.systemGroupedBackground))
                     .overlay(alignment: .topTrailing) { promptsCard }
+                    .overlay {
+                        if mode == .chat, store != nil {
+                            MacPaneLightboxOverlayHost(
+                                loader: retainedImageLoader(for: workspace.paneSurfaces.entry(for: session.key))
+                            )
+                        }
+                    }
                     .onGeometryChange(for: Bool.self) { $0.size.width >= threshold } action: { fits in
                         if fits != cardFitsBeside { measuredCardFit = fits }
                     }
@@ -234,7 +284,7 @@ struct MacPaneView: View {
                     }
             }
             MacPaneHeader(
-                session: session,
+                session: liveSession,
                 isFocused: false,
                 focusSignal: workspace.paneSignal(for: session.key),
                 allowsClose: allowsClose,
@@ -274,6 +324,11 @@ struct MacPaneView: View {
             if current != .terminal {
                 promptStatus = nil
                 terminalPromptRequest = nil
+            }
+            if current != .chat,
+               let existingLoader = workspace.paneSurfaces.existingEntry(for: session.key)?.imageLoaderStorage as? ChatImageLoader,
+               existingLoader.macLightbox != nil {
+                existingLoader.macLightbox = nil
             }
         }
         #if DEBUG
@@ -382,10 +437,11 @@ struct MacPaneView: View {
     }
 
     private func retainedImageLoader(for entry: MacPaneSurfaceCache.Entry) -> ChatImageLoader {
+        let hostID = appModel.selectedHost?.hostID ?? appModel.connectedHostID ?? ""
         if let existing = entry.imageLoaderStorage as? ChatImageLoader {
+            existing.bind(client: appModel.client, hostID: hostID)
             return existing
         }
-        let hostID = appModel.selectedHost?.hostID ?? appModel.connectedHostID ?? ""
         let created = ChatImageLoader(client: appModel.client, hostID: hostID, sessionKey: session.key)
         entry.imageLoaderStorage = created
         return created
@@ -444,9 +500,7 @@ struct MacPaneView: View {
             hostID: hostID
         )
         if let metadataStore {
-            created.onSessionMetadata = { summary, revision in
-                metadataStore.applySessionEvent(summary, revision: revision)
-            }
+            created.bindMetadataStore(metadataStore)
         }
         store = created
         entry.store = created
@@ -937,13 +991,33 @@ private struct MacChatPaneContent: View {
             composerFocusRequest: signal.composerFocusSerial,
             onComposerFocusChange: onComposerFocusChange,
             scrollRequest: signal.scrollRequest,
+            composerInsertRequest: signal.composerInsertRequest,
             externalScrollToLatestRequest: signal.latestScrollSerial,
             onDidCreateSession: onDidCreateSession
         )
         .environment(\.macConversationTextDocument, document)
         .environment(\.chatWorkingDirectory, session.cwd)
+        .environment(\.macLightboxHostedByPane, true)
         .id(ObjectIdentifier(store))
         .environment(\.composerRecedes, signal.composerRecedes)
+    }
+}
+
+/// Hosts `MacImageLightboxOverlay` at pane level above `promptsCard` and outside
+/// `reservesCardMargin`, isolating `macLightbox` observation from `MacPaneView.body`.
+private struct MacPaneLightboxOverlayHost: View {
+    let loader: ChatImageLoader
+
+    var body: some View {
+        ZStack {
+            if let lightbox = loader.macLightbox {
+                MacImageLightboxOverlay(item: lightbox) {
+                    loader.macLightbox = nil
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: loader.macLightbox?.id)
     }
 }
 

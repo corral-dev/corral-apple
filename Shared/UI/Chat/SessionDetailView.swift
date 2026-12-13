@@ -21,8 +21,19 @@ extension EnvironmentValues {
 }
 #endif
 
+#if os(macOS)
+extension EnvironmentValues {
+    /// True when `MacPaneView` hosts `MacImageLightboxOverlay` above the pane's
+    /// floating `Your prompts` card so the lightbox is never clipped or occluded.
+    @Entry var macLightboxHostedByPane = false
+}
+#endif
+
 struct SessionDetailView: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    #if os(macOS)
+    @Environment(\.macLightboxHostedByPane) private var macLightboxHostedByPane
+    #endif
     @Environment(AppModel.self) private var appModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
@@ -36,13 +47,12 @@ struct SessionDetailView: View {
     private let sessionKey: String
     private let metadataStore: SessionListStore?
 
-    /// Resolves through the host-scoped metadata store so title-only events repaint
-    /// the navigation header and prompt header while this detail is outside the list window.
+    /// Resolves through the host-scoped metadata store using per-session
+    /// observation so title/status updates for this session repaint immediately
+    /// without waking unrelated dormant retained panes.
     private var session: SessionSummary {
         guard let metadataStore else { return fallbackSession }
-        // Touch the epoch so Observation invalidates this view on title-only merges.
-        _ = metadataStore.metadataEpoch
-        return metadataStore.session(for: sessionKey) ?? fallbackSession
+        return metadataStore.observedSession(for: sessionKey) ?? fallbackSession
     }
 
     init(
@@ -57,6 +67,7 @@ struct SessionDetailView: View {
         composerFocusRequest: Int = 0,
         onComposerFocusChange: ((Bool) -> Void)? = nil,
         scrollRequest: ChatScrollRequest? = nil,
+        composerInsertRequest: ComposerInsertRequest? = nil,
         externalScrollToLatestRequest: Int = 0,
         onDidCreateSession: ((SessionSummary) -> Void)? = nil,
         onPin: (() -> Void)? = nil,
@@ -69,6 +80,7 @@ struct SessionDetailView: View {
         self.composerFocusRequest = composerFocusRequest
         self.onComposerFocusChange = onComposerFocusChange
         self.scrollRequest = scrollRequest
+        self.composerInsertRequest = composerInsertRequest
         self.externalScrollToLatestRequest = externalScrollToLatestRequest
         fallbackSession = session
         sessionKey = session.key
@@ -96,6 +108,8 @@ struct SessionDetailView: View {
     var onComposerFocusChange: ((Bool) -> Void)? = nil
     /// Mac prompts panel: scroll the conversation to one message.
     var scrollRequest: ChatScrollRequest? = nil
+    /// Mac prompts panel: insert a prompt's text into the composer draft.
+    var composerInsertRequest: ComposerInsertRequest? = nil
     /// Mac prompts card's last row: an owned counter that returns the pane to
     /// the latest position. iOS keeps its chat-level button (owner 2026-10-25).
     var externalScrollToLatestRequest = 0
@@ -115,11 +129,13 @@ struct SessionDetailView: View {
         case stopped
         case copiedCorralID
         case copiedPath
+        case copiedPrompt
+        case copiedAllPrompts
 
         var isBusy: Bool {
             switch self {
             case .exporting, .stopping: true
-            case .exported, .stopped, .copiedCorralID, .copiedPath: false
+            case .exported, .stopped, .copiedCorralID, .copiedPath, .copiedPrompt, .copiedAllPrompts: false
             }
         }
 
@@ -131,6 +147,8 @@ struct SessionDetailView: View {
             case .stopped: "sessions.status.stopped"
             case .copiedCorralID: "session.actions.copied_corral_id"
             case .copiedPath: "session.workspace.copied"
+            case .copiedPrompt: "prompts.feedback.copied"
+            case .copiedAllPrompts: "prompts.feedback.copied_all"
             }
         }
     }
@@ -167,8 +185,7 @@ struct SessionDetailView: View {
     @State private var draftHostID = ""
     @State private var didLoadDraft = false
     @State private var followUpDispatcherToken = UUID()
-    @State private var cachedSessionSkills: [ComposerSkillItem] = []
-    @State private var skillsLoadedSessionKey = ""
+    // Skills are prefetched and cached on `ConversationStore` so `/` opens immediately.
     @State private var fileCompletionResults: [ComposerFileItem] = []
     @State private var selectedCompletionIndex = 0
     @State private var dismissedCompletionToken: String? = nil
@@ -185,6 +202,17 @@ struct SessionDetailView: View {
             if pane == .chat || !canShowAgentTerminal { composerStack }
         }
         .background(pageBackground)
+        #if os(macOS)
+        .overlay {
+            if !macLightboxHostedByPane, let lightbox = imageLoader?.macLightbox {
+                MacImageLightboxOverlay(item: lightbox) {
+                    imageLoader?.macLightbox = nil
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: imageLoader?.macLightbox?.id)
+        #endif
         .environment(\.sessionTextScale, effectiveSessionTextScale)
         #if os(iOS)
         .modifier(TerminalScrollEdgeChrome(hidden: isShowingAgentTerminal))
@@ -215,6 +243,13 @@ struct SessionDetailView: View {
             selectDisplayMode(pane.toggled)
         } : nil)
         .focusedSceneValue(\.corralFocusedSessionMode, canShowAgentTerminal ? pane : nil)
+        .focusedSceneValue(\.corralToggleVoiceInput, !isReadOnly ? CorralCommandAction(id: "voice-\(sessionKey)") {
+            if isShowingAgentTerminal {
+                VoiceInputPluginRegistry.shared.requestTerminalToggle(sessionKey: sessionKey)
+            } else {
+                VoiceInputPluginRegistry.shared.composerToggleRequest += 1
+            }
+        } : nil)
         #if DEBUG
         // `-CorralInspectProjectTerminal`: open the project terminal once the host allows it.
         .onChange(of: canOpenProjectTerminal, initial: true) { _, allowed in
@@ -236,7 +271,26 @@ struct SessionDetailView: View {
             UserPromptsView(
                 prompts: userPrompts,
                 status: isShowingAgentTerminal ? promptStatus : nil,
-                onSelect: selectPrompt
+                canInsertIntoComposer: !isReadOnly,
+                onSelect: selectPrompt,
+                onCopy: { prompt in
+                    let text = UserPromptActions.copyableText(for: prompt)
+                    guard !text.isEmpty else { return }
+                    PlatformPasteboard.copy(text)
+                    showTransientNotice(.copiedPrompt)
+                },
+                onInsertIntoComposer: { prompt in
+                    let text = UserPromptActions.copyableText(for: prompt)
+                    guard !text.isEmpty else { return }
+                    if pane == .terminal { pane = .chat }
+                    insertPromptIntoDraft(text)
+                },
+                onCopyAll: {
+                    let all = UserPromptActions.copyAllText(from: userPrompts)
+                    guard !all.isEmpty else { return }
+                    PlatformPasteboard.copy(all)
+                    showTransientNotice(.copiedAllPrompts)
+                }
             )
             .environment(\.sessionTextScale, effectiveSessionTextScale)
             .presentationDetents([.large])
@@ -309,6 +363,9 @@ struct SessionDetailView: View {
         .onChange(of: draft) { _, newValue in
             persistDraft(newValue)
         }
+        .onChange(of: mediaClientBindingKey, initial: true) { _, _ in
+            bindMediaLoaders()
+        }
         .onChange(of: currentFollowUpSnapshot, initial: true) { _, snapshot in
             guard !effectiveHostID.isEmpty else { return }
             appModel.followUpQueue.updateSnapshot(snapshot, hostID: effectiveHostID, sessionKey: sessionKey)
@@ -328,6 +385,10 @@ struct SessionDetailView: View {
             await Task.yield()
             guard !Task.isCancelled else { return }
             scrollToMessageID = scrollRequest.messageID
+        }
+        .task(id: composerInsertRequest) {
+            guard let composerInsertRequest else { return }
+            insertPromptIntoDraft(composerInsertRequest.text)
         }
         .onChange(of: pane) { _, newValue in
             if newValue == .terminal {
@@ -526,20 +587,22 @@ struct SessionDetailView: View {
         }
         // An injected store is already present on the first appearance. It does
         // not imply that this detail's media loader or draft has been prepared.
-        if imageLoader == nil {
+        if let imageLoader {
+            imageLoader.bind(client: appModel.client, hostID: hostID)
+        } else {
             imageLoader = ChatImageLoader(client: appModel.client, hostID: hostID, sessionKey: session.key)
         }
         #if os(iOS)
-        if fileLoader == nil {
+        if let fileLoader {
+            fileLoader.bind(client: appModel.client, hostID: hostID)
+        } else {
             fileLoader = ChatFileLoader(client: appModel.client, hostID: hostID, sessionKey: session.key)
         }
         #endif
         if let conversationStore {
-            #if os(iOS)
             imageLoader?.visibleMessagesProvider = { [weak conversationStore] in
                 conversationStore?.visibleMessages ?? []
             }
-            #endif
             return conversationStore
         }
         let client = appModel.client
@@ -550,18 +613,27 @@ struct SessionDetailView: View {
             attention: session.attention,
             hostID: hostID
         )
-        #if os(iOS)
         imageLoader?.visibleMessagesProvider = { [weak conv] in
             conv?.visibleMessages ?? []
         }
-        #endif
         if let metadataStore {
-            conv.onSessionMetadata = { summary, revision in
-                metadataStore.applySessionEvent(summary, revision: revision)
-            }
+            conv.bindMetadataStore(metadataStore)
         }
         conversationStore = conv
         return conv
+    }
+
+    private var mediaClientBindingKey: String {
+        let clientID = appModel.client.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        return "\(clientID)|\(effectiveHostID)"
+    }
+
+    private func bindMediaLoaders() {
+        let hostID = effectiveHostID
+        imageLoader?.bind(client: appModel.client, hostID: hostID)
+        #if os(iOS)
+        fileLoader?.bind(client: appModel.client, hostID: hostID)
+        #endif
     }
 
     private var canShowAgentTerminal: Bool {
@@ -956,13 +1028,13 @@ struct SessionDetailView: View {
                 autoFocus: autoFocusComposer && (pane == .chat || !canShowAgentTerminal),
                 focusRequest: composerFocusRequest,
                 onFocusChange: composerFocusChanged,
-                history: userPrompts.compactMap { $0.text?.trimmingCharacters(in: .whitespacesAndNewlines) },
+                history: userPrompts.compactMap { ($0.chatBodyText ?? $0.text)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
                 onStop: stopAction,
                 isStopping: isInterrupting,
                 showsFollowUpContextAction: currentFollowUpSnapshot.shouldQueueNewFollowUp || !activeFollowUpQueue.isEmpty,
                 modelParts: ComposerModelFormatter.parts(
-                    model: conversationStore?.sessionModel,
-                    reasoningLevel: conversationStore?.sessionReasoningLevel
+                    model: conversationStore?.sessionModel ?? conversationStore?.modelCatalog?.currentModel,
+                    reasoningLevel: conversationStore?.sessionReasoningLevel ?? conversationStore?.modelCatalog?.currentEffort
                 ),
                 modelCatalog: isReadOnly ? nil : conversationStore?.modelCatalog,
                 currentModelRaw: conversationStore?.sessionModel,
@@ -970,6 +1042,7 @@ struct SessionDetailView: View {
                 isSwitchingModel: isSwitchingModel,
                 onSelectModel: isReadOnly ? nil : { modelID in switchModel(model: modelID, effort: nil) },
                 onSelectEffort: isReadOnly ? nil : { effort in switchModel(model: nil, effort: effort) },
+                onSelectModelAndEffort: isReadOnly ? nil : { modelID, effort in switchModel(model: modelID, effort: effort) },
                 canCollapseLargePaste: conversationStore?.supportsInputFile == true,
                 hasActiveCompletions: !visibleCompletionItems.isEmpty,
                 onAcceptCompletion: acceptSelectedCompletion,
@@ -1001,7 +1074,8 @@ struct SessionDetailView: View {
         guard let trigger = activeCompletionTrigger else { return [] }
         switch trigger.kind {
         case .skill:
-            return ComposerSkillFilter.filter(cachedSessionSkills, query: trigger.query, limit: 8)
+            let skills = conversationStore?.cachedSkills ?? []
+            return ComposerSkillFilter.filter(skills, query: trigger.query, limit: 8)
                 .map { .skill($0) }
         case .file:
             return fileCompletionResults.prefix(8).map { .file($0) }
@@ -1025,15 +1099,8 @@ struct SessionDetailView: View {
         guard dismissedCompletionToken != token else { return }
         switch trigger.kind {
         case .skill:
-            guard skillsLoadedSessionKey != sessionKey, let store = conversationStore else { return }
-            let targetKey = sessionKey
-            completionFetchTask?.cancel()
-            completionFetchTask = Task {
-                let loaded = await store.fetchSkills(query: "", limit: 100)
-                guard !Task.isCancelled, sessionKey == targetKey else { return }
-                cachedSessionSkills = loaded
-                skillsLoadedSessionKey = targetKey
-            }
+            // Deduplicated prefetch on ConversationStore: never cancel in-flight fetch on keystrokes.
+            conversationStore?.prefetchSkillsIfNeeded()
         case .file:
             guard let store = conversationStore else { return }
             let query = trigger.query
@@ -1087,11 +1154,9 @@ struct SessionDetailView: View {
     }
 
     private func switchModel(model: String?, effort: String?) {
-        guard !isSwitchingModel, !isReadOnly, let store = conversationStore else { return }
-        isSwitchingModel = true
+        guard !isReadOnly, let store = conversationStore else { return }
         clearComposerError()
         Task {
-            defer { isSwitchingModel = false }
             do {
                 try await store.setSessionModel(model: model, effort: effort)
             } catch {
@@ -1783,6 +1848,13 @@ struct SessionDetailView: View {
     private func persistDraft(_ text: String) {
         guard didLoadDraft, !draftHostID.isEmpty else { return }
         ComposerDraftStore.save(hostID: draftHostID, sessionKey: session.key, text: text)
+    }
+
+    private func insertPromptIntoDraft(_ text: String) {
+        let updated = UserPromptActions.inserting(text, into: draft)
+        guard updated != draft else { return }
+        draft = updated
+        persistDraft(updated)
     }
 
     private func clearPersistedDraft() {

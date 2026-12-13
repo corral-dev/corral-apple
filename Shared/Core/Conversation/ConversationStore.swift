@@ -106,6 +106,11 @@ final class ConversationStore {
     private(set) var sessionReasoningLevel: String?
     private(set) var modelCatalog: SessionModelsResponse?
     @ObservationIgnored private var modelCatalogTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingModelSwitchTask: Task<Void, Never>?
+    @ObservationIgnored private let modelPreferences: ModelPreferenceStore = .shared
+    private(set) var cachedSkills: [ComposerSkillItem] = []
+    @ObservationIgnored private var skillsLoaded = false
+    @ObservationIgnored private var skillsFetchTask: Task<Void, Never>?
     private(set) var questionSubmissionState: NativeQuestionSubmissionState?
     private(set) var questionFailureIsUncertain = false
     /// Host `session.prompts` answered once: its native request identity wins over the
@@ -145,13 +150,49 @@ final class ConversationStore {
     /// the composer owns this, not the header or a conversation strip.
     var isAssistantWorking: Bool { displayAttention == .working }
 
-    private let sessionKey: String
+    private(set) var sessionKey: String
     private let hostID: String
     @ObservationIgnored private weak var client: RemoteClient?
     /// The connection this store subscribes on (containers rebind on reconnect).
     var boundClient: RemoteClient? { client }
     /// Forwards host metadata (title) events into the shared session list store.
     @ObservationIgnored var onSessionMetadata: ((SessionSummary, UInt64?) -> Void)?
+    /// Forwards locally staged/queued user prompts into the shared session list store
+    /// so sidebar and list previews reflect newly sent turns immediately.
+    @ObservationIgnored var onLocalPromptEnqueued: ((String, String, Double) -> Void)?
+
+    /// Atomically promotes a provisional or corrected session key in place so
+    /// an already-mounted pane keeps its timeline, draft, and native host while
+    /// re-routing subscriptions, tail cache, and RPC calls to `newKey`.
+    func promoteSessionKey(to newKey: String) {
+        guard !newKey.isEmpty, newKey != sessionKey else { return }
+        let oldKey = sessionKey
+        sessionKey = newKey
+        if !hostID.isEmpty {
+            ConversationTailCache.migrateLocalPending(hostID: hostID, from: oldKey, to: newKey)
+            persistTail()
+        }
+        guard !hasStopped, let client else { return }
+        eventTask?.cancel()
+        eventTask = nil
+        eventDelivery = nil
+        Task { [weak client] in
+            _ = try? await client?.call(WireProtocol.mSessionUnwatch, params: ["key": oldKey])
+        }
+        ensureEventSubscription(client)
+        requestCatchUp(fullSnapshot: false)
+    }
+
+    /// Connects this conversation store to the shared session list store for both
+    /// host metadata updates and immediate offline-first local prompt projection.
+    func bindMetadataStore(_ metadataStore: SessionListStore) {
+        onSessionMetadata = { summary, revision in
+            metadataStore.applySessionEvent(summary, revision: revision)
+        }
+        onLocalPromptEnqueued = { sessionKey, text, timestamp in
+            metadataStore.recordLocalUserPrompt(for: sessionKey, text: text, timestamp: timestamp)
+        }
+    }
     /// 本地气泡从 -1 递减，永不使用 0（merge 会与缺 seq 的解码默认值撞车）。
     @ObservationIgnored private var nextLocalSeq = -1
     @ObservationIgnored private var attentionRevision = 0
@@ -178,6 +219,9 @@ final class ConversationStore {
     @ObservationIgnored private var tailDirty = false
     @ObservationIgnored private var appliedWarmedTail = false
     @ObservationIgnored private var lifecycleRevision = 0
+    @ObservationIgnored private var historyLoadRevision = 0
+    @ObservationIgnored private var historyLoadWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var deferredLoadEarlierOnStart = false
     @ObservationIgnored private var snapshotRevision = 0
     @ObservationIgnored private var pendingSnapshotRevision: Int?
     @ObservationIgnored private var supersededSnapshotNeedsCatchUp = false
@@ -208,6 +252,8 @@ final class ConversationStore {
         }
     }
     var toolDetailRequestForTesting: ((Int) async throws -> SessionToolDetailResponse)?
+    /// Tests intercept `session.setModel` to verify offline queueing, busy deferral, and reconnect flush.
+    var setModelRequestForTesting: (@MainActor ([String: Any]) async throws -> SessionSetModelResponse)?
 #endif
 
     private(set) var timelineItems: [ConversationTimelineItem] = []
@@ -282,6 +328,45 @@ final class ConversationStore {
         client?.supportsSessionModelSwitch == true
     }
 
+    private var sessionRuntimeName: String? {
+        guard let colon = sessionKey.firstIndex(of: ":") else { return nil }
+        let rt = String(sessionKey[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return rt.isEmpty ? nil : rt
+    }
+
+    private var activePendingModelSwitch: PendingModelSwitch? {
+        modelPreferences.pendingSwitch(hostID: hostID, sessionKey: sessionKey)
+    }
+
+    private func cacheModelCatalogIfPopulated(_ catalog: SessionModelsResponse) {
+        guard !catalog.models.isEmpty, let rt = sessionRuntimeName else { return }
+        modelPreferences.saveCatalog(catalog, hostID: hostID, runtime: rt)
+    }
+
+    private func hydrateCachedModelCatalogIfNeeded() {
+        if modelCatalog == nil, let rt = sessionRuntimeName,
+           let cached = modelPreferences.loadCatalog(hostID: hostID, runtime: rt) {
+            modelCatalog = cached
+            if (sessionModel?.isEmpty ?? true), let m = cached.currentModel, !m.isEmpty {
+                sessionModel = m
+            }
+            if (sessionReasoningLevel?.isEmpty ?? true), let e = cached.currentEffort, !e.isEmpty {
+                sessionReasoningLevel = e
+            }
+        }
+        if let pending = activePendingModelSwitch {
+            if let m = pending.model, !m.isEmpty {
+                sessionModel = m
+            }
+            if let e = pending.effort, !e.isEmpty {
+                sessionReasoningLevel = e
+            }
+            if let catalog = modelCatalog {
+                modelCatalog = catalog.withSelection(model: sessionModel, effort: sessionReasoningLevel)
+            }
+        }
+    }
+
     func fetchModelCatalog() async -> SessionModelsResponse? {
         guard let client, supportsSessionModelSwitch else { return nil }
         do {
@@ -290,44 +375,187 @@ final class ConversationStore {
                 params: ["key": sessionKey],
                 as: SessionModelsResponse.self
             )
-            modelCatalog = response
-            if let m = response.currentModel, !m.isEmpty, m != sessionModel {
-                sessionModel = m
+            let pending = activePendingModelSwitch
+            let effectiveCatalog = pending != nil
+                ? response.withSelection(model: sessionModel, effort: sessionReasoningLevel)
+                : response
+            modelCatalog = effectiveCatalog
+            cacheModelCatalogIfPopulated(effectiveCatalog)
+            if pending == nil {
+                if let m = response.currentModel, !m.isEmpty, m != sessionModel {
+                    sessionModel = m
+                }
+                if let e = response.currentEffort, !e.isEmpty, e != sessionReasoningLevel {
+                    sessionReasoningLevel = e
+                }
             }
-            if let e = response.currentEffort, !e.isEmpty, e != sessionReasoningLevel {
-                sessionReasoningLevel = e
-            }
-            return response
+            return effectiveCatalog
         } catch {
             return nil
         }
     }
 
+    private static func isPermanentModelSwitchRejection(_ error: Error) -> Bool {
+        if let callError = error as? RemoteCallError {
+            switch callError.code {
+            case "usage_error", "unauthorized", "forbidden", "not_found":
+                return true
+            case "unavailable":
+                return callError.message.localizedCaseInsensitiveContains("not supported")
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
     func setSessionModel(model: String?, effort: String?) async throws {
-        guard let client, supportsSessionModelSwitch else {
+        // Only reject immediately if we are actively connected to a host that
+        // explicitly advertises no model-switching support.
+        if let client, client.state == .ready, !supportsSessionModelSwitch {
             throw NSError(
                 domain: "Corral",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Host does not support model switching."]
             )
         }
-        var params: [String: Any] = ["key": sessionKey]
-        if let model { params["model"] = model }
-        if let effort { params["effort"] = effort }
-        let response = try await client.call(
-            WireProtocol.mSessionSetModel,
-            params: params,
-            as: SessionSetModelResponse.self
-        )
-        guard response.ok else { throw RemoteClient.ConnectionError.invalidResponse }
-        if let updatedModel = response.model, !updatedModel.isEmpty {
-            sessionModel = updatedModel
+        let previousModel = sessionModel
+        let previousEffort = sessionReasoningLevel
+        let previousCatalog = modelCatalog
+
+        // Offline-first local commit: reflect the user's desired model/effort on
+        // frame 0 and persist it locally before any network round-trip.
+        if let model, !model.isEmpty {
+            sessionModel = model
         }
-        if let updatedEffort = response.reasoningLevel, !updatedEffort.isEmpty {
-            sessionReasoningLevel = updatedEffort
+        if let effort, !effort.isEmpty {
+            sessionReasoningLevel = effort
         }
         if let catalog = modelCatalog {
-            modelCatalog = catalog.withSelection(model: sessionModel, effort: sessionReasoningLevel)
+            let updatedCatalog = catalog.withSelection(model: sessionModel, effort: sessionReasoningLevel)
+            modelCatalog = updatedCatalog
+            cacheModelCatalogIfPopulated(updatedCatalog)
+        }
+        let pending = modelPreferences.setPendingSwitch(
+            hostID: hostID,
+            sessionKey: sessionKey,
+            model: sessionModel,
+            effort: sessionReasoningLevel
+        )
+
+        try await syncPendingModelSwitch(
+            pending: pending,
+            rollbackTo: (previousModel, previousEffort, previousCatalog),
+            surfacePermanentErrors: true
+        )
+    }
+
+    /// Silently converges any locally staged model/effort switch once the host
+    /// connection is ready or the session transitions out of `working`.
+    func flushPendingModelSwitchIfNeeded() async {
+        guard let pending = activePendingModelSwitch else { return }
+        _ = try? await syncPendingModelSwitch(
+            pending: pending,
+            rollbackTo: nil,
+            surfacePermanentErrors: false
+        )
+    }
+
+    private func syncPendingModelSwitch(
+        pending: PendingModelSwitch?,
+        rollbackTo: (model: String?, effort: String?, catalog: SessionModelsResponse?)?,
+        surfacePermanentErrors: Bool
+    ) async throws {
+        let targetModel = pending?.model ?? sessionModel
+        let targetEffort = pending?.effort ?? sessionReasoningLevel
+        let targetRevision = pending?.revision
+
+        #if DEBUG
+        let hasTestHook = setModelRequestForTesting != nil
+        #else
+        let hasTestHook = false
+        #endif
+
+        if !hasTestHook {
+            guard let client, client.state == .ready, supportsSessionModelSwitch else {
+                // Offline or reconnecting: keep local desired state persisted and
+                // converge automatically on reconnect or before the next send.
+                return
+            }
+        }
+
+        var params: [String: Any] = ["key": sessionKey]
+        if let targetModel, !targetModel.isEmpty { params["model"] = targetModel }
+        if let targetEffort, !targetEffort.isEmpty { params["effort"] = targetEffort }
+
+        let priorTask = pendingModelSwitchTask
+        let switchResultTask = Task<SessionSetModelResponse, Error> { @MainActor [weak self] in
+            if let priorTask { await priorTask.value }
+            guard let self else { throw CancellationError() }
+            if let targetRevision, self.activePendingModelSwitch?.revision != targetRevision {
+                throw CancellationError()
+            }
+            #if DEBUG
+            if let hook = self.setModelRequestForTesting {
+                return try await hook(params)
+            }
+            #endif
+            guard let client = self.client, client.state == .ready else {
+                throw RemoteClient.ConnectionError.notConnected
+            }
+            return try await client.call(
+                WireProtocol.mSessionSetModel,
+                params: params,
+                as: SessionSetModelResponse.self
+            )
+        }
+        pendingModelSwitchTask = Task<Void, Never> {
+            _ = try? await switchResultTask.value
+        }
+
+        do {
+            let response = try await switchResultTask.value
+            guard response.ok else { throw RemoteClient.ConnectionError.invalidResponse }
+            let isLatest = targetRevision == nil || activePendingModelSwitch?.revision == targetRevision
+            modelPreferences.clearPendingSwitch(
+                hostID: hostID,
+                sessionKey: sessionKey,
+                ifRevision: targetRevision
+            )
+            if isLatest {
+                if let updatedModel = response.model, !updatedModel.isEmpty {
+                    sessionModel = updatedModel
+                }
+                if let updatedEffort = response.reasoningLevel, !updatedEffort.isEmpty {
+                    sessionReasoningLevel = updatedEffort
+                }
+                if let catalog = modelCatalog {
+                    let updatedCatalog = catalog.withSelection(model: sessionModel, effort: sessionReasoningLevel)
+                    modelCatalog = updatedCatalog
+                    cacheModelCatalogIfPopulated(updatedCatalog)
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            if Self.isPermanentModelSwitchRejection(error) {
+                let isLatest = targetRevision == nil || activePendingModelSwitch?.revision == targetRevision
+                modelPreferences.clearPendingSwitch(
+                    hostID: hostID,
+                    sessionKey: sessionKey,
+                    ifRevision: targetRevision
+                )
+                if isLatest, let rollbackTo {
+                    sessionModel = rollbackTo.model
+                    sessionReasoningLevel = rollbackTo.effort
+                    modelCatalog = rollbackTo.catalog
+                }
+                if surfacePermanentErrors {
+                    throw error
+                }
+            }
+            // Transient transport errors or legacy `busy` responses stay staged locally
+            // and converge automatically on reconnect / idle without surfacing a banner.
         }
     }
 
@@ -342,6 +570,22 @@ final class ConversationStore {
             return response.skills
         } catch {
             return []
+        }
+    }
+
+    /// Prefetches the session's skill list once so `/` completions open with zero RPC wait.
+    /// Safe to call repeatedly; deduplicates in-flight requests and never cancels on keystrokes.
+    func prefetchSkillsIfNeeded() {
+        guard !skillsLoaded, skillsFetchTask == nil, supportsComposerCompletions else { return }
+        skillsFetchTask = Task { @MainActor [weak self] in
+            defer { self?.skillsFetchTask = nil }
+            guard let self else { return }
+            let loaded = await self.fetchSkills(query: "", limit: 100)
+            guard !Task.isCancelled else { return }
+            if !loaded.isEmpty || self.client?.state == .ready {
+                self.cachedSkills = loaded
+                self.skillsLoaded = true
+            }
         }
     }
 
@@ -381,6 +625,7 @@ final class ConversationStore {
         self.hostID = hostID
         loadPersistedTail()
         applyWarmedTailIfAvailable()
+        hydrateCachedModelCatalogIfNeeded()
     }
 
     /// Adopt a real host page before rendering a cold or retained pane. A
@@ -402,6 +647,22 @@ final class ConversationStore {
             return
         }
         var restored = snapshot.messages
+        // Older clients recreated a consumed echo if the broadcast arrived
+        // after the transcript. Only repair its narrow, already-sent signature.
+        let anchors = Set(restored.compactMap { $0.isLocal && $0.delivery == .sent ? $0.localAfterSeq : nil })
+        let uploads = Dictionary(restored.compactMap { message -> (Int, RichMessage)? in
+            guard anchors.contains(message.seq), message.seq > 0, message.role.lowercased() == "user",
+                  HostPasteAttachment.hasAttachments(in: message.text) else { return nil }
+            return (message.seq, message)
+        }, uniquingKeysWith: { _, last in last })
+        restored.removeAll { echo in
+            guard echo.isLocal, echo.role.lowercased() == "user", echo.delivery == .sent,
+                  !echo.hasLocalAttachments, echo.commandID?.isEmpty == false,
+                  let anchor = echo.localAfterSeq, let official = uploads[anchor],
+                  let sent = official.timestamp, let received = echo.timestamp,
+                  (0...2).contains(received - sent), let body = echo.text, !body.isEmpty else { return false }
+            return ConversationMessageMerge.displayBody(official) == body
+        }
         // Caches written before one-send/one-bubble staged a separate
         // `[image]` echo per uploaded image. Those bubbles can never pair with
         // the host's path-carrying user turn, so they would stay forever;
@@ -476,6 +737,12 @@ final class ConversationStore {
             if !files.isEmpty {
                 messages[index].localFiles = files
             }
+            persistTail()
+            let now = messages[index].timestamp ?? Date().timeIntervalSince1970
+            let body = ConversationMessageMerge.normalizedText(messages[index].text)
+            if !body.isEmpty {
+                onLocalPromptEnqueued?(sessionKey, body, now)
+            }
             return messages[index].seq
         }
         let trimmed = ConversationMessageMerge.normalizedText(text)
@@ -500,22 +767,31 @@ final class ConversationStore {
             if let commandID {
                 messages[index].commandID = commandID
             }
+            persistTail()
+            if !trimmed.isEmpty {
+                onLocalPromptEnqueued?(sessionKey, trimmed, messages[index].timestamp ?? Date().timeIntervalSince1970)
+            }
             return messages[index].seq
         }
         let seq = allocateLocalSeq()
+        let now = Date().timeIntervalSince1970
         messages.append(
             RichMessage(
                 seq: seq,
                 role: "user",
                 text: trimmed,
                 delivery: .pending,
-                timestamp: Date().timeIntervalSince1970,
+                timestamp: now,
                 commandID: commandID,
                 localAfterSeq: newestOfficialSeq,
                 localImageData: images,
                 localFiles: files
             )
         )
+        persistTail()
+        if !trimmed.isEmpty {
+            onLocalPromptEnqueued?(sessionKey, trimmed, now)
+        }
         return seq
     }
 
@@ -579,12 +855,20 @@ final class ConversationStore {
         registerReadyHandler(client)
         await pullSnapshot(client, resumeCursor: shouldResumeWarmTail)
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
+        await flushPendingModelSwitchIfNeeded()
+        guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
         await reconcilePendingCommands(client)
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
         if isLoading && snapshotRetryTask == nil {
             isLoading = false
         }
         persistTail()
+        if deferredLoadEarlierOnStart {
+            deferredLoadEarlierOnStart = false
+            if hasMoreHistory && !isLoadingHistory && oldestSequence > 0 {
+                await loadEarlier()
+            }
+        }
     }
 
 #if DEBUG
@@ -600,8 +884,11 @@ final class ConversationStore {
     func stop() async {
         hasStopped = true
         lifecycleRevision &+= 1
+        historyLoadRevision &+= 1
+        deferredLoadEarlierOnStart = false
         if isLoading { isLoading = false }
         if isLoadingHistory { isLoadingHistory = false }
+        releaseHistoryLoadWaiters()
         persistTail()
         if let readyHandlerID {
             client?.removeReadyHandler(readyHandlerID)
@@ -624,6 +911,8 @@ final class ConversationStore {
         promptRefreshTask = nil
         modelCatalogTask?.cancel()
         modelCatalogTask = nil
+        skillsFetchTask?.cancel()
+        skillsFetchTask = nil
         sessionPromptsTask?.cancel()
         sessionPromptsTask = nil
         provisionalExpiryTask?.cancel()
@@ -730,6 +1019,10 @@ final class ConversationStore {
     }
 
     private func deliverText(_ text: String, submit: Bool, commandID: String?) async throws {
+        await flushPendingModelSwitchIfNeeded()
+        if let switchTask = pendingModelSwitchTask {
+            await switchTask.value
+        }
         guard let client else {
             throw RemoteClient.ConnectionError.notConnected
         }
@@ -1086,6 +1379,8 @@ final class ConversationStore {
         // 本地 AsyncStream 订阅在重连时保留；只需重新向服务端登记 watch。
         await pullSnapshot(client, resumeCursor: !fullSnapshot)
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
+        await flushPendingModelSwitchIfNeeded()
+        guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
         await reconcilePendingCommands(client)
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
         persistTail()
@@ -1283,28 +1578,75 @@ final class ConversationStore {
             if nextDrafts != streamingDrafts {
                 streamingDrafts = nextDrafts
             }
-            if let incomingModel = watch.model, !incomingModel.isEmpty, incomingModel != sessionModel {
-                sessionModel = incomingModel
+            let hasPendingSwitch = activePendingModelSwitch != nil
+            if !hasPendingSwitch {
+                if let incomingModel = watch.model, !incomingModel.isEmpty, incomingModel != sessionModel {
+                    sessionModel = incomingModel
+                }
+                if let incomingEffort = watch.reasoningLevel, !incomingEffort.isEmpty, incomingEffort != sessionReasoningLevel {
+                    sessionReasoningLevel = incomingEffort
+                }
             }
-            if let incomingEffort = watch.reasoningLevel, !incomingEffort.isEmpty, incomingEffort != sessionReasoningLevel {
-                sessionReasoningLevel = incomingEffort
-            }
-            if let incomingCatalog = watch.modelCatalog, incomingCatalog != modelCatalog {
-                modelCatalog = incomingCatalog
-            } else if watch.modelCatalog == nil, let catalog = modelCatalog {
+            if let incomingCatalog = watch.modelCatalog {
+                let projectedCatalog = hasPendingSwitch
+                    ? incomingCatalog.withSelection(model: sessionModel, effort: sessionReasoningLevel)
+                    : incomingCatalog
+                let incomingIncomplete = projectedCatalog.canSwitchModel && projectedCatalog.models.isEmpty
+                let existingPopulated = (modelCatalog?.models.count ?? 0) > 1
+                if !(incomingIncomplete && existingPopulated), projectedCatalog != modelCatalog {
+                    modelCatalog = projectedCatalog
+                }
+                cacheModelCatalogIfPopulated(projectedCatalog)
+                if !hasPendingSwitch {
+                    if (sessionModel?.isEmpty ?? true),
+                       let catalogModel = incomingCatalog.currentModel, !catalogModel.isEmpty {
+                        sessionModel = catalogModel
+                    }
+                    if (sessionReasoningLevel?.isEmpty ?? true),
+                       let catalogEffort = incomingCatalog.currentEffort, !catalogEffort.isEmpty {
+                        sessionReasoningLevel = catalogEffort
+                    }
+                }
+            } else if let catalog = modelCatalog {
                 modelCatalog = catalog.withSelection(model: sessionModel, effort: sessionReasoningLevel)
-            } else if modelCatalog == nil, supportsSessionModelSwitch, modelCatalogTask == nil {
+            }
+            let needsCatalogFetch = modelCatalog == nil
+                || (modelCatalog?.canSwitchModel == true && (modelCatalog?.models.isEmpty == true))
+            if needsCatalogFetch, supportsSessionModelSwitch, modelCatalogTask == nil {
                 modelCatalogTask = Task { @MainActor [weak self] in
                     defer { self?.modelCatalogTask = nil }
                     _ = await self?.fetchModelCatalog()
                 }
             }
+            prefetchSkillsIfNeeded()
         }
         return true
     }
 
+    private func waitForActiveHistoryLoad() async {
+        while isLoadingHistory, !hasStopped, !Task.isCancelled {
+            await withCheckedContinuation { continuation in
+                if !isLoadingHistory || hasStopped {
+                    continuation.resume()
+                } else {
+                    historyLoadWaiters.append(continuation)
+                }
+            }
+        }
+    }
+
+    private func releaseHistoryLoadWaiters() {
+        let waiters = historyLoadWaiters
+        historyLoadWaiters.removeAll(keepingCapacity: true)
+        for waiter in waiters { waiter.resume() }
+    }
+
     func loadEarlier() async {
-        guard hasMoreHistory, !isLoadingHistory, oldestSequence > 0 else { return }
+        if isLoadingHistory {
+            await waitForActiveHistoryLoad()
+            return
+        }
+        guard hasMoreHistory, oldestSequence > 0 else { return }
         guard let client else {
             // Earlier pages already on disk stay visible; only unread older history needs the host.
             if loadError == nil {
@@ -1312,12 +1654,21 @@ final class ConversationStore {
             }
             return
         }
-        guard !hasStopped else { return }
-        let lifecycle = lifecycleRevision
+        guard !hasStopped else {
+            deferredLoadEarlierOnStart = true
+            return
+        }
+        deferredLoadEarlierOnStart = false
+        historyLoadRevision &+= 1
+        let loadRevision = historyLoadRevision
+        let requestedBefore = oldestSequence
         let historyGeneration = generation
         isLoadingHistory = true
         defer {
-            if lifecycle == lifecycleRevision { isLoadingHistory = false }
+            if loadRevision == historyLoadRevision {
+                isLoadingHistory = false
+                releaseHistoryLoadWaiters()
+            }
         }
         do {
             let page = try await client.call(
@@ -1325,28 +1676,43 @@ final class ConversationStore {
                 params: [
                     "key": sessionKey,
                     "limit": WireProtocol.messagePageLimit,
-                    "before_seq": oldestSequence,
+                    "before_seq": requestedBefore,
                 ],
                 as: SessionMessagesResponse.self
             )
             try Task.checkCancellation()
-            guard !hasStopped, lifecycle == lifecycleRevision,
-                  generation == historyGeneration,
-                  page.generation == 0 || historyGeneration == 0 || page.generation == historyGeneration
-            else { return }
+            guard !hasStopped, loadRevision == historyLoadRevision else { return }
+            if page.generation > 0, historyGeneration > 0, page.generation != historyGeneration {
+                requestCatchUp(fullSnapshot: true)
+                return
+            }
+            guard generation == historyGeneration else { return }
+            let previousOldest = oldestSequence
             merge(page.messages)
             if page.oldestSeq > 0 {
-                if page.oldestSeq != oldestSequence {
-                    oldestSequence = page.oldestSeq
+                if previousOldest == 0 || page.oldestSeq < previousOldest {
+                    if page.oldestSeq != oldestSequence {
+                        oldestSequence = page.oldestSeq
+                    }
+                    if page.hasMore != hasMoreHistory {
+                        hasMoreHistory = page.hasMore
+                    }
+                } else if page.oldestSeq == previousOldest {
+                    let narrowed = hasMoreHistory && page.hasMore
+                    if narrowed != hasMoreHistory {
+                        hasMoreHistory = narrowed
+                    }
                 }
             } else {
                 let floored = oldestOfficialSeq
-                if floored != oldestSequence {
+                if floored > 0, previousOldest == 0 || floored < previousOldest {
                     oldestSequence = floored
                 }
-            }
-            if page.hasMore != hasMoreHistory {
-                hasMoreHistory = page.hasMore
+                if requestedBefore <= previousOldest || previousOldest == 0 {
+                    if page.hasMore != hasMoreHistory {
+                        hasMoreHistory = page.hasMore
+                    }
+                }
             }
             if loadError != nil {
                 loadError = nil
@@ -1355,7 +1721,7 @@ final class ConversationStore {
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, !hasStopped, lifecycle == lifecycleRevision else { return }
+            guard !Task.isCancelled, !hasStopped, loadRevision == historyLoadRevision else { return }
             let message = error.localizedDescription
             if loadError != message {
                 loadError = message
@@ -1564,7 +1930,12 @@ final class ConversationStore {
         if kind == "attention" {
             let wasWorking = isAssistantWorking
             applyAttention(from: event.data)
-            if wasWorking, !isAssistantWorking { requestCatchUp() }
+            if wasWorking, !isAssistantWorking {
+                requestCatchUp()
+                Task { @MainActor [weak self] in
+                    await self?.flushPendingModelSwitchIfNeeded()
+                }
+            }
             return
         }
         if kind == "metadata" {
@@ -1801,10 +2172,13 @@ final class ConversationStore {
             }
             return
         }
-        if messages.contains(where: { message in
-            message.seq > 0
-                && message.role.lowercased() == "user"
-                && ConversationMessageMerge.normalizedText(message.text) == trimmed
+        // A watch delta can win the race with the host's input broadcast.
+        // The transcript includes upload tokens; the broadcast contains only prose.
+        let echoBody = HostPasteAttachment.body(trimmed)
+        if messages.reversed().contains(where: { message in
+            guard message.seq > 0, message.role.lowercased() == "user" else { return false }
+            return ConversationMessageMerge.normalizedText(message.text) == trimmed
+                || (!echoBody.isEmpty && ConversationMessageMerge.displayBody(message) == echoBody)
         }) {
             return
         }

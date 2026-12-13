@@ -41,10 +41,6 @@ final class ChatImageLoader {
     func rendered(text: String, dark: Bool, seq: Int) -> AttributedString? { nil }
     func prepareImages(in text: String, seq: Int) async {}
 }
-struct ChatImageReference: Hashable {
-    enum Kind { case mention, explicit }
-    var kind: Kind = .mention
-}
 enum ChatImageReferenceCache {
     static func references(in text: String) -> [ChatImageReference] { [] }
 }

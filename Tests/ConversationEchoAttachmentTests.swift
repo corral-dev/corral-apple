@@ -35,6 +35,89 @@ final class ConversationEchoAttachmentTests: XCTestCase {
 
     // MARK: - Echo merge
 
+    func testOfficialUploadAndBroadcastInEitherOrderKeepOneImageBubble() async {
+        let path = "/tmp/corral/remote/uploads/1797097464236-image.jpg"
+        for officialFirst in [true, false] {
+            let store = ConversationStore(sessionKey: "k", client: nil, live: true)
+            store.enqueueLocalUser(typed, commandID: "send", images: [Data([1])])
+            let official = RemoteEvent(channel: "session:k", data: [
+                "kind": "message", "session": "k", "message": [
+                    "seq": 62, "role": "user", "text": path + " " + typed, "ts": 1797097464.844
+                ] as [String: Any]
+            ])
+            let echo = RemoteEvent(channel: "session:k", data: [
+                "kind": "echo", "session": "k", "command_id": "send", "text": typed
+            ])
+            await store.handle(officialFirst ? official : echo)
+            await store.handle(officialFirst ? echo : official)
+            await store.handle(echo)
+            XCTAssertEqual(store.messages.map(\.seq), [62])
+            XCTAssertEqual(store.messages.first?.chatBodyText, typed)
+            XCTAssertTrue(HostPasteAttachment.hasAttachments(in: store.messages.first?.text))
+            XCTAssertFalse(HostPasteAttachment.hasAttachments(in: store.messages.first?.chatBodyText))
+            XCTAssertEqual(ChatImageReference.references(in: store.messages.first?.text).map(\.ref), [path])
+            store.enqueueLocalUser(typed, commandID: "another")
+            XCTAssertEqual(store.messages.count, 2)
+        }
+    }
+
+    func testReopenRepairsLateSentUploadEchoWithoutDeletingPendingRepeat() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        ConversationTailCache.directoryOverride = root
+        defer {
+            ConversationTailCache.directoryOverride = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+        let raw = "/tmp/corral/remote/uploads/1797097464236-image.jpg " + typed
+        let official = RichMessage(seq: 62, role: "user", text: raw, timestamp: 1797097464.844)
+        let duplicate = RichMessage(seq: -2, role: "user", text: typed, delivery: .sent,
+                                    timestamp: 1797097465.034, commandID: "send", localAfterSeq: 62)
+        let repeatSend = RichMessage(seq: -3, role: "user", text: typed, delivery: .pending,
+                                     timestamp: 1797097465.1, commandID: "another", localAfterSeq: 62)
+        ConversationTailCache.save(ConversationTailSnapshot(
+            hostID: "host", sessionKey: "k", messages: [official, duplicate, repeatSend],
+            oldestSequence: 62, newestSequence: 62, hasMoreHistory: false, generation: 1, savedAt: Date()))
+        let store = ConversationStore(sessionKey: "k", client: nil, live: false, hostID: "host")
+        XCTAssertEqual(store.messages.map(\.seq), [62, -3])
+    }
+
+    func testRemoteUploadEchoAndReplayKeepOnePreviewAndOneBody() throws {
+        let image = "/Users/example/.cache/corral/remote/uploads/1797087310284-image.jpg"
+        let body = "为什么  这里有两条？\n请修复"
+        let official = RichMessage(seq: 9, role: "user", text: "\(image) \(body)")
+        let echo = RichMessage(seq: -1, role: "user", text: body, delivery: .accepted,
+                               localAfterSeq: 8, localImageData: [Data([1])])
+        let merged = ConversationMessageMerge.combining([echo], with: [official])
+        XCTAssertEqual(merged.map(\.seq), [9])
+        let replay = ConversationMessageMerge.combining(merged, with: [official])
+        XCTAssertEqual(replay.map(\.seq), [9])
+        let message = try XCTUnwrap(replay.first)
+        XCTAssertEqual(message.chatBodyText, body)
+        XCTAssertTrue(message.localImageData.isEmpty)
+        XCTAssertEqual(ChatImageReference.references(in: message.text).map(\.ref), [image])
+        let next = RichMessage(seq: -2, role: "user", text: body, delivery: .accepted,
+                               localAfterSeq: 9, localImageData: [Data([2])])
+        XCTAssertEqual(ConversationMessageMerge.combining([next], with: replay).count, 2)
+    }
+
+    func testRemoteAttachmentOnlyMixedBatchAndUnrelatedPaths() {
+        let root = "/tmp/xdg/corral/remote/uploads/1797087310284-"
+        let image = root + "1-image.JPG"
+        let file = root + "archive.tar.gz"
+        let raw = "\(image) \(file)"
+        XCTAssertEqual(HostPasteAttachment.paths(in: raw), [image])
+        XCTAssertEqual(HostPasteAttachment.filePaths(in: raw), [file])
+        XCTAssertEqual(HostPasteAttachment.displayName(forPastedFilePath: file), "archive.tar.gz")
+        XCTAssertTrue(HostPasteAttachment.isAttachmentOnly(raw))
+        let echo = RichMessage(seq: -1, role: "user", text: "", delivery: .accepted,
+                               localAfterSeq: 8, localImageData: [Data([1])])
+        let official = RichMessage(seq: 9, role: "user", text: image)
+        XCTAssertEqual(ConversationMessageMerge.combining([echo], with: [official]).map(\.seq), [9])
+        for literal in ["检查 \(image)", root + "folder/image.jpg", "/tmp/remote/uploads/1797087310284-image.jpg"] {
+            XCTAssertEqual(HostPasteAttachment.body(literal), literal)
+        }
+    }
+
     func testOneImageTextSendEndsAsOneBubble() {
         let official = RichMessage(seq: 9, role: "user", text: pastePath + typed)
         var echo = RichMessage(
@@ -213,5 +296,109 @@ final class ConversationEchoAttachmentTests: XCTestCase {
             if case let .message(msg) = row { return msg.seq }
             return nil
         }, [-1, 11])
+    }
+
+    func testAntigravityUploadedMediaPathIsTreatedAsHostAttachment() {
+        let uploaded = "/Users/example/.gemini/antigravity-cli/brain/abc/.user_uploaded/uploaded_media_1797059478534.jpg"
+        let raw = "这个 smart list 项要有状态小圆点\n" + uploaded
+        XCTAssertEqual(HostPasteAttachment.paths(in: raw), [uploaded])
+        XCTAssertEqual(HostPasteAttachment.body(raw), "这个 smart list 项要有状态小圆点")
+
+        let official = RichMessage(seq: 1, role: "user", text: raw)
+        var echo = RichMessage(seq: -1, role: "user", text: "这个 smart list 项要有状态小圆点", delivery: .sent, localAfterSeq: 0)
+        echo.localImageData = [Data([0xFF, 0xD8, 0xFF])]
+
+        let merged = ConversationMessageMerge.combining([echo], with: [official])
+        XCTAssertEqual(merged.map(\.seq), [1])
+        XCTAssertEqual(merged.first?.chatBodyText, "这个 smart list 项要有状态小圆点")
+    }
+
+    func testOfficialTextMatchWithoutHostAttachmentInheritsLocalImageAndSurvivesRefresh() {
+        let payload = Data([0x89, 0x50, 0x4E, 0x47])
+        var echo = RichMessage(
+            seq: -1,
+            role: "user",
+            text: "看下这张截图",
+            delivery: .sent,
+            localAfterSeq: 0
+        )
+        echo.localImageData = [payload]
+
+        // Older host or runtime that strips image path from official text.
+        let official = RichMessage(seq: 1, role: "user", text: "看下这张截图")
+        let merged = ConversationMessageMerge.combining([echo], with: [official])
+        XCTAssertEqual(merged.map(\.seq), [1], "must collapse to one bubble without duplicating")
+        XCTAssertEqual(merged.first?.localImageData, [payload], "must inherit local image instead of dropping it")
+
+        // Subsequent snapshot refresh delivering the same official seq must preserve inherited image.
+        let refreshed = ConversationMessageMerge.combining(merged, with: [official])
+        XCTAssertEqual(refreshed.map(\.seq), [1])
+        XCTAssertEqual(refreshed.first?.localImageData, [payload])
+    }
+
+    func testProvisionalToCanonicalMigrationPreservesLocalPendingAndImagesInTailCache() {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corral-migrate-\(UUID().uuidString)", isDirectory: true)
+        let previousOverride = ConversationTailCache.directoryOverride
+        ConversationTailCache.directoryOverride = tmp
+        defer {
+            ConversationTailCache.directoryOverride = previousOverride
+            try? FileManager.default.removeItem(at: tmp)
+        }
+
+        let payload = Data([0xFF, 0xD8, 0xAA])
+        let localMsg = RichMessage(
+            seq: -1,
+            role: "user",
+            text: "新会话带图首条消息",
+            delivery: .sent,
+            localAfterSeq: 0,
+            localImageData: [payload]
+        )
+        ConversationTailCache.save(ConversationTailSnapshot(
+            hostID: "host-mig",
+            sessionKey: "antigravity:provisional-1",
+            messages: [localMsg],
+            oldestSequence: 0,
+            newestSequence: 0,
+            hasMoreHistory: false,
+            generation: 0,
+            savedAt: Date()
+        ))
+
+        ConversationTailCache.migrateLocalPending(
+            hostID: "host-mig",
+            from: "antigravity:provisional-1",
+            to: "antigravity:canonical-uuid"
+        )
+
+        let migrated = ConversationTailCache.load(hostID: "host-mig", sessionKey: "antigravity:canonical-uuid")
+        XCTAssertNotNil(migrated)
+        XCTAssertEqual(migrated?.messages.first?.text, "新会话带图首条消息")
+        XCTAssertEqual(migrated?.messages.first?.localImageData, [payload])
+    }
+
+    func testSessionPresentationPreviewStripsUploadedMediaPaths() throws {
+        let uploaded = "/Users/example/.gemini/antigravity-cli/brain/abc/.user_uploaded/uploaded_media_1.jpg"
+        let dict: [String: Any] = [
+            "key": "antigravity:1",
+            "title": "Test",
+            "cwd": "/tmp",
+            "cwd_display": "/tmp",
+            "mtime": 100.0,
+            "time": "now",
+            "size_kb": 1.0,
+            "status": "idle",
+            "live": false,
+            "hosted": false,
+            "attention": "none",
+            "last_user": "请看这张图\n" + uploaded,
+            "last_agent": "",
+            "last_msg_role": "user",
+            "rich": true,
+            "completion_id": "",
+        ]
+        let summary = try RemoteJSONDecoder.decode(SessionSummary.self, from: dict)
+        XCTAssertEqual(SessionPresentation.preview(for: summary), "请看这张图")
     }
 }

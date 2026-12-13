@@ -55,8 +55,8 @@ struct ChatView: View {
     @State private var macPreparedToTimelineStart = false
     private let macFastOpenItemCount = 5
     private let macFastOpenByteBudget = 2_400
-    private let macPrepStepItems = 6
-    private let macPrepStepByteBudget = 8_192
+    private let macPrepStepItems = 2
+    private let macPrepStepByteBudget = 3_072
     private let macAutoPrepItemLimit = 400
     private let macLoadPageItemCount = 80
     private let macLoadPageByteBudget = 256 * 1024
@@ -351,12 +351,22 @@ struct ChatView: View {
         let activity = activityState
         #if os(macOS)
         var revisionsBySeq: [Int: Int] = [:]
+        var referencesBySeq: [Int: [ChatImageReference]] = [:]
         revisionsBySeq.reserveCapacity(items.count)
+        referencesBySeq.reserveCapacity(items.count)
         for item in items {
             guard case .message(let message) = item else { continue }
-            revisionsBySeq[message.seq] = mediaRevision(item)
+            let refs = message.text.map(ChatImageReferenceCache.references(in:)) ?? []
+            if !refs.isEmpty { referencesBySeq[message.seq] = refs }
+            revisionsBySeq[message.seq] = mediaRevision(message: message, references: refs)
         }
-        return macConversation(items: items, separators: timeSeparators, activity: activity, mediaRevisions: revisionsBySeq)
+        return macConversation(
+            items: items,
+            separators: timeSeparators,
+            activity: activity,
+            mediaRevisions: revisionsBySeq,
+            imageReferences: referencesBySeq
+        )
             .modifier(MacConversationTextSelection(
                 identity: ObjectIdentifier(store),
                 messages: items.compactMap { item in
@@ -428,12 +438,35 @@ struct ChatView: View {
     @Environment(\.chatImageLoader) private var imageLoader
 
     private func mediaRevision(_ item: ConversationTimelineItem) -> Int {
-        guard case .message(let message) = item, let text = message.text else { return 0 }
+        guard case .message(let message) = item else { return 0 }
+        let refs = message.text.map(ChatImageReferenceCache.references(in:)) ?? []
+        return mediaRevision(message: message, references: refs)
+    }
+
+    private func mediaRevision(message: RichMessage, references: [ChatImageReference]) -> Int {
+        guard let text = message.text else { return 0 }
         let diagrams = imageLoader?.diagrams.revision(text: text, dark: colorScheme == .dark) ?? 0
         // Only messages with explicit images need to re-render when a preview
-        // arrives; a global image revision must not rebuild the whole chat.
-        let hasImage = ChatImageReferenceCache.references(in: text).contains { $0.kind == .explicit }
-        return diagrams &+ (hasImage ? (imageLoader?.revision ?? 0) : 0)
+        // arrives; mention-only messages observe mentionRevision so resolving a
+        // real mentioned image upgrades only that row out of pure-AppKit mode.
+        var hasExplicit = false
+        var hasMention = false
+        for ref in references {
+            switch ref.kind {
+            case .explicit: hasExplicit = true
+            case .mention: hasMention = true
+            }
+        }
+        var rev = diagrams
+        let hasUserAttachments = message.role.lowercased() == "user"
+            && HostPasteAttachment.hasAttachments(in: text)
+        let hasResolvedMention = hasMention && message.seq > 0
+            && imageLoader?.hasResolvedMentionImage(seq: message.seq, references: references) == true
+        if hasExplicit || hasUserAttachments || hasResolvedMention {
+            rev = rev &+ (imageLoader?.revision ?? 0)
+        }
+        if hasMention { rev = rev &+ ((imageLoader?.mentionRevision ?? 0) &* 131) }
+        return rev
     }
 
     private func timelineRow(_ item: ConversationTimelineItem, separator: Date?, gap: CGFloat) -> some View {
@@ -500,8 +533,13 @@ struct ChatView: View {
 
     #if os(macOS)
     /// Rows in reading order, with every input that changes their rendering.
-    private func macRows(items: [ConversationTimelineItem], separators: [String: Date],
-                         activity: ChatActivityState?, mediaRevisions: [Int: Int]) -> [MacConversationRow] {
+    private func macRows(
+        items: [ConversationTimelineItem],
+        separators: [String: Date],
+        activity: ChatActivityState?,
+        mediaRevisions: [Int: Int],
+        imageReferences: [Int: [ChatImageReference]]
+    ) -> [MacConversationRow] {
         var rows: [MacConversationRow] = []
         rows.reserveCapacity(items.count + 4)
         if let loadError = store.loadError {
@@ -525,6 +563,7 @@ struct ChatView: View {
                 revision = mediaRevisions[message.seq] ?? 0
                 nativeMessage = nativeMessageDescriptor(
                     for: message,
+                    references: imageReferences[message.seq] ?? [],
                     separator: separator,
                     gap: gap,
                     calendar: localCalendar
@@ -567,6 +606,7 @@ struct ChatView: View {
 
     private func nativeMessageDescriptor(
         for message: RichMessage,
+        references: [ChatImageReference],
         separator: Date?,
         gap: CGFloat,
         calendar localCalendar: Calendar
@@ -575,9 +615,12 @@ struct ChatView: View {
         let isUser = message.role.lowercased() == "user"
         let isFailedUser = isUser && (message.delivery == .failed || message.delivery == .needsReview)
         guard !isFailedUser, !message.hasLocalImages, message.localFiles.isEmpty else { return nil }
-        if isUser, !HostPasteAttachment.filePaths(in: message.text).isEmpty { return nil }
-        if message.seq > 0, let raw = message.text,
-           ChatImageReferenceCache.references(in: raw).contains(where: { $0.kind == .mention }) {
+        // Native text cells prepare media from copySource, which intentionally
+        // omits the host paths. Mount the tile row with the raw message instead.
+        if isUser, HostPasteAttachment.hasAttachments(in: message.text) { return nil }
+        if message.seq > 0,
+           references.contains(where: { $0.kind == .mention }),
+           imageLoader?.hasResolvedMentionImage(seq: message.seq, references: references) == true {
             return nil
         }
         let sepLabel = separator.map {
@@ -601,16 +644,29 @@ struct ChatView: View {
         )
     }
 
-    private func macConversation(items: [ConversationTimelineItem], separators: [String: Date],
-                                 activity: ChatActivityState?, mediaRevisions: [Int: Int]) -> some View {
+    private func macConversation(
+        items: [ConversationTimelineItem],
+        separators: [String: Date],
+        activity: ChatActivityState?,
+        mediaRevisions: [Int: Int],
+        imageReferences: [Int: [ChatImageReference]]
+    ) -> some View {
         let loader = imageLoader
         let isDark = colorScheme == .dark
         return MacConversationScroller(
-            rows: macRows(items: items, separators: separators, activity: activity, mediaRevisions: mediaRevisions),
+            rows: macRows(
+                items: items,
+                separators: separators,
+                activity: activity,
+                mediaRevisions: mediaRevisions,
+                imageReferences: imageReferences
+            ),
             renderKey: MacConversationRenderKey(
                 interfaceScale: interfaceScale, sessionTextScale: sessionTextScale,
                 colorScheme: colorScheme, runtimeID: runtimeID, document: textDocumentID,
-                imageLoader: imageLoader.map(ObjectIdentifier.init), mediaAvailable: imageLoader?.isAvailable == true
+                imageLoader: imageLoader.map(ObjectIdentifier.init),
+                mediaAvailable: imageLoader?.isAvailable == true,
+                mediaGeneration: imageLoader?.clientGeneration ?? 0
             ),
             rowContent: { AnyView(macRowContent($0)) },
             prepSettled: macPreparedToTimelineStart,
@@ -629,6 +685,7 @@ struct ChatView: View {
                     await loader?.diagrams.prepare(text: body, dark: isDark)
                     if seq > 0 {
                         await loader?.prepareImages(in: body, seq: seq)
+                        await loader?.prepareMentionImages(in: body, seq: seq)
                     }
                 }
             }
@@ -705,8 +762,8 @@ private final class MacConversationPrepScheduler {
         guard !draining else { return }
         draining = true
         Task { @MainActor in
-            // Let the initial switch frame display before preparing offscreen rows.
-            await Task.yield()
+            // Let the initial switch frame display cleanly before preparing offscreen rows.
+            try? await Task.sleep(for: .milliseconds(32))
             while !queue.isEmpty {
                 let job = queue.removeFirst()
                 let hasMore = job.step()
@@ -715,9 +772,9 @@ private final class MacConversationPrepScheduler {
                 } else {
                     job.finish()
                 }
-                // Yield back to the run loop between 2-row steps so clicks,
-                // scrolling, and display commits stay responsive.
-                await Task.yield()
+                // Give the run loop one frame slice between 2-row offscreen batches
+                // so clicks, scrolling, and display commits stay responsive.
+                try? await Task.sleep(for: .milliseconds(16))
             }
             draining = false
         }

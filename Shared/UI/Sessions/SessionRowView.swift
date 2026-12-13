@@ -236,18 +236,11 @@ struct SessionStatusDots: View {
     /// `recent` shares the working green.
     private var statusDots: [(color: Color, label: LocalizedStringKey)] {
         var dots: [(color: Color, label: LocalizedStringKey)] = []
-        switch SessionPresentation.activityMarker(for: session) {
-        case .waiting:
-            dots.append((Palette.attentionWaiting, "sessions.attention.waiting"))
-        case .working:
-            dots.append((Palette.attentionWorking, "sessions.attention.working"))
-        case .recent:
-            dots.append((Palette.attentionWorking, "sessions.live"))
-        case .unread, nil:
-            break
+        if let marker = SessionPresentation.activityMarker(for: session), marker != .unread {
+            dots.append((Palette.statusDotColor(for: marker), Palette.statusDotLabel(for: marker)))
         }
         if SessionPresentation.hasUnread(for: session) {
-            dots.append((Palette.attentionUnread, "sessions.attention.unread"))
+            dots.append((Palette.statusDotColor(for: .unread), Palette.statusDotLabel(for: .unread)))
         }
         return dots
     }

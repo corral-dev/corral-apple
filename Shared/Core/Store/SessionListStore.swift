@@ -101,14 +101,13 @@ final class SessionListStore {
             var result: [Section] = []
             var stagingItems = resolve(snapshot.stagingNew, seen: &seen, allowFallback: false)
             let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
-            var orderedSections: [(lastActiveAt: Double, order: Int, section: Section)] = []
-            for (idx, group) in snapshot.groups.enumerated() {
+            var orderedSections: [(lastActiveAt: Double, section: Section)] = []
+            for group in snapshot.groups {
                 let items = resolve(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
                 if !items.isEmpty {
                     let lastActive = items.map(\.mtime).max() ?? group.lastActiveAt
                     orderedSections.append((
                         lastActive,
-                        idx,
                         .smartGroup(id: group.id, name: group.name, desc: group.desc, sessions: items)
                     ))
                 }
@@ -116,11 +115,12 @@ final class SessionListStore {
             let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
             if !fallbackItems.isEmpty {
                 let fallbackLastActive = fallbackItems.map(\.mtime).max() ?? 0
-                orderedSections.append((fallbackLastActive, snapshot.groups.count, .smartFallback(fallbackItems)))
-            }
-            orderedSections.sort {
-                if $0.lastActiveAt != $1.lastActiveAt { return $0.lastActiveAt > $1.lastActiveAt }
-                return $0.order < $1.order
+                let fallbackEntry = (fallbackLastActive, Section.smartFallback(fallbackItems))
+                if let insertIdx = orderedSections.firstIndex(where: { $0.lastActiveAt < fallbackLastActive }) {
+                    orderedSections.insert(fallbackEntry, at: insertIdx)
+                } else {
+                    orderedSections.append(fallbackEntry)
+                }
             }
 
             for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
@@ -192,6 +192,8 @@ final class SessionListStore {
     #endif
     /// Provisional → canonical redirects so an open detail keeps resolving after migrate.
     @ObservationIgnored private var aliasByKey: [String: String] = [:]
+    /// First-seen stable ordering for chronological list sections (matches desktop/TUI stability).
+    @ObservationIgnored private var stableOrder = DesktopSidebarProjection.StableOrder()
     @ObservationIgnored private var revisionByKey: [String: UInt64] = [:]
     @ObservationIgnored private var acceptedRevision: UInt64 = 0
     /// Host-confirmed deletions outlive reconnects and delayed list/search events.
@@ -200,6 +202,23 @@ final class SessionListStore {
     /// A host row still saying unread for that activity is a stale echo of the
     /// pre-read state; newer activity brings the dot back.
     @ObservationIgnored private var locallyReadMtime: [String: Double] = [:]
+    /// Optimistic/queued user prompts sent from this client before the runtime
+    /// flushes them to disk. Keeps list previews consistent with the open chat
+    /// until host metadata confirms the same prompt or advances to a newer reply.
+    private struct LocalSentPrompt {
+        let text: String
+        let normalizedKey: String
+        let sentAt: Double
+    }
+    @ObservationIgnored private var locallySentPrompts: [String: LocalSentPrompt] = [:]
+    @Observable
+    fileprivate final class SessionSlot {
+        var revision: UInt64 = 0
+    }
+    @ObservationIgnored private var sessionSlots: [String: SessionSlot] = [:]
+    /// Bumped only when host switches or installed runtimes change so per-session
+    /// detail observers stay idle during unrelated session metadata updates.
+    private var installedRuntimeEpoch: UInt64 = 0
     /// Bumped on every metadata merge so SwiftUI detail headers invalidate reliably.
     private(set) var metadataEpoch: UInt64 = 0
     private(set) var presentationDate: Date
@@ -241,13 +260,17 @@ final class SessionListStore {
             openedKeys.removeAll()
             revealedKeys.removeAll()
             aliasByKey.removeAll()
+            stableOrder = DesktopSidebarProjection.StableOrder()
             revisionByKey.removeAll()
             acceptedRevision = 0
             deletedKeys.removeAll()
             locallyReadMtime.removeAll()
+            locallySentPrompts.removeAll()
             version = ""
             searchQuery = ""
             metadataEpoch &+= 1
+            installedRuntimeEpoch &+= 1
+            sessionSlots.removeAll()
         }
         self.hostID = hostID
         updateInstalledRuntimes(runtimes)
@@ -268,6 +291,12 @@ final class SessionListStore {
     /// Whether this store has already accepted a live host revision in this process.
     var hasAcceptedServerRevision: Bool { acceptedRevision > 0 }
 
+    /// Explicitly rebases chronological section order to current recency (e.g. pull-to-refresh).
+    func resetStableOrder() {
+        stableOrder = DesktopSidebarProjection.StableOrder()
+        rebuildSections()
+    }
+
     /// Host revisions are process-local. A replacement connection starts a new
     /// ordering epoch without discarding offline rows or titles.
     /// On initial cold start (`preserveCachedVersion: true`), retain the cached
@@ -287,6 +316,7 @@ final class SessionListStore {
         installedRuntimes = installed
         installedRuntimeIDs = installed.map { Set($0.map { $0.id.lowercased() }) }
         metadataEpoch &+= 1
+        installedRuntimeEpoch &+= 1
         rebuildSections()
     }
 
@@ -344,6 +374,7 @@ final class SessionListStore {
                 || revealedKeys.contains(old)
                 || openedKeys.contains(old)
                 || deletedKeys.contains(old)
+                || aliasByKey[old] != nil
             guard held, aliasByKey[old] != new else { continue }
             migrateSession(from: old, to: new)
             migrated = true
@@ -364,7 +395,35 @@ final class SessionListStore {
         searchKeys = Self.uniqueKeys(sessions.map { resolvedKey($0.key) })
         if pruneUnownedRecords() || mutated {
             metadataEpoch &+= 1
+            installedRuntimeEpoch &+= 1
+            sessionSlots.removeAll()
         }
+        rebuildSections()
+    }
+
+    /// Immediately reflects a locally staged/queued user prompt in the session list
+    /// so sidebar and list row previews stay consistent with the open conversation
+    /// before the runtime flushes the prompt to disk.
+    func recordLocalUserPrompt(for key: String, text: String, timestamp: Double) {
+        let trimmed = ConversationMessageMerge.normalizedText(text)
+        guard !trimmed.isEmpty, !ConversationMessagePolicy.isInjectedUserPrompt(trimmed) else { return }
+        let resolved = resolvedKey(key)
+        let pending = LocalSentPrompt(
+            text: trimmed,
+            normalizedKey: ConversationMessageMerge.identityKey(role: "user", text: trimmed),
+            sentAt: timestamp
+        )
+        locallySentPrompts[resolved] = pending
+        guard let current = recordsByKey[resolved] else { return }
+        let updated = current.withOptimisticUserPrompt(
+            trimmed,
+            mtime: max(current.mtime, timestamp)
+        )
+        guard updated != current else { return }
+        recordsByKey[resolved] = updated
+        bumpSessionSlot(for: resolved, also: key)
+        metadataEpoch &+= 1
+        persistIfNeeded()
         rebuildSections()
     }
 
@@ -407,10 +466,13 @@ final class SessionListStore {
         revealedKeys.removeAll { $0 == key || $0 == resolved }
         recordsByKey[key] = nil
         recordsByKey[resolved] = nil
+        bumpSessionSlot(for: resolved, also: key)
         revisionByKey[key] = nil
         revisionByKey[resolved] = nil
         locallyReadMtime[key] = nil
         locallyReadMtime[resolved] = nil
+        locallySentPrompts[key] = nil
+        locallySentPrompts[resolved] = nil
         aliasByKey[key] = nil
         for (alias, target) in aliasByKey where target == key || target == resolved {
             aliasByKey[alias] = nil
@@ -428,6 +490,7 @@ final class SessionListStore {
         guard let current = recordsByKey[key], current.isUnread else { return false }
         locallyReadMtime[key] = current.mtime
         recordsByKey[key] = current.clearingUnread()
+        bumpSessionSlot(for: key)
         metadataEpoch &+= 1
         persistIfNeeded()
         rebuildSections()
@@ -440,6 +503,36 @@ final class SessionListStore {
               isRuntimeVisible(found)
         else { return nil }
         return found
+    }
+
+    /// Key-scoped observation lookup for detail panes: invalidates only when
+    /// this specific session (or host/installed runtimes) changes, rather than
+    /// waking every dormant retained pane on unrelated list metadata updates.
+    func observedSession(for key: String) -> SessionSummary? {
+        _ = installedRuntimeEpoch
+        let resolved = resolvedKey(key)
+        _ = slot(for: key).revision
+        if resolved != key {
+            _ = slot(for: resolved).revision
+        }
+        guard let found = recordsByKey[resolved],
+              isRuntimeVisible(found)
+        else { return nil }
+        return found
+    }
+
+    private func slot(for key: String) -> SessionSlot {
+        if let existing = sessionSlots[key] { return existing }
+        let created = SessionSlot()
+        sessionSlots[key] = created
+        return created
+    }
+
+    private func bumpSessionSlot(for primary: String, also secondary: String? = nil) {
+        sessionSlots[primary]?.revision &+= 1
+        if let secondary, secondary != primary {
+            sessionSlots[secondary]?.revision &+= 1
+        }
     }
 
     /// Deleted on this client; search results and smart-list snapshots must not resurrect it.
@@ -560,6 +653,8 @@ final class SessionListStore {
         let pruned = pruneUnownedRecords()
         if anyMutated || keysChanged || pruned {
             metadataEpoch &+= 1
+            installedRuntimeEpoch &+= 1
+            sessionSlots.removeAll()
         }
         if persist && (priorMutation || anyMutated || keysChanged || pruned || versionChanged) {
             persistIfNeeded()
@@ -576,6 +671,7 @@ final class SessionListStore {
             recordsByKey[key] = nil
             revisionByKey[key] = nil
             locallyReadMtime[key] = nil
+            locallySentPrompts[key] = nil
             removed = true
         }
         for (alias, target) in aliasByKey where !retained.contains(target) {
@@ -610,7 +706,10 @@ final class SessionListStore {
         guard ActiveRuntimeVisibility.isListVisible(incoming) else {
             let hadRecord = recordsByKey.removeValue(forKey: key) != nil
             revisionByKey[key] = nil
-            if hadRecord, bumpEpoch { metadataEpoch &+= 1 }
+            if hadRecord {
+                bumpSessionSlot(for: key, also: incoming.key)
+                if bumpEpoch { metadataEpoch &+= 1 }
+            }
             return hadRecord
         }
         if let revision, let previous = revisionByKey[key], revision < previous { return false }
@@ -628,9 +727,25 @@ final class SessionListStore {
                 locallyReadMtime[key] = nil
             }
         }
+        if let pending = locallySentPrompts[key] {
+            let incomingUserKey = ConversationMessageMerge.identityKey(role: "user", text: merged.lastUser)
+            let hostConfirmedPrompt = incomingUserKey == pending.normalizedKey
+            let hostAdvancedToNewerReply = merged.lastMessageRole == "assistant"
+                && !merged.lastAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && merged.mtime > pending.sentAt
+            if hostConfirmedPrompt || hostAdvancedToNewerReply {
+                locallySentPrompts[key] = nil
+            } else {
+                merged = merged.withOptimisticUserPrompt(
+                    pending.text,
+                    mtime: max(merged.mtime, pending.sentAt)
+                )
+            }
+        }
         if let revision { revisionByKey[key] = revision }
         guard recordsByKey[key] != merged else { return false }
         recordsByKey[key] = merged
+        bumpSessionSlot(for: key, also: incoming.key)
         if bumpEpoch { metadataEpoch &+= 1 }
         return true
     }
@@ -641,10 +756,12 @@ final class SessionListStore {
         if deletedKeys.contains(oldKey) || deletedKeys.contains(resolvedKey(oldKey))
             || deletedKeys.contains(newKey) || deletedKeys.contains(resolvedKey(newKey)) {
             aliasByKey[oldKey] = newKey
+        stableOrder.migrate(from: oldKey, to: newKey)
             removeSession(key: oldKey)
             return
         }
         aliasByKey[oldKey] = newKey
+        stableOrder.migrate(from: oldKey, to: newKey)
         for (alias, target) in aliasByKey where target == oldKey {
             aliasByKey[alias] = newKey
         }
@@ -663,14 +780,24 @@ final class SessionListStore {
             revealedKeys.removeAll { $0 == oldKey || $0 == newKey }
             searchKeys?.removeAll { $0 == oldKey || $0 == newKey }
             metadataEpoch &+= 1
+            bumpSessionSlot(for: newKey, also: oldKey)
             persistIfNeeded()
             rebuildSections()
             return
         }
         recordsByKey[oldKey] = nil
+        bumpSessionSlot(for: newKey, also: oldKey)
         if let readMtime = locallyReadMtime.removeValue(forKey: oldKey) {
             locallyReadMtime[newKey] = max(locallyReadMtime[newKey] ?? 0, readMtime)
         }
+        if let sentPrompt = locallySentPrompts.removeValue(forKey: oldKey) {
+            if let existing = locallySentPrompts[newKey], existing.sentAt > sentPrompt.sentAt {
+                // Keep newer prompt already recorded under the canonical key.
+            } else {
+                locallySentPrompts[newKey] = sentPrompt
+            }
+        }
+        ConversationTailCache.migrateLocalPending(hostID: hostID, from: oldKey, to: newKey)
         revisionByKey[newKey] = max(revisionByKey[newKey] ?? 0, revisionByKey[oldKey] ?? 0)
         revisionByKey[oldKey] = nil
         listKeys = Self.uniqueKeys(listKeys.map { $0 == oldKey ? newKey : $0 })
@@ -706,15 +833,22 @@ final class SessionListStore {
         }
         let needle = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = needle.isEmpty ? nextWindow : filteredSessions
+        stableOrder.register(nextWindow.sorted(by: Self.byRecency))
+        let stableSort: (SessionSummary, SessionSummary) -> Bool = { [stableOrder] lhs, rhs in
+            let lp = stableOrder.position(of: lhs.key)
+            let rp = stableOrder.position(of: rhs.key)
+            if lp != rp { return lp < rp }
+            return Self.byRecency(lhs, rhs)
+        }
         // Waiting membership follows the activity dot only; an independent red
         // unread overlay never moves a session in or out of this section.
         let waiting = source
             .filter { SessionPresentation.activityMarker(for: $0) == .waiting }
-            .sorted(by: Self.byRecency)
+            .sorted(by: stableSort)
 
         let pinned = source
             .filter { SessionPresentation.activityMarker(for: $0) != .waiting && ($0.pinned == true || $0.group?.pinned == true) }
-            .sorted(by: Self.byRecency)
+            .sorted(by: stableSort)
 
         let remaining = source.filter { session in
             SessionPresentation.activityMarker(for: session) != .waiting
@@ -729,7 +863,7 @@ final class SessionListStore {
         let startOfToday = calendar.startOfDay(for: presentationDate)
         let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday)
 
-        for session in remaining.sorted(by: Self.byRecency) {
+        for session in remaining.sorted(by: stableSort) {
             switch timeBucket(for: session.mtime, today: startOfToday, yesterday: startOfYesterday) {
             case .today: today.append(session)
             case .yesterday: yesterday.append(session)
@@ -794,6 +928,21 @@ private extension SessionSummary {
             lastUser: lastUser, lastAgent: lastAgent, lastMessageRole: lastMessageRole,
             rich: rich, group: group,
             pinned: pinned, marker: isUnreadMarker ? "" : marker,
+            needsAttention: needsAttention, completionID: completionID,
+            loopCount: loopCount
+        )
+    }
+
+    func withOptimisticUserPrompt(_ text: String, mtime: Double) -> SessionSummary {
+        SessionSummary(
+            key: key, runtime: runtime, sessionID: sessionID, shortID: shortID,
+            corralID: corralID,
+            title: title, cwd: cwd, cwdDisplay: cwdDisplay, mtime: mtime, time: time,
+            sizeKB: sizeKB, status: status, live: live, hosted: hosted,
+            attention: attention,
+            lastUser: text, lastAgent: lastAgent, lastMessageRole: "user",
+            rich: rich, group: group,
+            pinned: pinned, marker: marker,
             needsAttention: needsAttention, completionID: completionID,
             loopCount: loopCount
         )

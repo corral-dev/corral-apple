@@ -5,7 +5,7 @@
 <p align="center"><strong>无论身在何处，让你的 AI 编程助手持续推进。</strong></p>
 <p align="center">
   配套 <a href="https://github.com/corral-dev/corral-tui">Corral</a> 的原生 Apple 客户端。<br>
-  在精排 Pine Slate 对话视图与原生 Metal 实时 Agent 终端间自由切换，通过 Your Prompts 秒级跳转任意历史轮次，可视化跟踪工作流拓扑，随时查看配额余量并在手机端推进任务。
+  通过智能会话列表跨仓库、跨助手自动按工作领域归类，在精排 Pine Slate 对话视图与原生 Metal 实时 Agent 终端间自由切换，通过 Your Prompts 秒级跳转任意历史轮次，可视化跟踪工作流拓扑，随时查看配额余量并在手机端推进任务。
 </p>
 
 <p align="center">
@@ -27,6 +27,21 @@
 ## 核心能力
 
 <table>
+<tr>
+<td width="46%" valign="middle">
+
+### 智能会话列表与动态工作领域归类
+
+多线并行开发时，不再需要在按时间平铺的历史记录里反复翻找。在侧栏一键开启 **Smart（智能列表）**，即可借助宿主 `smartlist` 插件将横跨多个仓库与六大编程助手的相关会话按真实工作主题自动聚合。独创的**动态领域面积（Dynamic Domain Area）**机制会在某个主题冲刺期（`>= 9` 个活跃会话）自动细分为子领域，冷却后无感合并回父领域；配合 **36 小时活跃聚焦窗口 + 14 天休眠记忆**与本地离线 SWR 缓存，Mac 与 iPhone 均能零延迟切换并始终只呈现当下最需要关注的工作流。
+
+</td>
+<td width="54%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-smartlist-dark.png">
+    <img src="docs/screenshots/mac-smartlist-light.png" alt="Corral Mac 客户端智能会话列表：将跨仓库、跨助手的 Claude Code、Codex 与 Pi 会话按语义工作领域自动分组" width="100%">
+  </picture>
+</td>
+</tr>
 <tr>
 <td width="46%" valign="middle">
 

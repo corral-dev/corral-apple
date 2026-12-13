@@ -7,7 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [
-    "Shared/UI/Composer/ComposerBar.swift", "Shared/UI/Composer/MacComposerTextView.swift",
+    "Shared/UI/Composer/ComposerBar.swift", "Shared/UI/Composer/ComposerModelPickerPopover.swift",
+    "Shared/UI/Composer/MacComposerTextView.swift",
     "Shared/UI/Composer/VoiceInputMeter.swift", "Shared/Core/Plugins/VoiceInputPlugin.swift",
     "Shared/UI/Composer/ImageAttachmentEncoder.swift",
     "Shared/Core/Conversation/ChatFileReference.swift",
@@ -16,6 +17,7 @@ SOURCES = [
     "Shared/UI/Design/Typography.swift", "Shared/UI/Design/PressableButtonStyle.swift",
     "Shared/UI/Platform/PlatformSupport.swift", "Shared/UI/Platform/MacSessionContextMenu.swift",
     "Shared/Core/Conversation/ChatComposerPolicy.swift",
+    "Shared/Core/Conversation/MarkdownMathScanner.swift", "Shared/UI/Chat/ChatMathRenderer.swift",
     "Shared/Core/Conversation/ComposerCompletions.swift", "Shared/Core/Models/RemoteDecoding.swift",
     "Shared/Core/Conversation/ComposerHistory.swift", "Shared/UI/Chat/MacPathLinks.swift", "Shared/UI/Chat/ChatMarkdownVisuals.swift", "Shared/UI/Chat/MacConversationTextDocument.swift",
     "Shared/UI/Platform/MacComposerInputAnchor.swift",

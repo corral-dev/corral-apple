@@ -90,6 +90,46 @@ final class RemoteConnectionStabilityTests: XCTestCase {
         XCTAssertFalse(TransientDropPolicy.syncKeepsConnectedBar(isConnectedBar: false))
     }
 
+    func testPeriodicLocalUpgradeWaitsForCooldownOnRelay() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        XCTAssertTrue(LocalUpgradePolicy.shouldAttemptPeriodicUpgrade(
+            isControl: true,
+            isUsable: true,
+            activeTransport: .relay,
+            reconnectIncludeLocal: true,
+            hasPendingUpgrade: false,
+            lastAttemptAt: nil,
+            now: t0
+        ))
+        XCTAssertFalse(LocalUpgradePolicy.shouldAttemptPeriodicUpgrade(
+            isControl: true,
+            isUsable: true,
+            activeTransport: .relay,
+            reconnectIncludeLocal: true,
+            hasPendingUpgrade: false,
+            lastAttemptAt: t0,
+            now: t0.addingTimeInterval(LocalUpgradePolicy.retryInterval - 1)
+        ))
+        XCTAssertTrue(LocalUpgradePolicy.shouldAttemptPeriodicUpgrade(
+            isControl: true,
+            isUsable: true,
+            activeTransport: .relay,
+            reconnectIncludeLocal: true,
+            hasPendingUpgrade: false,
+            lastAttemptAt: t0,
+            now: t0.addingTimeInterval(LocalUpgradePolicy.retryInterval)
+        ))
+        XCTAssertFalse(LocalUpgradePolicy.shouldAttemptPeriodicUpgrade(
+            isControl: true,
+            isUsable: true,
+            activeTransport: .local,
+            reconnectIncludeLocal: true,
+            hasPendingUpgrade: false,
+            lastAttemptAt: nil,
+            now: t0
+        ))
+    }
+
     // MARK: - Same-machine loopback
 
     func testLoopbackIsRacedWhenAHintIsThisMachine() {

@@ -25,6 +25,7 @@ import Foundation
             throw ConnectionError.invalidResponse
         }
         reconnectAttempt = 0
+        consecutiveHandshakeRejections = 0
         controlConfirmed = true
         confirmedAccess = hello.access
         terminalConnectionError = nil
@@ -48,6 +49,20 @@ import Foundation
             terminalConnectionError = message
             return
         }
+        if case ConnectionError.handshakeRejectedByPeer = error {
+            consecutiveHandshakeRejections += 1
+            if consecutiveHandshakeRejections >= 2 {
+                let message = ConnectionError.pairingRequired.localizedDescription
+                disconnect()
+                terminalConnectionError = message
+                return
+            }
+            teardownSocket(keepSubscriptions: true)
+            state = .reconnecting
+            scheduleReconnect(immediate: true)
+            return
+        }
+        consecutiveHandshakeRejections = 0
         if case ConnectionError.invalidResponse = error {
             let message = error.localizedDescription
             disconnect()
@@ -82,11 +97,25 @@ import Foundation
 
     func scheduleLocalUpgrade() {
         guard upgradeTask == nil, isUsable, activeTransport == .relay, reconnectIncludeLocal else { return }
+        lastLocalUpgradeAttemptAt = Date()
         upgradeTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.upgradeTask = nil }
             await self.tryUpgradeToLocalIfNeeded()
-            self.upgradeTask = nil
         }
+    }
+
+    func schedulePeriodicLocalUpgradeIfNeeded(for plane: PlaneIO) {
+        guard isCurrentPlane(plane, isControl: true),
+              LocalUpgradePolicy.shouldAttemptPeriodicUpgrade(
+                  isControl: true,
+                  isUsable: isUsable,
+                  activeTransport: activeTransport,
+                  reconnectIncludeLocal: reconnectIncludeLocal,
+                  hasPendingUpgrade: upgradeTask != nil,
+                  lastAttemptAt: lastLocalUpgradeAttemptAt
+              ) else { return }
+        scheduleLocalUpgrade()
     }
 
     /// Foreground, hello and automatic retries share one binding operation.

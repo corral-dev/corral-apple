@@ -82,7 +82,6 @@ struct SessionRuntimeFilterRow: View {
     @Binding var smartEnabled: Bool
     var smartCount: Int = 0
     var smartRefreshing: Bool = false
-    var onSmartRefresh: (() -> Void)? = nil
 
     var body: some View {
         let activeRuntimes = SessionListFiltering.visibleRuntimes(hostRuntimes: hostRuntimes)
@@ -109,11 +108,6 @@ struct SessionRuntimeFilterRow: View {
                     } action: {
                         smartEnabled.toggle()
                         if smartEnabled { quickFilter = .all }
-                    }
-                    .contextMenu {
-                        if let onSmartRefresh {
-                            Button("sessions.smart.refresh", action: onSmartRefresh)
-                        }
                     }
                     .accessibilityLabel(Text("sessions.filter.smart"))
                     .accessibilityIdentifier("corral.filter.smart")

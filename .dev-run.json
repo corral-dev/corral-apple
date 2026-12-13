@@ -1,0 +1,21 @@
+{
+  "build": [
+    "xcodebuild",
+    "-project",
+    "Corral.xcodeproj",
+    "-scheme",
+    "CorralMac",
+    "-configuration",
+    "Debug",
+    "-destination",
+    "platform=macOS",
+    "-derivedDataPath",
+    ".derivedData-mac",
+    "-skipPackagePluginValidation",
+    "build"
+  ],
+  "verify": [
+    "swift",
+    "test"
+  ]
+}

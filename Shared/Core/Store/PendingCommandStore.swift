@@ -67,7 +67,7 @@ enum PendingCommandStore {
     /// Writes are async; reads are sync on the same queue so a read observes
     /// all previously queued writes. An in-memory cache keyed by URL avoids
     /// re-reading and JSON-decoding disk on every cold session open.
-    private static let io = DispatchQueue(label: "com.x0c.corral.pending-commands", qos: .utility)
+    private static let io = DispatchQueue(label: "com.caozc.corral.pending-commands", qos: .utility)
     private nonisolated(unsafe) static var cachedURL: URL?
     private nonisolated(unsafe) static var cachedFile: StoreFile?
 

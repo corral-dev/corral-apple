@@ -86,6 +86,9 @@ struct MessageBubbleView: View, Equatable {
     var mediaRevision: Int = 0
     @Environment(\.chatImageLoader) private var imageLoader
     @Environment(\.chatFileLoader) private var fileLoader
+    #if os(macOS)
+    @Environment(\.macConversationHoverState) private var macHoverState
+    #endif
 
     /// `onRetry` is excluded: its behavior is fully determined by `message`.
     static func == (lhs: MessageBubbleView, rhs: MessageBubbleView) -> Bool {
@@ -123,16 +126,25 @@ struct MessageBubbleView: View, Equatable {
                 if isUser {
                     Spacer(minLength: userLeadingMinimum * interfaceScale)
                     #if os(macOS)
-                    copySlot
+                    copySlot(usesOverlayPill: false)
                     #endif
                 }
                 messageBubble
-                #if os(macOS)
-                if !isUser { copySlot }
-                #endif
+                    #if os(macOS)
+                    .overlay(alignment: .bottomTrailing) {
+                        if !isUser {
+                            copySlot(usesOverlayPill: true)
+                                .interfacePadding(.trailing, 2)
+                                .interfacePadding(.bottom, 2)
+                        }
+                    }
+                    #endif
             }
             #if os(macOS)
-            .onHover { hovering = $0 }
+            .onHover { isHovering in
+                guard macHoverState == nil else { return }
+                hovering = isHovering
+            }
             #endif
             if isFailedUser {
                 deliveryFeedback
@@ -253,9 +265,10 @@ struct MessageBubbleView: View, Equatable {
                         if hasMoreBelow { scrollMoreHint }
                     }
                 }
-                if message.hasLocalImages {
-                    // The host has not confirmed this send yet: show the staged
-                    // payloads so the bubble already looks like what was sent.
+                if message.hasLocalImages && mentions.isEmpty {
+                    // The host has not confirmed this send yet (or omitted attachment
+                    // paths on confirmation): show the staged payloads so the bubble
+                    // keeps what was sent without duplicating host-loaded images.
                     LocalEchoImagesView(payloads: message.localImageData, isUser: isUser)
                 }
                 if showsFiles {
@@ -282,7 +295,7 @@ struct MessageBubbleView: View, Equatable {
                 alignment: isUser ? .trailing : .leading
             )
             .background(hasBubble ? bubbleFill : Color.clear, in: bubbleShape)
-            .task(id: "\(message.isStreaming ? "stream" : "official")|\(imageLoader.map(ObjectIdentifier.init).map(String.init(describing:)) ?? "")|\(colorScheme)|\(message.isStreaming ? "" : body)") {
+            .task(id: "\(message.isStreaming ? "stream" : "official")|\(imageLoader.map(ObjectIdentifier.init).map(String.init(describing:)) ?? "")|\(imageLoader?.isAvailable == true)|\(imageLoader?.clientGeneration ?? 0)|\(colorScheme)|\(message.isStreaming ? "" : body)") {
                 guard !message.isStreaming else { return }
                 await imageLoader?.diagrams.prepare(text: body, dark: colorScheme == .dark)
                 if message.seq > 0, let text = message.text {
@@ -303,14 +316,12 @@ struct MessageBubbleView: View, Equatable {
     }
 
     #if os(macOS)
-    /// Hover copy (owner request 2026-11-08): copies the message's original
-    /// Markdown. It follows the pane title's hover buttons: a borderless 24 pt
-    /// secondary icon in a slot that is always laid out and only fades in, so
-    /// hovering never moves text. The slot sits beside the message on its open
-    /// side (left of a user bubble, right of assistant text), bottom-aligned
-    /// where reading ends; it never covers text.
+    /// Hover copy (owner request 2026-11-08; assistant full-width refinement 2026-12-12):
+    /// copies the message's original Markdown. User bubbles keep their open-left
+    /// borderless slot; fallback SwiftUI assistant rows span the full reading column
+    /// and overlay a subtle circular pill at the bottom-right corner on hover.
     @ViewBuilder
-    private var copySlot: some View {
+    private func copySlot(usesOverlayPill: Bool) -> some View {
         if let source = displayText, !source.allSatisfy(\.isWhitespace) {
             Button {
                 PlatformPasteboard.copy(source)
@@ -320,16 +331,24 @@ struct MessageBubbleView: View, Equatable {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .interfaceFont(.system(size: 11, weight: .semibold))
                     .interfaceFrame(width: TouchTarget.iconVisual, height: TouchTarget.iconVisual)
-                    .contentShape(Rectangle())
+                    .background {
+                        if usesOverlayPill {
+                            Circle()
+                                .fill(Color(nsColor: Self.overlayPillFill))
+                                .overlay(Circle().strokeBorder(Color(nsColor: Self.overlayPillBorder), lineWidth: 0.5))
+                        }
+                    }
+                    .contentShape(usesOverlayPill ? AnyShape(Circle()) : AnyShape(Rectangle()))
             }
             .buttonStyle(.borderless)
             .foregroundStyle(Color.secondary)
+            .allowsWindowActivationEvents()
             .help(Text(copied ? "chat.copied" : "chat.copy_markdown"))
             .accessibilityLabel(Text("chat.copy_markdown"))
             .opacity(copyVisible ? 1 : 0)
             .allowsHitTesting(copyVisible)
             .accessibilityHidden(!copyVisible)
-            .animation(MacMotion.state, value: copyVisible)
+            .animation(copyVisible ? MacMotion.state : nil, value: copyVisible)
             .task(id: copied) {
                 guard copied else { return }
                 try? await Task.sleep(for: .seconds(1.5))
@@ -338,8 +357,29 @@ struct MessageBubbleView: View, Equatable {
         }
     }
 
+    private var effectiveHovering: Bool {
+        if let macHoverState {
+            return macHoverState.hoveredFallbackSeq == message.seq
+        }
+        return hovering
+    }
+
     private var copyVisible: Bool {
-        hovering || copied || MessageCopyInspection.alwaysVisible
+        effectiveHovering || copied || MessageCopyInspection.alwaysVisible
+    }
+
+    private static let overlayPillFill = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.165, green: 0.180, blue: 0.212, alpha: 0.94)
+            : NSColor(srgbRed: 0.953, green: 0.965, blue: 0.961, alpha: 0.94)
+    }
+
+    private static let overlayPillBorder = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.882, green: 0.894, blue: 0.918, alpha: 0.16)
+            : NSColor(srgbRed: 0.086, green: 0.125, blue: 0.110, alpha: 0.12)
     }
     #endif
 

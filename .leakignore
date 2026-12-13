@@ -29,3 +29,13 @@ fp:e42e1346aa8676c2
 # XWingMLKEM768X25519.PrivateKey) in RemotePQCrypto.swift; not credentials.
 fp:0f160fab645cf37e
 fp:1bdd8b6fc97e0b07
+# Reviewed 2026-12-13: verified non-secrets — synthetic test working directory
+# fixture in SessionListStoreTests, public Keychain access group identifier,
+# UserDefaults migration sentinel key, Mac media inspection launch flag,
+# troubleshooting doc link anchor, and TUN subnet exclusion comment.
+fp:0671e01f7b7d45db
+fp:883bd52fba3af89b
+fp:aa10488e1ff6bfd7
+fp:1a03baf119b5fb31
+fp:b3cd0438e409a037
+fp:5fffeaa103c64285

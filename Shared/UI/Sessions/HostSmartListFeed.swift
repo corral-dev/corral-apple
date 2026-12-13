@@ -9,16 +9,21 @@ final class HostSmartListFeed {
     private(set) var isLoading = false
     private(set) var isRefreshing = false
     private(set) var isActive = false
-    private(set) var errorMessage: String?
 
     @ObservationIgnored private weak var appModel: AppModel?
     @ObservationIgnored private var watchClient: RemoteClient?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private var initialWatchTask: Task<Void, Never>?
     @ObservationIgnored private var unwatchTask: Task<Void, Never>?
     @ObservationIgnored private var requestRevision = 0
+    @ObservationIgnored private let watchRetryDelays: [Duration]
 
-    init(host: HostInfo) {
+    init(
+        host: HostInfo,
+        watchRetryDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(10), .seconds(20)]
+    ) {
         self.host = host
+        self.watchRetryDelays = watchRetryDelays
         self.snapshot = Self.loadCachedSnapshot(hostID: host.hostID)
     }
 
@@ -37,7 +42,6 @@ final class HostSmartListFeed {
 
     private func applySnapshot(_ snap: SmartListSnapshot) {
         snapshot = snap
-        errorMessage = nil
         let url = Self.cacheURL(hostID: host.hostID)
         Task.detached(priority: .utility) {
             guard let data = try? JSONEncoder().encode(snap) else { return }
@@ -63,19 +67,26 @@ final class HostSmartListFeed {
         }
         guard !isActive || watchClient !== client else { return }
         isActive = true
-        errorMessage = nil
 
         await unwatchTask?.value
         unwatchTask = nil
         guard !Task.isCancelled, isActive, self.appModel?.client === client else { return }
 
         startWatching(client: client, appModel: appModel)
-        await initialWatch(client: client, appModel: appModel)
+        let initTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.initialWatch(client: client, appModel: appModel)
+        }
+        initialWatchTask?.cancel()
+        initialWatchTask = initTask
+        await initTask.value
     }
 
     func deactivate() {
         isActive = false
         requestRevision &+= 1
+        initialWatchTask?.cancel()
+        initialWatchTask = nil
         watchTask?.cancel()
         watchTask = nil
         guard let client = watchClient, let appModel else {
@@ -98,7 +109,6 @@ final class HostSmartListFeed {
         if !silent {
             isRefreshing = true
         }
-        errorMessage = nil
         defer {
             if !silent {
                 isRefreshing = false
@@ -114,13 +124,12 @@ final class HostSmartListFeed {
                 applySnapshot(response.snapshot)
             }
         } catch {
-            guard !Task.isCancelled,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
-            if !silent {
-                errorMessage = error.localizedDescription
-            }
+            // Silent self-healing: keep the last valid snapshot visible without surfacing a failure banner.
         }
+    }
+
+    nonisolated static func needsInitialCatchUp(for snap: SmartListSnapshot) -> Bool {
+        snap.needsInitialCatchUp
     }
 
     private func initialWatch(client: RemoteClient, appModel: AppModel) async {
@@ -129,24 +138,33 @@ final class HostSmartListFeed {
         isLoading = snapshot == nil
         defer { isLoading = false }
 
-        do {
-            let snap = try await client.smartlistWatch()
-            guard !Task.isCancelled, revision == requestRevision,
+        for attempt in 0...watchRetryDelays.count {
+            guard !Task.isCancelled, isActive, revision == requestRevision,
                   appModel.client === client,
                   appModel.connectedHostID == host.hostID else { return }
-            applySnapshot(snap)
-            let isReadonly = SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
-            let needsCatchUp = snap.groups.isEmpty || !snap.stagingNew.isEmpty
-            if !isReadonly && needsCatchUp {
-                Task { [weak self] in
-                    await self?.manualRefresh(force: false, silent: true)
+            do {
+                let snap = try await client.smartlistWatch()
+                guard !Task.isCancelled, isActive, revision == requestRevision,
+                      appModel.client === client,
+                      appModel.connectedHostID == host.hostID else { return }
+                applySnapshot(snap)
+                let isReadonly = SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
+                if !isReadonly && Self.needsInitialCatchUp(for: snap) {
+                    Task { [weak self] in
+                        await self?.manualRefresh(force: false, silent: true)
+                    }
+                }
+                return
+            } catch {
+                // Transient watch failures self-heal in the background without rendering an error banner.
+                isLoading = false
+                guard attempt < watchRetryDelays.count else { return }
+                do {
+                    try await Task.sleep(for: watchRetryDelays[attempt])
+                } catch {
+                    return
                 }
             }
-        } catch {
-            guard !Task.isCancelled, revision == requestRevision,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
-            errorMessage = error.localizedDescription
         }
     }
 

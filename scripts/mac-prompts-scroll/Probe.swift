@@ -9,6 +9,11 @@ struct RichMessage: Identifiable, Equatable {
     let text: String?
     var timestamp: Double? = nil
     var id: Int { seq }
+    var chatBodyText: String? { text }
+    var hasLocalImages: Bool { false }
+}
+enum HostPasteAttachment {
+    static func hasAttachments(in text: String?) -> Bool { false }
 }
 struct TerminalPromptRowStatus {
     enum Kind { case locating }
@@ -120,6 +125,7 @@ private struct PromptSurface: View {
             window.close()
         }
         failures.append(contentsOf: verifyResizeLayoutAndPreferences())
+        failures.append(contentsOf: verifyPromptsContextMenuRouting())
         if !failures.isEmpty {
             for failure in failures { print("FAIL \(failure)") }
             exit(1)
@@ -238,6 +244,171 @@ private struct PromptSurface: View {
             failures.append("wider card should hug content (same or shorter height, never empty growth): before=\(beforeRect.height) after=\(afterRect.height)")
         }
         print("Mac card top-right anchor (width-only): maxX \(beforeRect.maxX)->\(afterRect.maxX) topY \(beforeTopY)->\(afterTopY) width \(beforeRect.width)->\(afterRect.width) height \(beforeRect.height)->\(afterRect.height)")
+        return failures
+    }
+
+    /// Verify real AppKit right-click `menu(for:)` dispatch inside a pane
+    /// hosting view: prompt rows get the prompt row menu, the card header gets
+    /// the card menu, and blank pane space outside the card keeps the session menu.
+    @MainActor static func verifyPromptsContextMenuRouting() -> [String] {
+        final class PaneHost: NSHostingView<AnyView>, MacSessionContextMenuProviding {
+            func makeSessionContextMenu() -> NSMenu? {
+                let menu = NSMenu()
+                menu.addItem(withTitle: "SESSION_FALLBACK", action: nil, keyEquivalent: "")
+                return menu
+            }
+
+            override func menu(for event: NSEvent) -> NSMenu? {
+                if let menu = super.menu(for: event), !menu.items.isEmpty {
+                    menu.allowsContextMenuPlugIns = false
+                    if #available(macOS 15.2, *) {
+                        menu.automaticallyInsertsWritingToolsItems = false
+                    }
+                    return menu
+                }
+                return paneSessionContextMenu()
+            }
+        }
+
+        func rightClick(_ hostPoint: NSPoint, in host: NSView, window: NSWindow) -> NSEvent {
+            let windowPoint = host.convert(hostPoint, to: nil)
+            guard let event = NSEvent.mouseEvent(
+                with: .rightMouseDown,
+                location: windowPoint,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 0
+            ) else { fatalError("right-click event") }
+            return event
+        }
+
+        func resolveMenu(at hostPoint: NSPoint, in host: NSView, window: NSWindow) -> NSMenu? {
+            let windowPoint = host.convert(hostPoint, to: nil)
+            let hit = window.contentView?.hitTest(windowPoint) ?? host
+            let event = rightClick(hostPoint, in: host, window: window)
+            var current: NSView? = hit
+            while let view = current {
+                if let menu = view.menu(for: event), !menu.items.isEmpty {
+                    return menu
+                }
+                current = view.superview
+            }
+            return nil
+        }
+
+        var failures: [String] = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let samplePrompts = [
+            RichMessage(seq: 1, text: "First prompt line"),
+            RichMessage(seq: 2, text: "Second prompt line"),
+        ]
+        let root = ZStack(alignment: .topTrailing) {
+            Color.clear
+                .frame(width: 900, height: 600)
+            MacPromptsCard(
+                prompts: samplePrompts,
+                isOpen: .constant(true),
+                width: 300,
+                overContent: false,
+                maxListHeight: 360,
+                isCustomWidth: true,
+                onSelect: { _ in },
+                onCopy: { _ in },
+                onInsertIntoComposer: { _ in },
+                onCopyAll: {},
+                onJumpLatest: {},
+                onCommitWidth: { _ in }
+            )
+            .padding(.top, 16)
+            .padding(.trailing, 16)
+        }
+        let host = PaneHost(rootView: AnyView(root))
+        host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        pump(0.35)
+
+        // 1. Blank pane area on the left must keep the session fallback menu.
+        let blankTitles = resolveMenu(at: NSPoint(x: 120, y: 300), in: host, window: window)?
+            .items.map(\.title) ?? []
+        if blankTitles != ["SESSION_FALLBACK"] {
+            failures.append("blank pane area lost session menu: \(blankTitles)")
+        }
+
+        // Locate the prompts scroll view so we target exact prompt row, header, and footer points.
+        guard let scroll = scrollView(host) else {
+            failures.append("context menu fixture: missing prompts scroll view")
+            return failures
+        }
+        let scrollRect = scroll.convert(scroll.bounds, to: host)
+        let firstRowPoint = NSPoint(x: scrollRect.midX, y: scrollRect.minY + 18)
+        let rowMenu = resolveMenu(at: firstRowPoint, in: host, window: window)
+        let rowTitles = rowMenu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
+        print("Prompts row context menu titles (scrollRect=\(scrollRect)): \(rowTitles)")
+        if !rowTitles.contains("prompts.menu.copy") || !rowTitles.contains("prompts.menu.insert_into_composer")
+            || !rowTitles.contains("prompts.menu.jump") || !rowTitles.contains("prompts.menu.copy_all") {
+            failures.append("prompt row did not return prompt context menu: \(rowTitles)")
+        }
+        if rowTitles.contains("SESSION_FALLBACK") {
+            failures.append("prompt row leaked session menu: \(rowTitles)")
+        }
+        if rowMenu?.allowsContextMenuPlugIns != false {
+            failures.append("prompt row menu should suppress system context menu plugins")
+        }
+
+        // Scroll padding and leading resize edge must stay on the prompts card menu, never session fallback.
+        for (label, point) in [
+            ("leading edge", NSPoint(x: scrollRect.minX + 2, y: scrollRect.midY)),
+            ("trailing padding", NSPoint(x: scrollRect.maxX - 3, y: scrollRect.midY)),
+        ] {
+            let titles = resolveMenu(at: point, in: host, window: window)?
+                .items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
+            print("Prompts \(label) context menu titles: \(titles)")
+            if titles.contains("SESSION_FALLBACK") || !titles.contains("prompts.menu.copy_all") {
+                failures.append("\(label) leaked session menu: \(titles)")
+            }
+        }
+
+        // Header sits just above the scroll view inside the card.
+        let headerY = host.isFlipped ? (scrollRect.minY - 18) : (scrollRect.maxY + 18)
+        let headerPoint = NSPoint(x: scrollRect.midX, y: headerY)
+        let headerTitles = resolveMenu(at: headerPoint, in: host, window: window)?
+            .items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
+        print("Prompts card header context menu titles: \(headerTitles)")
+        if !headerTitles.contains("prompts.menu.copy_all") || !headerTitles.contains("mac.prompts.hide")
+            || !headerTitles.contains("prompts.menu.reset_width") {
+            failures.append("card header did not return prompts card context menu: \(headerTitles)")
+        }
+        if headerTitles.contains("SESSION_FALLBACK") {
+            failures.append("card header leaked session menu: \(headerTitles)")
+        }
+
+        // Footer ("Back to latest message") sits just below the scroll view inside the card.
+        let footerY = host.isFlipped ? (scrollRect.maxY + 18) : (scrollRect.minY - 18)
+        let footerPoint = NSPoint(x: scrollRect.midX, y: footerY)
+        let footerTitles = resolveMenu(at: footerPoint, in: host, window: window)?
+            .items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
+        print("Prompts card footer context menu titles: \(footerTitles)")
+        if !footerTitles.contains("prompts.menu.copy_all") || !footerTitles.contains("session.detail.user_prompts.jump_latest") {
+            failures.append("card footer did not return prompts card context menu: \(footerTitles)")
+        }
+        if footerTitles.contains("SESSION_FALLBACK") {
+            failures.append("card footer leaked session menu: \(footerTitles)")
+        }
+
         return failures
     }
 

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Single-session menu shared across the sidebar row context menu, pane
@@ -6,6 +7,7 @@ struct MacSessionMenuItems: View {
     @Environment(AppModel.self) private var appModel
     @Environment(MacWorkspace.self) private var workspace
     let session: SessionSummary
+    var allowPin: Bool = true
 
     /// `.tint(nil)` keeps the symbols template images: an inherited tint is
     /// baked into them, so a highlighted row's icon vanished into the
@@ -49,12 +51,14 @@ struct MacSessionMenuItems: View {
             Label("mac.session.open_in_split", systemImage: "rectangle.split.2x1")
         }
         .disabled(workspace.paneKeys.isEmpty || isShownPane || !workspace.canAddSessionToSplit(session))
-        Button {
-            Task { await workspace.togglePin(session.key) }
-        } label: {
-            Label(pinTitle, systemImage: pinned ? "pin.slash" : "pin")
+        if allowPin {
+            Button {
+                Task { await workspace.togglePin(session.key) }
+            } label: {
+                Label(pinTitle, systemImage: pinned ? "pin.slash" : "pin")
+            }
+            .disabled(!canMutate)
         }
-        .disabled(!canMutate)
         Divider()
         Button {
             Task { await workspace.fork(session) }
@@ -119,11 +123,22 @@ struct MacSessionMenuItems: View {
             }
         }
         .disabled(corralID.isEmpty)
+        let workspacePath = SessionPresentation.fullWorkspacePath(from: session)
         Button {
-            PlatformPasteboard.copy(SessionPresentation.fullWorkspacePath(from: session))
+            PlatformPasteboard.copy(workspacePath)
         } label: {
-            Label("session.workspace.copy_path", systemImage: "folder")
+            Label("session.workspace.copy_path", systemImage: "doc.on.doc")
         }
+        .disabled(workspacePath.isEmpty)
+        let localWorkspaceURL = Self.localWorkspaceURL(for: session, selectedHost: appModel.selectedHost)
+        Button {
+            if let localWorkspaceURL {
+                Self.openInFinder(localWorkspaceURL)
+            }
+        } label: {
+            Label("mac.session.open_in_finder", systemImage: "folder")
+        }
+        .disabled(localWorkspaceURL == nil)
         Button {
             workspace.requestClose(session.key)
         } label: {
@@ -138,6 +153,31 @@ struct MacSessionMenuItems: View {
         }
         .disabled(!canMutate || workspace.batch.isRunning)
     }
+
+    static func localWorkspaceURL(for session: SessionSummary, selectedHost: HostInfo?) -> URL? {
+        let raw = SessionPresentation.fullWorkspacePath(from: session)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        if let host = selectedHost,
+           !MacHostCommand.isSandboxed,
+           !MacLocalHostRecovery.shared.isSameMachine(host: host) {
+            return nil
+        }
+        let expanded = (raw as NSString).expandingTildeInPath
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory) else {
+            return nil
+        }
+        return URL(fileURLWithPath: expanded, isDirectory: isDirectory.boolValue)
+    }
+
+    static func openInFinder(_ url: URL) {
+        if url.hasDirectoryPath {
+            NSWorkspace.shared.open(url)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
 }
 
 /// Multi-selection menu shown from the sidebar context menu and bottom bar
@@ -146,6 +186,7 @@ struct MacBatchSessionMenuItems: View {
     @Environment(MacWorkspace.self) private var workspace
     let targets: [SessionSummary]
     let canMutate: Bool
+    var allowPin: Bool = true
     let perform: (MacSessionBatch.Action, [SessionSummary]) -> Void
 
     var body: some View {
@@ -175,21 +216,23 @@ struct MacBatchSessionMenuItems: View {
         } label: {
             Label("mac.sessions.copy_paths", systemImage: "folder")
         }
-        Divider()
-        let pinned = targets.filter { workspace.layout.isPinned($0.key) }
-        let unpinned = targets.filter { !workspace.layout.isPinned($0.key) }
         let busy = workspace.batch.isRunning
-        if !unpinned.isEmpty {
-            Button { perform(.pin, unpinned) } label: {
-                Label(pinTitle(pinning: true, targets: unpinned), systemImage: "pin")
+        if allowPin {
+            Divider()
+            let pinned = targets.filter { workspace.layout.isPinned($0.key) }
+            let unpinned = targets.filter { !workspace.layout.isPinned($0.key) }
+            if !unpinned.isEmpty {
+                Button { perform(.pin, unpinned) } label: {
+                    Label(pinTitle(pinning: true, targets: unpinned), systemImage: "pin")
+                }
+                .disabled(!canMutate || busy)
             }
-            .disabled(!canMutate || busy)
-        }
-        if !pinned.isEmpty {
-            Button { perform(.unpin, pinned) } label: {
-                Label(pinTitle(pinning: false, targets: pinned), systemImage: "pin.slash")
+            if !pinned.isEmpty {
+                Button { perform(.unpin, pinned) } label: {
+                    Label(pinTitle(pinning: false, targets: pinned), systemImage: "pin.slash")
+                }
+                .disabled(!canMutate || busy)
             }
-            .disabled(!canMutate || busy)
         }
         Divider()
         let live = targets.filter(\.live)

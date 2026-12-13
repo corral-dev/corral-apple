@@ -11,7 +11,7 @@ final class MacInterfaceZoom {
     private(set) var percentage: Int
     private(set) var persistenceFailed = false
     @ObservationIgnored private let fileURL: URL
-    @ObservationIgnored private let ioQueue = DispatchQueue(label: "com.x0c.corral.interface-zoom", qos: .utility)
+    @ObservationIgnored private let ioQueue = DispatchQueue(label: "com.caozc.corral.interface-zoom", qos: .utility)
 
     var scale: CGFloat { CGFloat(percentage) / 100 }
     var canIncrease: Bool { percentage < Self.maximum }

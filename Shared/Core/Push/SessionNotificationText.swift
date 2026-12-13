@@ -18,6 +18,8 @@ nonisolated enum SessionNotificationText {
             return String(localized: "notification.aborted")
         case "transient":
             return String(localized: "notification.transient")
+        case "quota_recovered":
+            return String(localized: "notification.quota_recovered")
         default:
             return nil
         }

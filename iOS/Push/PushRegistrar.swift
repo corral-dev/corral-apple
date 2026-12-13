@@ -18,7 +18,7 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var appIconBadgeCount: Int?
     @ObservationIgnored private var pendingAppIconBadgeCount: Int?
     @ObservationIgnored private var isWritingAppIconBadge = false
-    @ObservationIgnored private let badgeLog = Logger(subsystem: "com.x0c.corral", category: "AppIconBadge")
+    @ObservationIgnored private let badgeLog = Logger(subsystem: "com.caozc.corral", category: "AppIconBadge")
     /// Mirrored for settings UI; refreshed on configure / request / foreground.
     private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     /// Pending notification-tap open request, consumed by the host split container.
@@ -124,6 +124,7 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
                 "notify_completed": preferences.completed,
                 "notify_aborted": preferences.aborted,
                 "notify_transient": preferences.transient,
+                "notify_quota_recovered": preferences.quotaRecovered,
             ])
             preferences.registrationError = nil
             #if DEBUG

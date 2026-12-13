@@ -631,6 +631,7 @@ final class ConversationTimelineTests: XCTestCase {
         XCTAssertFalse(store.isAssistantWorking)
     }
 
+    #if !SWIFT_PACKAGE
     func testChatTimelineRhythmUsesUniformGapBetweenConsecutiveMessages() throws {
         let items: [ConversationTimelineItem] = [
             .message(try message(seq: 1, role: "user", text: "第一条用户消息")),
@@ -654,6 +655,7 @@ final class ConversationTimelineTests: XCTestCase {
         XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 6, in: items), Space.xs)
         XCTAssertEqual(ChatTimelineRhythm.leadingGap(before: 7, in: items), Space.sm)
     }
+    #endif
 
     private func message(
         seq: Int,

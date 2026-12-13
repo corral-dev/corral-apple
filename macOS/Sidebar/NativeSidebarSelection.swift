@@ -12,6 +12,40 @@ struct NativeSidebarSelection: NSViewRepresentable {
     /// Native repairs must not be interpreted as user navigation or batch edits.
     static var isReconcilingSelection = false
 
+    #if DEBUG
+    /// Debug acceptance harnesses drive `NSOutlineView.selectRowIndexes` directly
+    /// without a physical `NSEvent`.
+    private static let allowsProgrammaticInspectionSelection: Bool = {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("-CorralInspectPaneSelection")
+            || args.contains("-CorralInspectSmartList")
+            || args.contains("-CorralInspectSessionSwitch")
+            || args.contains("-CorralInspectBatchSelection")
+            || args.contains("-CorralInspectSearchNavigation")
+    }()
+    #endif
+
+    /// Returns true only when `event` is a fresh pointer gesture inside a mounted
+    /// sidebar list or a key press while that sidebar list owns first responder.
+    /// Structural `NSOutlineView` refreshes while typing in the composer or
+    /// receiving background snapshots return false so they cannot hijack focus.
+    @MainActor
+    static func isUserInitiatedSidebarInteraction(event: NSEvent? = NSApp.currentEvent) -> Bool {
+        #if DEBUG
+        if allowsProgrammaticInspectionSelection { return true }
+        #endif
+        guard let event,
+              ProcessInfo.processInfo.systemUptime - event.timestamp < 0.5 else {
+            return false
+        }
+        return TableSelectionHub.isEventTargetedAtSidebar(event)
+    }
+
+    @MainActor
+    static func reconcileAllSelections(singleSelection: Bool) {
+        TableSelectionHub.reconcileAll(singleSelection: singleSelection)
+    }
+
     /// Set only by the debug acceptance harness; unavailable in release UI.
     var debugKey: String? = nil
 
@@ -31,6 +65,7 @@ struct NativeSidebarSelection: NSViewRepresentable {
         let previous = nsView.lastKnownSelected
         if previous != isSelected {
             nsView.lastKnownSelected = isSelected
+            nsView.syncEmphasisObservation(selected: isSelected)
             // Unselected rows mounted on initial launch do not need an async
             // table-selection pass unless the row was previously selected or
             // is becoming selected.
@@ -38,6 +73,7 @@ struct NativeSidebarSelection: NSViewRepresentable {
                 nsView.reconcileSelection()
             }
         } else if boundNewRow && isSelected {
+            nsView.syncEmphasisObservation(selected: true)
             nsView.reconcileSelection()
         }
     }
@@ -87,11 +123,66 @@ struct NativeSidebarSelection: NSViewRepresentable {
             return hub
         }
 
+        static func isEventTargetedAtSidebar(_ event: NSEvent) -> Bool {
+            let liveTables = hubs.values.compactMap(\.table).filter { $0.window != nil }
+            guard !liveTables.isEmpty else { return false }
+            switch event.type {
+            case .leftMouseDown, .leftMouseUp, .leftMouseDragged,
+                 .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+                guard let eventWindow = event.window else { return false }
+                let point = event.locationInWindow
+                return liveTables.contains { table in
+                    guard table.window === eventWindow else { return false }
+                    let container: NSView = table.enclosingScrollView ?? table
+                    let rectInWindow = container.convert(container.bounds, to: nil)
+                    return rectInWindow.contains(point)
+                }
+            case .keyDown:
+                guard let eventWindow = event.window,
+                      let responder = eventWindow.firstResponder as? NSView,
+                      !(responder is NSTextView) else {
+                    return false
+                }
+                return liveTables.contains { table in
+                    table.window === eventWindow && (responder === table || responder.isDescendant(of: table))
+                }
+            default:
+                return false
+            }
+        }
+
+        static func reconcileAll(singleSelection: Bool) {
+            for hub in hubs.values {
+                guard let table = hub.table, table.window != nil else { continue }
+                hub.reconcileNow(table, singleSelection: singleSelection)
+            }
+        }
+
         func unregister(_ member: SelectionAppearanceView) {
             members.remove(member)
             if members.count == 0 || table == nil {
                 NotificationCenter.default.removeObserver(self)
                 Self.hubs.removeValue(forKey: tableID)
+            }
+        }
+
+        private func reconcileNow(_ table: NSTableView, singleSelection: Bool) {
+            let mounted = members.allObjects
+            if singleSelection {
+                var desired = IndexSet()
+                for member in mounted {
+                    guard let idx = member.desiredSelectedRowIndex(in: table) else { continue }
+                    desired.insert(idx)
+                }
+                if !desired.isEmpty, table.selectedRowIndexes != desired {
+                    NativeSidebarSelection.isReconcilingSelection = true
+                    defer { NativeSidebarSelection.isReconcilingSelection = false }
+                    table.selectRowIndexes(desired, byExtendingSelection: false)
+                    return
+                }
+            }
+            for member in mounted {
+                member.reconcileAgainstTableNow(table)
             }
         }
 
@@ -102,9 +193,7 @@ struct NativeSidebarSelection: NSViewRepresentable {
                 guard let self else { return }
                 self.reconcilePending = false
                 guard let table = self.table, table.window != nil else { return }
-                for member in self.members.allObjects {
-                    member.reconcileAgainstTableNow(table)
-                }
+                self.reconcileNow(table, singleSelection: false)
             }
         }
     }
@@ -143,6 +232,9 @@ struct NativeSidebarSelection: NSViewRepresentable {
 
         @discardableResult
         func bindRow() -> Bool {
+            if let existing = row, existing.window != nil, isDescendant(of: existing) {
+                return false
+            }
             var ancestor = superview
             while let view = ancestor, !(view is NSTableRowView) {
                 ancestor = view.superview
@@ -152,17 +244,28 @@ struct NativeSidebarSelection: NSViewRepresentable {
             unbindRow()
             guard let enclosingRow else { return false }
             row = enclosingRow
-            observation = enclosingRow.observe(\.isEmphasized, options: [.new]) { row, _ in
-                // AppKit's main-actor property changes synchronously on the UI thread.
-                MainActor.assumeIsolated {
-                    if row.isEmphasized { row.isEmphasized = false }
-                }
-            }
-            enclosingRow.isEmphasized = false
+            syncEmphasisObservation(selected: lastKnownSelected == true)
             if let table = enclosingScrollView?.documentView as? NSTableView {
                 selectionHub = TableSelectionHub.register(self, for: table)
             }
             return true
+        }
+
+        /// Avoids Objective-C KVO ISA-swizzling on the ~99% of scrolled rows that
+        /// are unselected (an unselected `NSTableRowView` never draws selection emphasis).
+        func syncEmphasisObservation(selected: Bool) {
+            guard selected, let enclosingRow = row else {
+                observation?.invalidate()
+                observation = nil
+                return
+            }
+            enclosingRow.isEmphasized = false
+            guard observation == nil else { return }
+            observation = enclosingRow.observe(\.isEmphasized, options: [.new]) { row, _ in
+                MainActor.assumeIsolated {
+                    if row.isEmphasized { row.isEmphasized = false }
+                }
+            }
         }
 
         func unbindRow() {
@@ -173,6 +276,13 @@ struct NativeSidebarSelection: NSViewRepresentable {
             row = nil
         }
 
+        fileprivate func desiredSelectedRowIndex(in table: NSTableView) -> Int? {
+            guard window != nil, let row = self.row,
+                  self.selectedState?() == true else { return nil }
+            let index = table.row(for: row)
+            return index >= 0 ? index : nil
+        }
+
         fileprivate func reconcileAgainstTableNow(_ table: NSTableView) {
             guard window != nil, let row = self.row,
                   let selected = self.selectedState?() else { return }
@@ -180,6 +290,7 @@ struct NativeSidebarSelection: NSViewRepresentable {
             guard index >= 0, table.selectedRowIndexes.contains(index) != selected else { return }
             NativeSidebarSelection.isReconcilingSelection = true
             defer { NativeSidebarSelection.isReconcilingSelection = false }
+            syncEmphasisObservation(selected: selected)
             if selected {
                 table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: true)
             } else {

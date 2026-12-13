@@ -2,11 +2,26 @@ import Foundation
 import Observation
 
 /// Owns one full-text search surface's requests (Mac ⌘F panel, iPhone list
-/// search), including pagination, failures and loading cleanup.
+/// search), including debounced search execution, pagination, failures and
+/// guaranteed loading cleanup.
 @MainActor
 @Observable
 final class FulltextSearchStore {
     static let pageSize = 40
+
+    private struct QuerySignature: Hashable {
+        let query: String
+        let runtimes: [String]
+        let clientID: ObjectIdentifier?
+    }
+
+    private struct CachedPage {
+        let response: FulltextSearchResponse
+        let storedAt: ContinuousClock.Instant
+    }
+
+    private static let maxCachedQueries = 16
+    private static let cacheTTL: Duration = .seconds(30)
 
     private(set) var result: FulltextSearchResponse?
     private(set) var isSearching = false
@@ -17,10 +32,16 @@ final class FulltextSearchStore {
     private(set) var isUnsupported = false
     /// Set when an older host ignores `offset` and returns duplicate items on page 2+.
     private(set) var paginationUnsupported = false
+
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private weak var resultClient: RemoteClient?
     @ObservationIgnored private var resultQuery = ""
     @ObservationIgnored private var resultRuntimes: [String] = []
+    @ObservationIgnored private var inFlightSignature: QuerySignature?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var loadMoreTask: Task<Void, Never>?
+    @ObservationIgnored private var recentCache: [QuerySignature: CachedPage] = [:]
+    @ObservationIgnored private var recentCacheOrder: [QuerySignature] = []
 
     var hasMore: Bool {
         guard let result, !paginationUnsupported else { return false }
@@ -35,18 +56,186 @@ final class FulltextSearchStore {
         return max(0, result.total - result.matches.count)
     }
 
+    private func matchesCachedResult(trimmed: String, normalizedRuntimes: [String], client: RemoteClient?, allowEmptyRuntimesWildcard: Bool = false) -> Bool {
+        guard !trimmed.isEmpty,
+              result != nil,
+              trimmed == resultQuery,
+              resultClient === client else {
+            return false
+        }
+        if normalizedRuntimes == resultRuntimes { return true }
+        return allowEmptyRuntimesWildcard && normalizedRuntimes.isEmpty
+    }
+
+    /// Single-owner search driver: reconciles the desired query/runtimes/connection
+    /// state and guarantees `isSearching` is only ever true while a live search
+    /// task is in flight.
+    func sync(
+        query text: String,
+        runtimes: [String] = [],
+        client: RemoteClient?,
+        ready: Bool,
+        debounce: Duration = .milliseconds(50),
+        isCurrentClient: @escaping @MainActor (RemoteClient) -> Bool
+    ) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedRuntimes = runtimes.sorted()
+
+        if trimmed.isEmpty {
+            cancelPending()
+            result = nil
+            errorMessage = nil
+            loadMoreError = nil
+            paginationUnsupported = false
+            resultClient = nil
+            resultQuery = ""
+            resultRuntimes = []
+            return
+        }
+
+        guard ready, let client else {
+            cancelPending()
+            if resultClient !== client {
+                result = nil
+                resultClient = nil
+                resultQuery = ""
+                resultRuntimes = []
+            }
+            errorMessage = nil
+            loadMoreError = nil
+            return
+        }
+
+        if isUnsupported, resultClient === client {
+            cancelPending()
+            return
+        }
+
+        if matchesCachedResult(trimmed: trimmed, normalizedRuntimes: normalizedRuntimes, client: client) {
+            searchTask?.cancel()
+            searchTask = nil
+            inFlightSignature = nil
+            isSearching = false
+            errorMessage = nil
+            return
+        }
+
+        let signature = QuerySignature(
+            query: trimmed,
+            runtimes: normalizedRuntimes,
+            clientID: ObjectIdentifier(client)
+        )
+        if let cached = cachedResponse(for: signature) {
+            searchTask?.cancel()
+            searchTask = nil
+            loadMoreTask?.cancel()
+            loadMoreTask = nil
+            inFlightSignature = nil
+            generation = UUID()
+            result = cached
+            resultQuery = trimmed
+            resultRuntimes = normalizedRuntimes
+            resultClient = client
+            errorMessage = nil
+            loadMoreError = nil
+            paginationUnsupported = false
+            isSearching = false
+            isLoadingMore = false
+            return
+        }
+        if inFlightSignature == signature, searchTask != nil {
+            return
+        }
+
+        searchTask?.cancel()
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        generation = UUID()
+        let mine = generation
+        result = nil
+        errorMessage = nil
+        loadMoreError = nil
+        paginationUnsupported = false
+        isLoadingMore = false
+        isSearching = true
+        inFlightSignature = signature
+
+        searchTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.generation == mine {
+                    self.isSearching = false
+                    self.inFlightSignature = nil
+                    self.searchTask = nil
+                }
+            }
+            if debounce > .zero {
+                do { try await Task.sleep(for: debounce) }
+                catch { return }
+            }
+            guard self.generation == mine, !Task.isCancelled, isCurrentClient(client) else { return }
+            await self.performSearchRPC(
+                trimmed: trimmed,
+                normalizedRuntimes: normalizedRuntimes,
+                client: client,
+                generation: mine,
+                isCurrentClient: isCurrentClient
+            )
+        }
+    }
+
+    func retry(
+        query text: String,
+        runtimes: [String] = [],
+        client: RemoteClient?,
+        ready: Bool,
+        isCurrentClient: @escaping @MainActor (RemoteClient) -> Bool
+    ) {
+        invalidate()
+        sync(
+            query: text,
+            runtimes: runtimes,
+            client: client,
+            ready: ready,
+            debounce: .zero,
+            isCurrentClient: isCurrentClient
+        )
+    }
+
+    func requestLoadMore(
+        client: RemoteClient?,
+        force: Bool = false,
+        isCurrentClient: @escaping @MainActor (RemoteClient) -> Bool
+    ) {
+        guard !isSearching, !isLoadingMore, hasMore else { return }
+        if !force, loadMoreError != nil || loadMoreTask != nil { return }
+        loadMoreTask?.cancel()
+        loadMoreTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.loadMoreTask = nil }
+            await self.loadMore(client: client, isCurrentClient: isCurrentClient)
+        }
+    }
+
     /// Feedback starts with the edit, before the debounce timer fires.
+    /// Kept for callers driving `.task(id:)` directly (iOS list search and tests).
     func prepare(_ text: String, runtimes: [String] = [], client: RemoteClient?) {
+        searchTask?.cancel()
+        searchTask = nil
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        inFlightSignature = nil
         generation = UUID()
         errorMessage = nil
         loadMoreError = nil
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedRuntimes = runtimes.sorted()
-        if !trimmed.isEmpty,
-           trimmed == resultQuery,
-           normalizedRuntimes == resultRuntimes,
-           resultClient === client,
-           result != nil {
+        if matchesCachedResult(
+            trimmed: trimmed,
+            normalizedRuntimes: normalizedRuntimes,
+            client: client,
+            allowEmptyRuntimesWildcard: true
+        ) {
             isSearching = false
             isLoadingMore = false
             return
@@ -54,10 +243,15 @@ final class FulltextSearchStore {
         result = nil
         isLoadingMore = false
         paginationUnsupported = false
-        isSearching = !trimmed.isEmpty && !(isUnsupported && resultClient === client)
+        isSearching = !trimmed.isEmpty && client != nil && !(isUnsupported && resultClient === client)
     }
 
     func invalidate() {
+        searchTask?.cancel()
+        searchTask = nil
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        inFlightSignature = nil
         generation = UUID()
         isUnsupported = false
         paginationUnsupported = false
@@ -69,14 +263,57 @@ final class FulltextSearchStore {
         resultClient = nil
         resultQuery = ""
         resultRuntimes = []
+        recentCache.removeAll()
+        recentCacheOrder.removeAll()
+    }
+
+    private func cachedResponse(for signature: QuerySignature) -> FulltextSearchResponse? {
+        guard let entry = recentCache[signature] else { return nil }
+        if ContinuousClock.now - entry.storedAt > Self.cacheTTL {
+            recentCache.removeValue(forKey: signature)
+            recentCacheOrder.removeAll { $0 == signature }
+            return nil
+        }
+        return entry.response
+    }
+
+    private func storeCachedResponse(_ response: FulltextSearchResponse, for signature: QuerySignature) {
+        recentCache[signature] = CachedPage(response: response, storedAt: ContinuousClock.now)
+        recentCacheOrder.removeAll { $0 == signature }
+        recentCacheOrder.append(signature)
+        while recentCacheOrder.count > Self.maxCachedQueries {
+            let evicted = recentCacheOrder.removeFirst()
+            recentCache.removeValue(forKey: evicted)
+        }
     }
 
     /// Closing a search surface cancels work, not the accepted search context.
     func cancelPending() {
+        searchTask?.cancel()
+        searchTask = nil
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        inFlightSignature = nil
         generation = UUID()
         isSearching = false
         isLoadingMore = false
     }
+
+    #if DEBUG
+    func seedResultForTesting(
+        _ response: FulltextSearchResponse,
+        query: String,
+        runtimes: [String],
+        client: RemoteClient
+    ) {
+        result = response
+        resultQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        resultRuntimes = runtimes.sorted()
+        resultClient = client
+        isSearching = false
+        errorMessage = nil
+    }
+    #endif
 
     func search(
         _ text: String,
@@ -86,11 +323,9 @@ final class FulltextSearchStore {
     ) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedRuntimes = runtimes.sorted()
-        if trimmed == resultQuery,
-           normalizedRuntimes == resultRuntimes,
-           resultClient === client,
-           result != nil,
+        if matchesCachedResult(trimmed: trimmed, normalizedRuntimes: normalizedRuntimes, client: client),
            !Task.isCancelled {
+            isSearching = false
             return
         }
         prepare(text, runtimes: normalizedRuntimes, client: client)
@@ -106,6 +341,22 @@ final class FulltextSearchStore {
         defer {
             if generation == mine { isSearching = false }
         }
+        await performSearchRPC(
+            trimmed: trimmed,
+            normalizedRuntimes: normalizedRuntimes,
+            client: client,
+            generation: mine,
+            isCurrentClient: isCurrentClient
+        )
+    }
+
+    private func performSearchRPC(
+        trimmed: String,
+        normalizedRuntimes: [String],
+        client: RemoteClient,
+        generation mine: UUID,
+        isCurrentClient: (RemoteClient) -> Bool
+    ) async {
         var params: [String: Any] = ["q": trimmed, "top": Self.pageSize, "offset": 0]
         if !normalizedRuntimes.isEmpty {
             params["runtimes"] = normalizedRuntimes
@@ -122,6 +373,14 @@ final class FulltextSearchStore {
                 resultClient = client
                 paginationUnsupported = false
                 loadMoreError = nil
+                storeCachedResponse(
+                    response,
+                    for: QuerySignature(
+                        query: trimmed,
+                        runtimes: normalizedRuntimes,
+                        clientID: ObjectIdentifier(client)
+                    )
+                )
                 return
             } catch {
                 guard generation == mine, !Task.isCancelled, isCurrentClient(client) else { return }

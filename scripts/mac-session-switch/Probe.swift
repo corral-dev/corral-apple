@@ -14,6 +14,8 @@ enum ChatMarkdown {
     var stops = 0
     var stopContinuation: CheckedContinuation<Void, Never>?
     var pause = false
+    var promotedTo: String?
+    func promoteSessionKey(to newKey: String) { promotedTo = newKey }
     func stop() async {
         stops += 1
         if pause { await withCheckedContinuation { stopContinuation = $0 } }
@@ -21,14 +23,22 @@ enum ChatMarkdown {
 }
 struct Message { var text: String? }
 enum ConversationHistoryBudget { static let maxOfficialMessagesPerSession = 400 }
-struct SessionSummary: Equatable { let key: String }
-@MainActor final class SessionListStore {}
+struct SessionSummary: Equatable {
+    let key: String
+    var runtime: String = "claude"
+    var cwd: String = "/tmp"
+}
+@MainActor final class SessionListStore {
+    func session(for _: String) -> SessionSummary? { nil }
+}
 @MainActor @Observable final class HostWorkflowFeed {}
 @MainActor @Observable final class HostSessionFeed {}
 @MainActor @Observable final class AppModel {
     var clientIdentity: ObjectIdentifier? { nil }
 }
 @MainActor @Observable final class MacWorkspace {
+    @ObservationIgnored var splitWidth: CGFloat = 0
+    @ObservationIgnored var splitHeight: CGFloat = 0
     let paneSurfaces = MacPaneSurfaceCache()
     var paneFrames: [String: CGRect] = [:]
     var focusedKey: String?
@@ -56,7 +66,6 @@ struct MacPaneView: View {
     var body: some View { Text(session.key) }
 }
 extension EnvironmentValues {
-    @Entry var interfaceScale: CGFloat = 1
     @Entry var macVisiblePaneKeys: [String] = []
 }
 

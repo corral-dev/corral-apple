@@ -11,9 +11,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [
+    "Shared/Core/Conversation/UserPromptActions.swift",
     "Shared/UI/Design/InterfaceScale.swift",
     "Shared/UI/Design/Space.swift",
     "Shared/UI/Platform/NativeOverlayScrollers.swift",
+    "Shared/UI/Platform/MacSessionContextMenu.swift",
     "Shared/UI/Chat/UserPromptsView.swift",
     "macOS/Workspace/MacSessionPresentationPreferences.swift",
     "macOS/Panes/MacPromptsCard.swift",

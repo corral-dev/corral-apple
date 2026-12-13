@@ -92,9 +92,79 @@ nonisolated struct ChatImageReference: Hashable, Sendable {
 
     // MARK: - Parsing helpers
 
-    private static func mightContainImage(_ text: String) -> Bool {
-        let lower = text.lowercased()
-        return imageExtensions.contains { lower.contains(".\($0)") }
+    static func mightContainImage(_ text: String) -> Bool {
+        @inline(__always)
+        func asciiLower(_ b: UInt8) -> UInt8 {
+            (b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b
+        }
+        return text.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            let count = buf.count
+            guard count >= 4 else { return false }
+            var i = 0
+            let limit = count - 3
+            while i < limit {
+                if buf[i] == 0x2E { // '.'
+                    let b1 = asciiLower(buf[i + 1])
+                    let b2 = asciiLower(buf[i + 2])
+                    let b3 = asciiLower(buf[i + 3])
+                    let b4: UInt8 = (i + 4 < count) ? asciiLower(buf[i + 4]) : 0
+                    switch b1 {
+                    case 0x70: // 'p' -> png
+                        if b2 == 0x6E && b3 == 0x67 { return true }
+                    case 0x6A: // 'j' -> jpg, jpeg
+                        if b2 == 0x70 && (b3 == 0x67 || (b3 == 0x65 && b4 == 0x67)) { return true }
+                    case 0x67: // 'g' -> gif
+                        if b2 == 0x69 && b3 == 0x66 { return true }
+                    case 0x77: // 'w' -> webp
+                        if b2 == 0x65 && b3 == 0x62 && b4 == 0x70 { return true }
+                    case 0x68: // 'h' -> heic, heif
+                        if b2 == 0x65 && b3 == 0x69 && (b4 == 0x63 || b4 == 0x66) { return true }
+                    case 0x62: // 'b' -> bmp
+                        if b2 == 0x6D && b3 == 0x70 { return true }
+                    case 0x74: // 't' -> tif, tiff
+                        if b2 == 0x69 && b3 == 0x66 { return true }
+                    default:
+                        break
+                    }
+                }
+                i &+= 1
+            }
+            return false
+        } ?? {
+            let bytes = Array(text.utf8)
+            let count = bytes.count
+            guard count >= 4 else { return false }
+            var i = 0
+            let limit = count - 3
+            while i < limit {
+                if bytes[i] == 0x2E {
+                    let b1 = asciiLower(bytes[i + 1])
+                    let b2 = asciiLower(bytes[i + 2])
+                    let b3 = asciiLower(bytes[i + 3])
+                    let b4: UInt8 = (i + 4 < count) ? asciiLower(bytes[i + 4]) : 0
+                    switch b1 {
+                    case 0x70:
+                        if b2 == 0x6E && b3 == 0x67 { return true }
+                    case 0x6A:
+                        if b2 == 0x70 && (b3 == 0x67 || (b3 == 0x65 && b4 == 0x67)) { return true }
+                    case 0x67:
+                        if b2 == 0x69 && b3 == 0x66 { return true }
+                    case 0x77:
+                        if b2 == 0x65 && b3 == 0x62 && b4 == 0x70 { return true }
+                    case 0x68:
+                        if b2 == 0x65 && b3 == 0x69 && (b4 == 0x63 || b4 == 0x66) { return true }
+                    case 0x62:
+                        if b2 == 0x6D && b3 == 0x70 { return true }
+                    case 0x74:
+                        if b2 == 0x69 && b3 == 0x66 { return true }
+                    default:
+                        break
+                    }
+                }
+                i &+= 1
+            }
+            return false
+        }()
     }
 
     private static func hasImageExtension(_ ref: String) -> Bool {

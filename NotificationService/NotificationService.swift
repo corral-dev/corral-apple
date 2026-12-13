@@ -24,19 +24,28 @@ final class NotificationService: UNNotificationServiceExtension {
 
         do {
             let payload = try decryptPayload(from: request.content.userInfo)
-            if let title = payload["title"] as? String, !title.isEmpty {
-                content.title = title
-            }
-            if let body = payload["body"] as? String {
-                let kind = payload["kind"] as? String ?? ""
-                let fallback = SessionNotificationText.title(forKind: kind) ?? content.body
-                content.body = NotificationPreview.body(body, fallback: fallback)
+            let kind = payload["kind"] as? String ?? ""
+            if kind == "quota_recovered" {
+                content.title = SessionNotificationText.title(forKind: kind) ?? content.title
+                if let accountTitle = payload["title"] as? String, !accountTitle.isEmpty {
+                    content.subtitle = accountTitle
+                }
+                let rawBody = payload["body"] as? String ?? ""
+                content.body = NotificationPreview.body(rawBody, fallback: content.title)
+            } else {
+                if let title = payload["title"] as? String, !title.isEmpty {
+                    content.title = title
+                }
+                if let body = payload["body"] as? String {
+                    let fallback = SessionNotificationText.title(forKind: kind) ?? content.body
+                    content.body = NotificationPreview.body(body, fallback: fallback)
+                }
+                if let runtime = payload["runtime"] as? String {
+                    content.subtitle = runtime
+                }
             }
             if let key = payload["key"] as? String {
                 content.userInfo["session_key"] = key
-            }
-            if let runtime = payload["runtime"] as? String {
-                content.subtitle = runtime
             }
             // 把开发机标识留给主 App，方便快捷回复时选对连接。
             if let hostID = request.content.userInfo["host_id"] as? String {

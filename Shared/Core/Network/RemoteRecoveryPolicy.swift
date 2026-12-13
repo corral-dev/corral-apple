@@ -35,7 +35,7 @@ enum RemoteRecoveryPolicy {
             switch connectionError {
             case .pairingRequired:
                 return .permanent
-            case .notConnected, .handshakeFailed, .sendFailed, .timeout, .invalidResponse:
+            case .notConnected, .handshakeFailed, .handshakeRejectedByPeer, .sendFailed, .timeout, .invalidResponse:
                 return .retryable
             }
         }

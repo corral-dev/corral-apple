@@ -14,6 +14,29 @@ struct SessionSplitRoot: View {
 
     var body: some View {
         Group {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-CorralInspectEmptyWelcome")
+                || ProcessInfo.processInfo.arguments.contains("-CorralInspectAccountSheet")
+                || ProcessInfo.processInfo.arguments.contains("-CorralInspectPaywallSheet") {
+                NavigationStack { HostListView() }
+            } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectHostSettings") {
+                NavigationStack {
+                    HostSettingsView(
+                        host: appModel.selectedHost ?? HostInfo(
+                            hostID: "inspect-mac",
+                            name: "MacBook Pro",
+                            publicKeyHex: String(repeating: "a1b2c3d4", count: 8)
+                        )
+                    )
+                }
+            } else if let host = appModel.selectedHost {
+                SessionSplitView(host: host, onPair: { showPairing = true })
+                    .id(host.hostID)
+            } else {
+                NavigationStack { HostListView() }
+                    .onAppear { PushRegistrar.shared.updateAppIconBadge(0) }
+            }
+            #else
             if let host = appModel.selectedHost {
                 SessionSplitView(host: host, onPair: { showPairing = true })
                     // A machine switch starts a fresh feed and clears the selection.
@@ -22,6 +45,7 @@ struct SessionSplitRoot: View {
                 NavigationStack { HostListView() }
                     .onAppear { PushRegistrar.shared.updateAppIconBadge(0) }
             }
+            #endif
         }
         .sheet(isPresented: $showPairing) {
             PairingScannerView()
@@ -91,7 +115,7 @@ private struct SessionSplitView: View {
         // every parent re-render while discarding @State(initialValue:) for
         // already-mounted views. Consuming the ticket here would destroy warm-start
         // notification taps before resolvePendingNotification() runs.
-        let hasPendingTap = PushRegistrar.shared.pendingRequest(for: host.hostID) != nil
+        let hasPendingTap = PushRegistrar.shared.pendingRequest(for: host.hostID).map { !$0.sessionKey.hasPrefix("quotas:") } ?? false
         _feed = State(initialValue: initialFeed)
         _presentation = State(initialValue: ConversationPresentation())
         _selection = State(initialValue: nil)
@@ -384,6 +408,14 @@ private struct SessionSplitView: View {
             }
             return
         }
+        if request.sessionKey.hasPrefix("quotas:") {
+            if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                if showSettings { showSettings = false }
+                notificationDismissNonce &+= 1
+                showQuotas = true
+            }
+            return
+        }
         let ticket = registrar.pendingOpen.ticket
         // Dismiss any presented modals/sheets so the target conversation is immediately visible.
         if showSettings { showSettings = false }
@@ -540,9 +572,7 @@ private struct SessionSplitView: View {
             live: session.live, attention: session.attention
         )
         let listStore = feed.listStore
-        store.onSessionMetadata = { summary, revision in
-            listStore.applySessionEvent(summary, revision: revision)
-        }
+        store.bindMetadataStore(listStore)
     }
 
     @ViewBuilder
@@ -648,13 +678,61 @@ private struct SessionSplitView: View {
             .navigationTitle(pending.title ?? "")
             .navigationBarTitleDisplayMode(.inline)
         } else if horizontalSizeClass == .regular {
-            ContentUnavailableView {
-                Label("mac.detail.empty.title", systemImage: "bubble.left.and.bubble.right")
-            } actions: {
-                Button("sessions.new") { newSessionRequest += 1 }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Palette.accent)
-                    .foregroundStyle(Palette.onAccent)
+            Group {
+                if !appModel.isConnected(to: host) {
+                    if let issue = appModel.currentConnectionIssue(
+                        for: host,
+                        isLocalHost: false,
+                        feedLoadError: feed.loadError,
+                        feedIsLoading: feed.isLoading
+                    ) {
+                        ContentUnavailableView {
+                            Label(
+                                issue.kind == .pairingRequired
+                                    ? String(format: String(localized: "connection.recovery.pairing.title"), host.displayName)
+                                    : (issue.kind == .keychainBlocked
+                                        ? String(localized: "connection.recovery.keychain.title")
+                                        : String(format: String(localized: "connection.recovery.unreachable.title"), host.displayName)),
+                                systemImage: issue.kind == .pairingRequired
+                                    ? "link.badge.plus"
+                                    : (issue.kind == .keychainBlocked ? "key.horizontal" : "wifi.exclamationmark")
+                            )
+                        } description: {
+                            Text(
+                                issue.kind == .pairingRequired
+                                    ? "connection.recovery.pairing.remote_desc"
+                                    : (issue.kind == .keychainBlocked
+                                        ? "connection.recovery.keychain.remote_desc"
+                                        : "connection.recovery.unreachable.desc")
+                            )
+                        } actions: {
+                            if issue.kind == .pairingRequired {
+                                Button("connection.recovery.action.pair_again", action: onPair)
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(Palette.accent)
+                                    .foregroundStyle(Palette.onAccent)
+                            } else {
+                                Button("connection.recovery.action.try_again") {
+                                    Task { await feed.reconnect() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Palette.accent)
+                                .foregroundStyle(Palette.onAccent)
+                            }
+                        }
+                    } else {
+                        ProgressView()
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label("mac.detail.empty.title", systemImage: "bubble.left.and.bubble.right")
+                    } actions: {
+                        Button("sessions.new") { newSessionRequest += 1 }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Palette.accent)
+                            .foregroundStyle(Palette.onAccent)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.pageCanvas)
@@ -743,6 +821,7 @@ struct CorralIOSCommands: Commands {
     @FocusedValue(\.corralToggleSessionMode) private var toggleSessionMode
     @FocusedValue(\.corralFocusedSessionMode) private var focusedSessionMode
     @FocusedValue(\.corralShowQuotas) private var showQuotas
+    @FocusedValue(\.corralToggleVoiceInput) private var toggleVoiceInput
 
     private var toggleViewTitle: LocalizedStringKey {
         switch focusedSessionMode {
@@ -772,6 +851,11 @@ struct CorralIOSCommands: Commands {
             Button(toggleViewTitle) { toggleSessionMode?() }
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(toggleSessionMode == nil)
+            if VoiceInputPluginRegistry.shared.isEnabled {
+                Button("voice.input.toggle") { toggleVoiceInput?() }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .disabled(toggleVoiceInput == nil)
+            }
             Divider()
             Button("quotas.title") { showQuotas?() }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
@@ -794,6 +878,7 @@ struct CorralCommandAction: Equatable {
 }
 
 extension FocusedValues {
+    @Entry var corralToggleVoiceInput: CorralCommandAction?
     @Entry var corralNewSession: CorralCommandAction?
     @Entry var corralPairMachine: CorralCommandAction?
     @Entry var corralSearchSessions: CorralCommandAction?

@@ -5,7 +5,7 @@ enum HostQuotaCache {
     /// Test-only directory override; production uses `<appDirectory>/host-quotas`.
     static var directoryOverride: URL?
 
-    private static let io = DispatchQueue(label: "com.x0c.corral.host-quotas", qos: .utility)
+    private static let io = DispatchQueue(label: "com.caozc.corral.host-quotas", qos: .utility)
     private static var memoryCache: [URL: CachedHostQuotas] = [:]
 
     static func load(hostID: String) -> CachedHostQuotas? {

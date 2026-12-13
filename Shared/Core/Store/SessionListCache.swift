@@ -66,10 +66,10 @@ nonisolated final class SessionListWriter: @unchecked Sendable {
         let snapshot: SessionListSnapshot
         let revision: UInt64
     }
-    private let queue = DispatchQueue(label: "com.x0c.corral.session-lists", qos: .utility)
+    private let queue = DispatchQueue(label: "com.caozc.corral.session-lists", qos: .utility)
     /// Reads never wait for an in-flight drain: `load` kept sharing this queue,
     /// so a MainActor caller could stall on a large snapshot encode.
-    private let readQueue = DispatchQueue(label: "com.x0c.corral.session-lists.read", qos: .utility)
+    private let readQueue = DispatchQueue(label: "com.caozc.corral.session-lists.read", qos: .utility)
     private let lock = NSLock()
     private var pending: [URL: Pending] = [:]
     private var preloaded: [URL: SessionListSnapshot] = [:]

@@ -24,6 +24,7 @@ struct MacRootView: View {
     @State private var autoFocusKey: String?
     @State private var showNewSession = false
     @State private var showPairing = false
+    @State private var showPairDevice = false
     @State private var showSearch = false
     @State private var showQuotas = false
     @State private var pairingError: String?
@@ -62,12 +63,28 @@ struct MacRootView: View {
 
     var body: some View {
         Group {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-CorralInspectWelcome") {
+                MacPairingView(
+                    localSetup: MacLocalHostSetup(
+                        inspectionState: .ready(corral: URL(fileURLWithPath: "/usr/local/bin/corral"))
+                    )
+                )
+                .modifier(MacZoomContent())
+            } else if appModel.hosts.isEmpty {
+                MacPairingView()
+                    .modifier(MacZoomContent())
+            } else {
+                splitView
+            }
+            #else
             if appModel.hosts.isEmpty {
                 MacPairingView()
                     .modifier(MacZoomContent())
             } else {
                 splitView
             }
+            #endif
         }
         .overlay(alignment: .bottom) {
             MacTransientFeedbackOverlay()
@@ -80,6 +97,14 @@ struct MacRootView: View {
             MacPairingView(isSheet: true)
                 .modifier(MacZoomContent())
                 .interfaceFrame(width: 480)
+        }
+        .sheet(isPresented: $showPairDevice) {
+            MacPairDeviceSheet()
+                .modifier(MacZoomContent())
+        }
+        .sheet(isPresented: $showVoiceSetupSheet) {
+            AccountPluginRegistry.shared.plugin.makeUpgradeSheet()
+                .modifier(MacZoomContent())
         }
         .onOpenURL { url in
             Task { await pair(url: url) }
@@ -125,11 +150,13 @@ struct MacRootView: View {
             openWindow(id: "main")
             showNewSession = false
             showPairing = false
+            showPairDevice = false
             showSearch = false
             showQuotas = false
             NSApp.activate(ignoringOtherApps: true)
         }
         .onChange(of: commands.pairRequest) { _, _ in showPairing = true }
+        .onChange(of: commands.pairDeviceRequest) { _, _ in showPairDevice = true }
         .onChange(of: commands.openSettingsRequest) { _, _ in
             if let requested = commands.requestedSettingsPane {
                 settingsState.pane = requested
@@ -167,8 +194,10 @@ struct MacRootView: View {
                 openWindow(id: "settings")
                 // App rendering of the opened Settings pane, not a desktop screenshot.
                 if let path = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_SETTINGS_IMAGE"] {
-                    try? await Task.sleep(for: .seconds(2))
-                    if let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView,
+                    try? await Task.sleep(for: .seconds(2.5))
+                    let targetWindow = settingsState.window
+                        ?? NSApp.windows.first(where: { $0.isVisible && $0.frame.width < 900 && $0.contentView != nil })
+                    if let view = targetWindow?.contentView,
                        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                         view.cacheDisplay(in: view.bounds, to: bitmap)
                         try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
@@ -176,6 +205,17 @@ struct MacRootView: View {
                 }
             }
             if arguments.contains("-CorralInspectPairing") { showPairing = true }
+            if arguments.contains("-CorralInspectAccountPane") && AccountPluginRegistry.shared.isAvailable {
+                settingsState.pane = .account
+                openWindow(id: "settings")
+            }
+            if arguments.contains("-CorralInspectPluginsPane") {
+                settingsState.pane = .plugins
+                openWindow(id: "settings")
+            }
+            if arguments.contains("-CorralInspectMacPaywall") && AccountPluginRegistry.shared.isAvailable {
+                showVoiceSetupSheet = true
+            }
             if arguments.contains("-CorralInspectStopFeedback") {
                 let done = arguments.contains("-CorralInspectStopFeedbackDone")
                 workspace.setInspectionTransientFeedback(done ? .stopped("inspect") : .stopping("inspect"))
@@ -261,6 +301,7 @@ struct MacRootView: View {
                 .navigationSplitViewColumnWidth(min: 260 * interfaceScale, ideal: 310 * interfaceScale, max: 440 * interfaceScale)
             } else {
                 ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .navigationSplitViewColumnWidth(min: 260 * interfaceScale, ideal: 310 * interfaceScale, max: 440 * interfaceScale)
             }
         } detail: {
@@ -327,7 +368,6 @@ struct MacRootView: View {
         .onChange(of: commands.newSessionRequest) { _, _ in startNewSession() }
         .onChange(of: commands.searchRequest) { _, _ in showSearch = true }
         .onChange(of: commands.openInSplitRequest) { _, _ in openSelectionInSplit() }
-        .onChange(of: commands.restartRequest) { _, _ in restartFocusedSession() }
         .onChange(of: commands.toggleVoiceInputRequest) { _, _ in toggleVoiceInput() }
         .onChange(of: commands.backRequest) { _, _ in Task { await workspace.navigateHistory(by: -1) } }
         .onChange(of: commands.forwardRequest) { _, _ in Task { await workspace.navigateHistory(by: 1) } }
@@ -357,6 +397,10 @@ struct MacRootView: View {
             guard subswapPluginAvailable else { return }
             showQuotas = true
         }
+        .onChange(of: notifications.openQuotasRequest) { _, _ in
+            guard subswapPluginAvailable else { return }
+            showQuotas = true
+        }
         .onChange(of: subswapPluginAvailable, initial: true) { _, available in
             if !available, showQuotas { showQuotas = false }
         }
@@ -378,14 +422,9 @@ struct MacRootView: View {
         .onChange(of: appModel.clientIdentity) { _, _ in
             syncWorkflowFeedActivation()
         }
-        .onChange(of: commands.focusPaneRequest) { _, _ in
-            workspace.focusPane(at: commands.focusPaneIndex)
-        }
         .onChange(of: commands.pinRequest) { _, _ in
             if let key = workspace.focusedKey { Task { await workspace.togglePin(key) } }
         }
-        .onChange(of: commands.nextAttentionRequest) { _, _ in moveAttention(forward: true) }
-        .onChange(of: commands.previousAttentionRequest) { _, _ in moveAttention(forward: false) }
         .sheet(isPresented: $showNewSession) {
             if let host = appModel.selectedHost {
                 NewSessionSheet(host: host, preferredProject: focusedProject) { session in
@@ -396,8 +435,8 @@ struct MacRootView: View {
             }
         }
         .sheet(isPresented: $showSearch) {
-            MacFulltextSearch(onOpen: { key, target in
-                try await workspace.openSearchResult(key, target: target)
+            MacFulltextSearch(onOpen: { key, target, session in
+                try await workspace.openSearchResult(key, target: target, prefetchedSession: session)
             }, state: workspace.navigation.host.search)
             .modifier(MacZoomContent())
         }
@@ -405,10 +444,6 @@ struct MacRootView: View {
             if let host = appModel.selectedHost {
                 MacQuotasSheet(host: host)
             }
-        }
-        .sheet(isPresented: $showVoiceSetupSheet) {
-            VoiceInputPluginRegistry.shared.plugin.makeSettingsSheet()
-                .modifier(MacZoomContent())
         }
     }
 
@@ -479,14 +514,43 @@ struct MacRootView: View {
         let hasNoSessions = feed?.listStore.windowSessions.isEmpty == true
         return Color(.systemGroupedBackground)
             .overlay {
-                MacEmptyWorkspaceView(
-                    hasNoSessions: hasNoSessions,
-                    canCreateSession: canCreateSession,
-                    showQuotasAction: subswapPluginAvailable,
-                    onNewSession: startNewSession,
-                    onSearch: { showSearch = true },
-                    onShowQuotas: { showQuotas = true }
-                )
+                Group {
+                    if let host = appModel.selectedHost, !appModel.isConnected(to: host) {
+                        let isLocal = MacLocalHostRecovery.shared.isSameMachine(host: host)
+                        if let issue = appModel.currentConnectionIssue(
+                            for: host,
+                            isLocalHost: isLocal,
+                            feedLoadError: feed?.loadError,
+                            feedIsLoading: feed?.isLoading ?? false
+                        ) {
+                            MacConnectionRecoveryView(
+                                host: host,
+                                issueKind: issue.kind,
+                                detailMessage: issue.detailMessage,
+                                isLocalHost: isLocal,
+                                onRetry: {
+                                    if let feed {
+                                        await feed.reconnect()
+                                    } else {
+                                        await appModel.connect(to: host)
+                                    }
+                                },
+                                onPairMachine: { showPairing = true }
+                            )
+                        } else {
+                            MacConnectingWorkspaceView(hostName: host.displayName)
+                        }
+                    } else {
+                        MacEmptyWorkspaceView(
+                            hasNoSessions: hasNoSessions,
+                            canCreateSession: canCreateSession,
+                            showQuotasAction: subswapPluginAvailable,
+                            onNewSession: startNewSession,
+                            onSearch: { showSearch = true },
+                            onShowQuotas: { showQuotas = true }
+                        )
+                    }
+                }
                 .opacity(showNewSession || showSearch || showQuotas ? 0 : 1)
             }
     }
@@ -760,12 +824,6 @@ struct MacRootView: View {
         return !workspace.paneKeys.isEmpty && workspace.canAddSessionToSplit(session)
     }
 
-    /// Session ▸ Restart Session acts on the focused pane and the host capability.
-    private var restartAvailable: Bool {
-        guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key), canCreateSession else { return false }
-        return appModel.client?.hostCapabilities.sessionRestart == true
-    }
-
     // MARK: - Actions
 
     /// ⌥F12 / toolbar: the focused project's terminal as a split pane.
@@ -784,12 +842,6 @@ struct MacRootView: View {
         guard let key = commands.sidebarSelection,
               let session = feed?.listStore.session(for: key) else { return }
         workspace.addPane(session.key, project: session.cwd)
-    }
-
-    /// ⌘R: restart the focused pane's session, the pane menu's Restart.
-    private func restartFocusedSession() {
-        guard restartAvailable, let key = workspace.focusedKey else { return }
-        Task { await workspace.restart(key) }
     }
 
     /// One feed per selected machine; switching machines tears the old one down
@@ -1031,22 +1083,6 @@ struct MacRootView: View {
         let keys = (savedPanes[feed.host.hostID] ?? [])
             .filter { feed.listStore.session(for: $0) != nil || ProjectShell.isShellKey($0) }
         workspace.restorePanes(keys)
-    }
-
-    /// ⌥⌘↓ / ⌥⌘↑ walk the sessions waiting for an answer.
-    private func moveAttention(forward: Bool) {
-        guard let feed else { return }
-        let keys = feed.listStore.windowSessions
-            .filter { $0.hosted && ActiveRuntimeVisibility.isListVisible($0) && SessionPresentation.activityMarker(for: $0) == .waiting }
-            .sorted { $0.mtime > $1.mtime }
-            .map(\.key)
-        guard !keys.isEmpty else { return }
-        guard let current = workspace.focusedKey, let index = keys.firstIndex(of: current) else {
-            workspace.open(forward ? keys[0] : keys[keys.count - 1], sessions: feed.listStore.windowSessions, takeKeys: true)
-            return
-        }
-        let next = (index + (forward ? 1 : -1) + keys.count) % keys.count
-        workspace.open(keys[next], sessions: feed.listStore.windowSessions, takeKeys: true)
     }
 
     private func pair(url: URL, deviceName: String = UIDeviceName.current) async {
@@ -1298,6 +1334,8 @@ private struct MacTransientFeedbackOverlay: View {
         case .exporting: Text("mac.session.exporting")
         case .copied: Text("mac.session.exported")
         case .copiedCorralID: Text("session.actions.copied_corral_id")
+        case .copiedPrompt: Text("prompts.feedback.copied")
+        case .copiedAllPrompts: Text("prompts.feedback.copied_all")
         case .stopping: Text("sessions.status.stopping")
         case .stopped: Text("sessions.status.stopped")
         case .stoppingBatch(let count): Text("mac.sessions.stopping \(count)")
@@ -1346,11 +1384,6 @@ private struct MacRootWorkspaceSync: View {
         return !workspace.paneKeys.isEmpty && workspace.canAddSessionToSplit(session)
     }
 
-    private var restartAvailable: Bool {
-        guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key), canCreateSession else { return false }
-        return appModel.client?.hostCapabilities.sessionRestart == true
-    }
-
     private func decodeSavedPanes() -> [String: [String]] {
         guard let data = restoredPanesByHost.data(using: .utf8) else { return [:] }
         return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
@@ -1384,12 +1417,8 @@ private struct MacRootWorkspaceSync: View {
         if commands.focusedPaneMode != mode { commands.focusedPaneMode = mode }
         let pinned = focusedSessionIsPinned
         if commands.focusedSessionPinned != pinned { commands.focusedSessionPinned = pinned }
-        let count = workspace.paneKeys.count
-        if commands.paneCount != count { commands.paneCount = count }
         let splitAvail = openInSplitAvailable
         if commands.canOpenInSplit != splitAvail { commands.canOpenInSplit = splitAvail }
-        let restartAvail = restartAvailable
-        if commands.canRestartSession != restartAvail { commands.canRestartSession = restartAvail }
         let history = workspace.navigation.host.history
         if commands.canGoBack != history.canGoBack { commands.canGoBack = history.canGoBack }
         if commands.canGoForward != history.canGoForward { commands.canGoForward = history.canGoForward }
@@ -1426,7 +1455,6 @@ private struct MacRootWorkspaceSync: View {
             .onChange(of: focusedAgentPaneMode) { _, _ in scheduleCommandSync() }
             .onChange(of: focusedSessionIsPinned) { _, _ in scheduleCommandSync() }
             .onChange(of: openInSplitAvailable) { _, _ in scheduleCommandSync() }
-            .onChange(of: restartAvailable) { _, _ in scheduleCommandSync() }
             .onChange(of: workspace.navigation.host.history) { _, _ in scheduleCommandSync() }
             .onDisappear { syncState.persistTask?.cancel() }
     }

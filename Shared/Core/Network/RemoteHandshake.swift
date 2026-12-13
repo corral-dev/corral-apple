@@ -407,6 +407,9 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.setValue(WireProtocol.subprotocol, forHTTPHeaderField: "Sec-WebSocket-Protocol")
         let task = session.webSocketTask(with: request)
+        // Default URLSessionWebSocketTask limit is 1 MiB, which triggers
+        // POSIX EMSGSIZE (40) on multi-megabyte media.image / media.file frames.
+        task.maximumMessageSize = 16 * 1024 * 1024
         let lifecycle = HandshakeSocketLifecycle {
             task.cancel(with: .goingAway, reason: nil)
             session.invalidateAndCancel()
@@ -500,7 +503,15 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
             try await task.send(.data(initFrame))
 
             // Msg 2: Host -> Device v3 host hello (X-Wing pk + ML-DSA-65 sig)
-            let hostHelloRaw = try await Self.receiveBinary(task)
+            let hostHelloRaw: Data
+            do {
+                hostHelloRaw = try await Self.receiveBinary(task)
+            } catch {
+                if !(error is CancellationError) {
+                    throw RemoteClient.ConnectionError.handshakeRejectedByPeer
+                }
+                throw error
+            }
             let (helloType, _, hostHelloPayload) = try WireFrame.decode(hostHelloRaw)
             guard helloType == WireProtocol.frameHello else {
                 throw RemoteClient.ConnectionError.handshakeFailed(
@@ -530,7 +541,15 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
             try await task.send(.data(finishFrame))
 
             // Msg 4: Host -> Device v3 ACK
-            let ackRaw = try await Self.receiveBinary(task)
+            let ackRaw: Data
+            do {
+                ackRaw = try await Self.receiveBinary(task)
+            } catch {
+                if !(error is CancellationError) {
+                    throw RemoteClient.ConnectionError.handshakeRejectedByPeer
+                }
+                throw error
+            }
             let (ackType, _, ackPayload) = try WireFrame.decode(ackRaw)
             guard ackType == WireProtocol.frameHello, RemotePQCrypto.isV3HostAck(ackPayload) else {
                 throw RemoteClient.ConnectionError.handshakeFailed("v3 后量子握手确认失败")
@@ -546,7 +565,15 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
         )
         try await task.send(.data(helloOut))
 
-        let helloRaw = try await Self.receiveBinary(task)
+        let helloRaw: Data
+        do {
+            helloRaw = try await Self.receiveBinary(task)
+        } catch {
+            if !(error is CancellationError) {
+                throw RemoteClient.ConnectionError.handshakeRejectedByPeer
+            }
+            throw error
+        }
         let (helloType, _, helloPayload) = try WireFrame.decode(helloRaw)
         guard helloType == WireProtocol.frameHello else {
             throw RemoteClient.ConnectionError.handshakeFailed(

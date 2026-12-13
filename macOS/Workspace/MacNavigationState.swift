@@ -8,6 +8,9 @@ final class MacSearchState {
     var selection: String?
     /// First visible result row, owned outside the sheet's view lifetime.
     @ObservationIgnored var scrollRow: Int?
+    /// Tracks the specific snippet line clicked before a native List double-click
+    /// without triggering SwiftUI view invalidation between clicks.
+    @ObservationIgnored var lastTappedSnippet: (key: String, line: FulltextLine)?
     @ObservationIgnored private weak var nativeScroll: NSScrollView?
     @ObservationIgnored private var scrollObserver: NSObjectProtocol?
     #if DEBUG

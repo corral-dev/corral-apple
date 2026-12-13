@@ -78,8 +78,9 @@ struct SessionListView: View {
     /// a conversation and returning. Live updates, refreshes, and reconnects
     /// never reset them; only leaving this host's page discards them.
     @State private var quickFilter: SessionQuickFilter = .all
-    @AppStorage("sessions.smartlist.enabled") private var smartEnabled: Bool = false
+    @AppStorage("sessions.smartlist.enabled") private var smartEnabled: Bool = true
     @State private var smartListFeed: HostSmartListFeed?
+    @State private var smartOrder = SessionPresentation.SmartListStableOrder()
     @State private var expandedSmartGroupFullIDs: Set<String> = []
     private static let smartGroupPreviewLimit = 3
     private static let smartDefaultExpandedGroupCount = 4
@@ -136,10 +137,7 @@ struct SessionListView: View {
                 smartAvailable: smartAvailable,
                 smartEnabled: $smartEnabled,
                 smartCount: smartListFeed?.snapshot?.groups.count ?? 0,
-                smartRefreshing: smartListFeed?.isRefreshing ?? false,
-                onSmartRefresh: {
-                    Task { await smartListFeed?.manualRefresh(force: true) }
-                }
+                smartRefreshing: smartListFeed?.isRefreshing ?? false
             )
                 .padding(.top, Space.xs)
             SessionProjectFilterRow(
@@ -166,13 +164,15 @@ struct SessionListView: View {
                 }
                 await activeFeed.activate(appModel: appModel)
             }
+            .onChange(of: smartEnabled) { _, enabled in
+                if !enabled {
+                    smartOrder.reset()
+                }
+            }
             .onDisappear {
                 smartListFeed?.deactivate()
             }
             Divider()
-            if isSmartModeActive, let smartFeed = smartListFeed, smartFeed.errorMessage != nil {
-                smartStatusBanner(feed: smartFeed)
-            }
             if showsFulltext {
                 fulltextResults
             } else {
@@ -207,7 +207,7 @@ struct SessionListView: View {
                                 ForEach(displaySessions) { session in
                                     SessionListItem(
                                         session: session,
-                                        onPin: { Task { await togglePin(session) } },
+                                        onPin: isSmartModeActive ? nil : { Task { await togglePin(session) } },
                                         onStop: { Task { await stopSession(session) } },
                                         onDelete: { target in Task { await deleteSession(target) } },
                                         onOpen: isCompact ? {
@@ -220,6 +220,13 @@ struct SessionListView: View {
                                     .onAppear { listStore.rememberOpened(session) }
                                 }
                                 if case .smartGroup = section, section.sessions.count > Self.smartGroupPreviewLimit, !hasActiveScope, (hiddenCount > 0 || isShowingAll) {
+                                    let hiddenMarker = isShowingAll
+                                        ? nil
+                                        : SessionPresentation.smartGroupHiddenStatusMarker(
+                                            section.sessions,
+                                            previewLimit: Self.smartGroupPreviewLimit,
+                                            session: { $0 }
+                                        )
                                     Button {
                                         if isShowingAll {
                                             expandedSmartGroupFullIDs.remove(section.id)
@@ -234,6 +241,12 @@ struct SessionListView: View {
                                                 Text("sessions.smart.show_less")
                                             } else {
                                                 Text(String(format: String(localized: "sessions.smart.show_more"), hiddenCount))
+                                                if let hiddenMarker {
+                                                    Circle()
+                                                        .fill(Palette.statusDotColor(for: hiddenMarker))
+                                                        .frame(width: 7, height: 7)
+                                                        .accessibilityLabel(Text(Palette.statusDotLabel(for: hiddenMarker)))
+                                                }
                                             }
                                         }
                                         .font(.footnote.weight(.medium))
@@ -267,17 +280,46 @@ struct SessionListView: View {
                     ProgressView()
                 }
             case .loadFailed:
+                let issueKind = ConnectionFailureText.classify(
+                    errorMessage: loadError,
+                    isLocalHost: false,
+                    keychainFailedCopy: String(localized: "connection.keychain_failed"),
+                    pairingRequiredCopy: String(localized: "error.pairing_required")
+                )
                 SessionListCenteredState(bottomClearance: placeholderBottomClearance) {
                     ContentUnavailableView {
-                        Label("sessions.load_failed.title", systemImage: "exclamationmark.triangle")
+                        Label(
+                            issueKind == .pairingRequired
+                                ? String(format: String(localized: "connection.recovery.pairing.title"), host.displayName)
+                                : (issueKind == .keychainBlocked
+                                    ? String(localized: "connection.recovery.keychain.title")
+                                    : String(format: String(localized: "connection.recovery.unreachable.title"), host.displayName)),
+                            systemImage: issueKind == .pairingRequired
+                                ? "link.badge.plus"
+                                : (issueKind == .keychainBlocked ? "key.horizontal" : "wifi.exclamationmark")
+                        )
                     } description: {
-                        Text(loadError ?? "")
+                        Text(
+                            issueKind == .pairingRequired
+                                ? "connection.recovery.pairing.remote_desc"
+                                : (issueKind == .keychainBlocked
+                                    ? "connection.recovery.keychain.remote_desc"
+                                    : "connection.recovery.unreachable.desc")
+                        )
                     } actions: {
-                        Button("action.retry") {
-                            Task { await refreshSessions(showLoading: true) }
+                        if issueKind == .pairingRequired {
+                            Button("connection.recovery.action.pair_again") {
+                                split.showPairing()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Palette.accent)
+                        } else {
+                            Button("connection.recovery.action.try_again") {
+                                Task { await refreshSessions(showLoading: true) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Palette.accent)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Palette.accent)
                     }
                 }
             case .tapError, .tapMissing, .empty:
@@ -816,13 +858,40 @@ struct SessionListView: View {
                 runtimes: runtimeFilter,
                 projects: projectFilter
             )
-            return SessionListStore.Section.smartSections(
+            let raw = SessionListStore.Section.smartSections(
                 snapshot: smartListFeed?.snapshot,
                 sessions: scoped,
                 allowEmbeddedFallback: !hasActiveScope,
                 installedRuntimeIDs: listStore.installedRuntimeIDs,
                 isDeleted: { listStore.isDeleted($0) },
                 resolveKey: { listStore.resolvedKey($0) }
+            )
+            return smartOrder.stabilize(
+                hostID: host.hostID,
+                sections: raw,
+                hasSnapshot: smartListFeed?.snapshot != nil,
+                resolveKey: { listStore.resolvedKey($0) },
+                sectionID: \.id,
+                isMovableGroup: { section in
+                    switch section {
+                    case .smartGroup, .smartFallback: true
+                    default: false
+                    }
+                },
+                sectionLastActive: { $0.sessions.map(\.mtime).max() ?? 0 },
+                items: \.sessions,
+                itemKey: \.key,
+                itemTime: \.mtime,
+                rebuildSection: { section, sessions in
+                    switch section {
+                    case let .smartGroup(id, name, desc, _):
+                        .smartGroup(id: id, name: name, desc: desc, sessions: sessions)
+                    case .smartFallback:
+                        .smartFallback(sessions)
+                    default:
+                        section
+                    }
+                }
             )
         }
         return quickFilter.apply(
@@ -905,43 +974,6 @@ struct SessionListView: View {
         listStore.searchQuery = ""
     }
 
-    @ViewBuilder
-    private func smartStatusBanner(feed smartFeed: HostSmartListFeed) -> some View {
-        HStack(spacing: 8) {
-            if smartFeed.isLoading || smartFeed.isRefreshing {
-                ProgressView().controlSize(.mini)
-                let snap = smartFeed.snapshot
-                if snap == nil || snap?.groups.isEmpty == true {
-                    Text("sessions.smart.organizing_initial")
-                } else if let pendingCount = snap?.stagingNew.count, pendingCount > 0 {
-                    Text(String(format: String(localized: "sessions.smart.organizing_new"), pendingCount))
-                } else {
-                    Text("sessions.smart.refreshing")
-                }
-                Spacer(minLength: 4)
-            } else if smartFeed.errorMessage != nil {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Palette.inkSecondary)
-                Text("sessions.smart.update_failed")
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button("action.retry") {
-                    Task { await smartFeed.manualRefresh(force: true) }
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Palette.accent)
-            }
-        }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(Palette.inkSecondary)
-        .padding(.horizontal, Space.md)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.accent.opacity(0.06))
-        Divider().opacity(0.35)
-    }
-
     private func sectionTitle(_ section: SessionListStore.Section) -> String {
         // 移动端没有分组概念：置顶区标题就是纯标题，不再按桌面分屏组拼 emoji。
         switch section {
@@ -984,24 +1016,19 @@ struct SessionListView: View {
         case .waiting, .pinned, .today, .smartStagingNew, .smartPinnedActive:
             defaultExpanded = true
         case .smartGroup, .smartFallback:
-            if section.sessions.contains(where: SessionPresentation.hasStatusDot(for:)) {
-                defaultExpanded = true
-            } else {
-                let pool = allSections ?? visibleSections
-                let smartIDs = pool.compactMap { s -> String? in
-                    switch s {
-                    case .smartGroup, .smartFallback: return s.id
-                    default: return nil
-                    }
-                }
-                if smartIDs.count <= 1 {
-                    defaultExpanded = true
-                } else if let idx = smartIDs.firstIndex(of: section.id) {
-                    defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
-                } else {
-                    defaultExpanded = true
+            let pool = allSections ?? visibleSections
+            let smartIDs = pool.compactMap { s -> String? in
+                switch s {
+                case .smartGroup, .smartFallback: return s.id
+                default: return nil
                 }
             }
+            defaultExpanded = SessionPresentation.defaultSmartSectionExpanded(
+                sectionID: section.id,
+                sessions: section.sessions,
+                orderedSmartSectionIDs: smartIDs,
+                defaultExpandedCount: Self.smartDefaultExpandedGroupCount
+            )
         case .yesterday, .earlier:
             defaultExpanded = false
         }
@@ -1022,6 +1049,12 @@ struct SessionListView: View {
             case .waiting, .pinned, .today, .yesterday, .earlier: return false
             }
         }()
+        let statusMarker = section.id == "waiting"
+            ? nil
+            : SessionPresentation.sectionHeaderStatusDot(
+                in: section.sessions,
+                surface: .inline(isExpanded: isSectionExpanded(section))
+            )
         let label = Group {
             if isSmartSection {
                 HStack(alignment: .center, spacing: 7) {
@@ -1033,21 +1066,40 @@ struct SessionListView: View {
                         .foregroundStyle(Palette.inkHeading)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Text(count)
-                        .font(Typography.sessionMeta)
-                        .foregroundStyle(Palette.inkTertiary)
-                        .monospacedDigit()
-                        .fixedSize()
+                    HStack(alignment: .center, spacing: 4) {
+                        if let statusMarker {
+                            Circle()
+                                .fill(Palette.statusDotColor(for: statusMarker))
+                                .frame(width: 7, height: 7)
+                                .accessibilityLabel(Text(Palette.statusDotLabel(for: statusMarker)))
+                        }
+                        Text(count)
+                            .font(Typography.sessionMeta)
+                            .foregroundStyle(Palette.inkTertiary)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                    .fixedSize()
                 }
             } else {
                 HStack(alignment: .center, spacing: Space.xs) {
                     Text(title)
                         .font(Typography.sectionHeader)
                         .foregroundStyle(Palette.inkSecondary)
-                    Text(count)
-                        .font(Typography.sessionMeta)
-                        .foregroundStyle(Palette.inkTertiary)
-                        .monospacedDigit()
+                    HStack(alignment: .center, spacing: 4) {
+                        if let statusMarker {
+                            Circle()
+                                .fill(Palette.statusDotColor(for: statusMarker))
+                                .frame(width: 7, height: 7)
+                                .accessibilityLabel(Text(Palette.statusDotLabel(for: statusMarker)))
+                        }
+                        Text(count)
+                            .font(Typography.sessionMeta)
+                            .foregroundStyle(Palette.inkTertiary)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                    .fixedSize()
                 }
             }
         }
@@ -1106,6 +1158,11 @@ struct SessionListView: View {
     }
 
     private func refreshSessions(showLoading: Bool) async {
+        listStore.resetStableOrder()
+        if isSmartModeActive {
+            smartOrder.reset()
+            await smartListFeed?.manualRefresh(force: true)
+        }
         await feed.refresh(showLoading: showLoading)
     }
 

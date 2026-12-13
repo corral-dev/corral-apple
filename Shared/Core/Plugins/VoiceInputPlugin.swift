@@ -21,6 +21,16 @@ struct VoiceInputSnapshot: Equatable, Sendable {
     var combinedText: String {
         if interimText.isEmpty { return committedText }
         if committedText.isEmpty { return interimText }
+        let trimmedCommitted = committedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedInterim = interimText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedInterim.isEmpty { return committedText }
+        if trimmedCommitted.isEmpty { return interimText }
+        if interimText.hasPrefix(committedText) || trimmedInterim.hasPrefix(trimmedCommitted) {
+            return interimText
+        }
+        if trimmedCommitted.hasSuffix(trimmedInterim) {
+            return committedText
+        }
         return committedText + interimText
     }
 
@@ -55,7 +65,13 @@ protocol VoiceInputPlugin: AnyObject {
     )
     func stopDictation()
     func cancelDictation()
+    func warmUp()
     func makeSettingsSheet() -> AnyView
+}
+
+extension VoiceInputPlugin {
+    func warmUp() {}
+    func statusSummary(for locale: Locale) -> String { statusSummary }
 }
 
 @MainActor
@@ -90,8 +106,16 @@ final class VoiceInputPluginRegistry {
     static let shared = VoiceInputPluginRegistry()
 
     private(set) var plugin: any VoiceInputPlugin = DisabledVoiceInputPlugin()
-    /// Incremented by macOS menu/shortcut (`⌘⇧M`) when the focused pane is in Chat mode.
+    /// Incremented by the voice input command when the focused pane is in Chat mode.
     var composerToggleRequest = 0
+    /// Incremented by mobile terminal controls (`TerminalShortcutStrip` / `⌘⇧M`) to toggle terminal dictation.
+    var terminalToggleRequest = 0
+    var requestedTerminalKey: String?
+
+    func requestTerminalToggle(sessionKey: String?) {
+        requestedTerminalKey = sessionKey
+        terminalToggleRequest &+= 1
+    }
 
     /// True when the closed-source plugin is compiled into this build.
     var isAvailable: Bool { plugin.isAvailable }

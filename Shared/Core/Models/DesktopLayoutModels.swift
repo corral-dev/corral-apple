@@ -69,6 +69,51 @@ nonisolated struct DesktopLayout: Codable, Sendable, Equatable {
         if let group = group(containing: key) { return group.pinned }
         return pinnedSessions[key] != nil
     }
+
+    /// Rewrites any provisional member, focus, or pinned session keys through
+    /// `resolveKey` so split groups stay intact across provisional → canonical promotion.
+    func canonicalized(using resolveKey: (String) -> String) -> DesktopLayout {
+        var nextGroups: [DesktopGroup] = []
+        nextGroups.reserveCapacity(groups.count)
+        var mutated = false
+        for var group in groups {
+            var seen: Set<String> = []
+            var mapped: [String] = []
+            mapped.reserveCapacity(group.members.count)
+            for member in group.members {
+                let resolved = resolveKey(member)
+                if resolved != member { mutated = true }
+                if seen.insert(resolved).inserted {
+                    mapped.append(resolved)
+                } else {
+                    mutated = true
+                }
+            }
+            let resolvedFocus = group.focus.isEmpty ? "" : resolveKey(group.focus)
+            if resolvedFocus != group.focus { mutated = true }
+            if mapped.count >= 2 {
+                group.members = mapped
+                group.focus = resolvedFocus
+                nextGroups.append(group)
+            } else {
+                mutated = true
+            }
+        }
+        var nextPinned: [String: Double] = [:]
+        nextPinned.reserveCapacity(pinnedSessions.count)
+        for (key, ts) in pinnedSessions {
+            let resolved = resolveKey(key)
+            if resolved != key { mutated = true }
+            if let existing = nextPinned[resolved] {
+                nextPinned[resolved] = min(existing, ts)
+                mutated = true
+            } else {
+                nextPinned[resolved] = ts
+            }
+        }
+        guard mutated else { return self }
+        return DesktopLayout(revision: revision, groups: nextGroups, pinnedSessions: nextPinned)
+    }
 }
 
 nonisolated struct DesktopGroup: Codable, Sendable, Equatable, Identifiable {

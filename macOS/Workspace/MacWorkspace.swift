@@ -45,6 +45,7 @@ final class MacWorkspace {
         var composerRecedes = false
         var composerFocusSerial = 0
         var scrollRequest: ChatScrollRequest?
+        var composerInsertRequest: ComposerInsertRequest?
         var latestScrollSerial = 0
         var terminalLatestSerial = 0
     }
@@ -109,6 +110,7 @@ final class MacWorkspace {
     /// Height of the split area (set by it), for a new terminal's starting grid.
     @ObservationIgnored var splitHeight: CGFloat = 0
     @ObservationIgnored private var glideSerial = 0
+    @ObservationIgnored private var searchLocateTask: Task<Void, Never>?
     private(set) var layout: DesktopLayout = .empty
     /// True while `layout` holds a cached SWR snapshot prior to the first live
     /// host `layout.watch` response for this host (allows lower revisions after host restart).
@@ -120,6 +122,8 @@ final class MacWorkspace {
         case exporting(String)
         case copied(String)
         case copiedCorralID(String)
+        case copiedPrompt(String)
+        case copiedAllPrompts(String)
         case stopping(String)
         case stopped(String)
         case stoppingBatch(Int)
@@ -128,7 +132,7 @@ final class MacWorkspace {
         var isBusy: Bool {
             switch self {
             case .exporting, .stopping, .stoppingBatch: true
-            case .copied, .copiedCorralID, .stopped, .stoppedBatch: false
+            case .copied, .copiedCorralID, .copiedPrompt, .copiedAllPrompts, .stopped, .stoppedBatch: false
             }
         }
     }
@@ -148,6 +152,8 @@ final class MacWorkspace {
     @ObservationIgnored private(set) var keyFocusSerial = 0
     /// Prompts card → scroll that pane's conversation to a prompt.
     @ObservationIgnored private(set) var scrollRequests: [String: ChatScrollRequest] = [:]
+    /// Prompts card → insert a prompt's text into that pane's composer.
+    @ObservationIgnored private(set) var composerInsertRequests: [String: ComposerInsertRequest] = [:]
     /// Prompts card's last row → return that pane to the latest position.
     @ObservationIgnored private(set) var latestScrollRequests: [String: Int] = [:]
     @ObservationIgnored private(set) var terminalLatestRequests: [String: Int] = [:]
@@ -188,9 +194,7 @@ final class MacWorkspace {
                 hostID: hostID
             )
             if let metadataStore {
-                created.onSessionMetadata = { summary, revision in
-                    metadataStore.applySessionEvent(summary, revision: revision)
-                }
+                created.bindMetadataStore(metadataStore)
             }
             #if DEBUG
             if MacSessionSwitchInspection.enabled {
@@ -252,6 +256,7 @@ final class MacWorkspace {
         cancelSplitMotion()
         keyFocusTarget = nil
         scrollRequests = [:]
+        composerInsertRequests = [:]
         latestScrollRequests = [:]
         terminalLatestRequests = [:]
         paneFrames = [:]
@@ -285,6 +290,7 @@ final class MacWorkspace {
         signal.composerRecedes = activeCount > 1 && focused != nil && focused != key && paneKeys.contains(focused!)
         signal.composerFocusSerial = composerFocusRequest(for: key)
         signal.scrollRequest = scrollRequests[key]
+        signal.composerInsertRequest = composerInsertRequests[key]
         signal.latestScrollSerial = latestScrollRequests[key] ?? 0
         signal.terminalLatestSerial = terminalLatestRequests[key] ?? 0
         paneSignals[key] = signal
@@ -379,6 +385,10 @@ final class MacWorkspace {
             let canonical = canonicalPaneKey(key)
             if canonical != key { replaceKey(key, with: canonical) }
         }
+        let resolvedLayout = layout.canonicalized(using: canonicalPaneKey)
+        if layout != resolvedLayout {
+            layout = resolvedLayout
+        }
     }
 
     private func applyNewSessionMode(to key: String) {
@@ -457,24 +467,37 @@ final class MacWorkspace {
 
     /// Search can find history outside the current list window. Resolve and
     /// retain its summary before the split area attempts to render the pane.
-    func openSearchResult(_ key: String, target: FulltextJumpTarget? = nil) async throws -> Bool {
+    /// Message location runs asynchronously after the session opens so the
+    /// search sheet dismisses immediately instead of blocking on an RPC.
+    func openSearchResult(
+        _ key: String,
+        target: FulltextJumpTarget? = nil,
+        prefetchedSession: SessionSummary? = nil
+    ) async throws -> Bool {
+        searchLocateTask?.cancel()
+        searchLocateTask = nil
         let request = UUID()
         navigation.requestID = request
-        guard let session = try await resolveNavigationSession(key), let feed,
+        guard let session = try await resolveNavigationSession(key, prefetchedSession: prefetchedSession),
+              let feed,
               navigation.requestID == request else { return false }
         feed.listStore.revealSession(session)
         open(session.key, sessions: feed.listStore.windowSessions, takeKeys: true)
         navigation.reveal(session.key)
         if let target {
-            let loaded = paneSurfaces.existingEntry(for: session.key)?.store?.visibleMessages ?? []
-            let seq = await FulltextSearchLocator.locateMessageSeq(
-                key: session.key,
-                target: target,
-                client: appModel?.client,
-                loadedMessages: loaded
-            )
-            if let seq, navigation.requestID == request {
-                scrollToPrompt("message-\(seq)", in: session.key)
+            let targetKey = session.key
+            let client = appModel?.client
+            let loaded = paneSurfaces.existingEntry(for: targetKey)?.store?.visibleMessages ?? []
+            searchLocateTask = Task { [weak self] in
+                let seq = await FulltextSearchLocator.locateMessageSeq(
+                    key: targetKey,
+                    target: target,
+                    client: client,
+                    loadedMessages: loaded
+                )
+                guard let self, !Task.isCancelled, self.navigation.requestID == request,
+                      self.focusedKey == targetKey, let seq else { return }
+                self.scrollToPrompt("message-\(seq)", in: targetKey)
             }
         }
         return true
@@ -482,7 +505,10 @@ final class MacWorkspace {
 
     /// Cached history remains navigable while disconnected. An obsolete lookup
     /// must not change another host's list, selection or history cursor.
-    func resolveNavigationSession(_ key: String) async throws -> SessionSummary? {
+    func resolveNavigationSession(
+        _ key: String,
+        prefetchedSession: SessionSummary? = nil
+    ) async throws -> SessionSummary? {
         guard let feed, !feed.listStore.isDeleted(key) else {
             throw NSError(domain: "Corral", code: 1, userInfo: [NSLocalizedDescriptionKey:
                 String(localized: "notification.unavailable")])
@@ -492,6 +518,8 @@ final class MacWorkspace {
         let session: SessionSummary
         if let cached = feed.listStore.session(for: key) {
             session = cached
+        } else if let prefetchedSession, prefetchedSession.key == key {
+            session = prefetchedSession
         } else {
             guard let client else {
                 throw NSError(domain: "Corral", code: 1, userInfo: [NSLocalizedDescriptionKey:
@@ -856,12 +884,6 @@ final class MacWorkspace {
         }
     }
 
-    func focusPane(at index: Int) {
-        guard paneKeys.indices.contains(index) else { return }
-        focus(paneKeys[index])
-        requestKeyFocus(paneKeys[index])
-    }
-
     // MARK: - Split motion
 
     /// Panes on screen in the split: the split's panes plus closed ones that
@@ -1023,6 +1045,19 @@ final class MacWorkspace {
         paneSignals[key]?.scrollRequest = request
     }
 
+    /// Insert a prompt's text into the pane's chat composer and focus it;
+    /// a terminal pane switches to chat so the composer is visible.
+    func insertIntoComposer(_ text: String, in key: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        if mode(for: key) == .terminal { setMode(.chat, for: key) }
+        focus(key)
+        requestKeyFocus(key)
+        let request = ComposerInsertRequest(text: cleaned)
+        composerInsertRequests[key] = request
+        paneSignals[key]?.composerInsertRequest = request
+    }
+
     /// The prompts card's last row: keep the current presentation and return
     /// this pane to its latest position (chat bottom, or live terminal output).
     func scrollToLatest(in key: String) {
@@ -1052,7 +1087,9 @@ final class MacWorkspace {
         if paneSignals[new] == nil, let migrated = paneSignals.removeValue(forKey: old) {
             paneSignals[new] = migrated
         }
+        var promotedPane = false
         if let index = paneKeys.firstIndex(of: old) {
+            promotedPane = true
             // The renamed pane keeps its native host; a pane already showing
             // the canonical session wins and the duplicate leaves the split.
             cancelSplitMotion()
@@ -1067,6 +1104,7 @@ final class MacWorkspace {
             if keyFocusTarget == old { keyFocusTarget = new }
         }
         if focusedKey == old { focusedKey = new }
+        if promotedPane { syncGroup() }
     }
 
     /// Only sessions form a TUI group: terminal panes stay local to the Mac.
@@ -1200,10 +1238,11 @@ final class MacWorkspace {
                 guard snapshot.revision >= layout.revision else { return }
             }
         }
-        if layout != snapshot {
-            layout = snapshot
+        let canonicalSnapshot = snapshot.canonicalized(using: canonicalPaneKey)
+        if layout != canonicalSnapshot {
+            layout = canonicalSnapshot
             if let hostID {
-                Self.saveCachedLayout(snapshot, for: hostID)
+                Self.saveCachedLayout(canonicalSnapshot, for: hostID)
             }
         }
     }
@@ -1387,6 +1426,22 @@ final class MacWorkspace {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(corralIDs.joined(separator: "\n"), forType: .string)
         showTransientFeedback(.copiedCorralID("batch"))
+    }
+
+    func copyPrompt(_ text: String, key: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cleaned, forType: .string)
+        showTransientFeedback(.copiedPrompt(canonicalPaneKey(key)))
+    }
+
+    func copyAllPrompts(_ text: String, key: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cleaned, forType: .string)
+        showTransientFeedback(.copiedAllPrompts(canonicalPaneKey(key)))
     }
 
     func exportSession(_ key: String) async {

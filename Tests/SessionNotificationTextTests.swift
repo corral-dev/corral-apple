@@ -6,6 +6,7 @@ final class SessionNotificationTextTests: XCTestCase {
         XCTAssertNotNil(SessionNotificationText.title(forKind: "waiting"))
         XCTAssertNotNil(SessionNotificationText.title(forKind: "completed"))
         XCTAssertNotNil(SessionNotificationText.title(forKind: "aborted"))
+        XCTAssertNotNil(SessionNotificationText.title(forKind: "quota_recovered"))
     }
 
     func testUnknownKindReturnsNil() {

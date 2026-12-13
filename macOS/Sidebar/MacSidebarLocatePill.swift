@@ -122,9 +122,13 @@ struct MacSessionRevealPulse: ViewModifier {
 
     @State private var opacity: Double = 0
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .overlay {
+        if !isPulsing && opacity <= 0.001 {
+            content
+        } else {
+            content
+                .overlay {
                 if opacity > 0.001 {
                     RoundedRectangle(cornerRadius: 6 * interfaceScale, style: .continuous)
                         .fill(Palette.accent.opacity(0.20 * opacity))
@@ -143,6 +147,7 @@ struct MacSessionRevealPulse: ViewModifier {
             .onAppear {
                 if isPulsing { triggerPulse() }
             }
+        }
     }
 
     private func triggerPulse() {

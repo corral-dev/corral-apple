@@ -44,14 +44,23 @@ EOF
 
 generate_project() {
   local spec="${XCODEGEN_SPEC:-}"
+  local staged_pro=0
+  local pro_overlay="$HOME/.config/corral/release/apple-pro/project.pro.yml"
   if [[ -z "$spec" ]]; then
     if [[ -f "project.pro.yml" ]]; then
+      spec="project.pro.yml"
+    elif [[ -z "${CORRAL_OPEN_SOURCE_ONLY:-}" && -f "$pro_overlay" ]]; then
+      cp "$pro_overlay" "project.pro.yml"
+      staged_pro=1
       spec="project.pro.yml"
     else
       spec="project.yml"
     fi
   fi
   xcodegen generate --spec "$spec"
+  if [[ "$staged_pro" -eq 1 ]]; then
+    rm -f "project.pro.yml"
+  fi
 }
 
 is_simulator_destination() {

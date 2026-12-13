@@ -131,6 +131,7 @@ struct MacSidebarSectionHeaderContent: View {
     var isHovered: Bool = false
     var isDocked: Bool = false
     var style: HeaderStyle = .standard
+    var statusMarker: SessionPresentation.StatusMarker? = nil
 
     var body: some View {
         Group {
@@ -157,10 +158,10 @@ struct MacSidebarSectionHeaderContent: View {
                     .overlay(Color(nsColor: .separatorColor).opacity(0.65))
             }
             .frame(maxWidth: .infinity)
-            Text(verbatim: count.formatted())
-                .font(.system(size: 11 * interfaceScale, weight: .regular).monospacedDigit())
-                .foregroundStyle(isHovered ? Palette.inkSecondary : Palette.inkTertiary)
-                .fixedSize()
+            trailingMeta(
+                countFont: .system(size: 11 * interfaceScale, weight: .regular).monospacedDigit(),
+                countColor: isHovered ? Palette.inkSecondary : Palette.inkTertiary
+            )
         }
         .frame(height: MacSidebarMetrics.sectionHeight * interfaceScale)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -184,13 +185,30 @@ struct MacSidebarSectionHeaderContent: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 6 * interfaceScale)
-            Text(verbatim: count.formatted())
-                .font(.system(size: (isDocked ? 11 : 11.5) * interfaceScale, weight: .medium).monospacedDigit())
-                .foregroundStyle(isDocked ? Palette.inkTertiary : Palette.inkSecondary)
-                .fixedSize()
+            trailingMeta(
+                countFont: .system(size: (isDocked ? 11 : 11.5) * interfaceScale, weight: .medium).monospacedDigit(),
+                countColor: isDocked ? Palette.inkTertiary : Palette.inkSecondary
+            )
         }
         .frame(height: rowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func trailingMeta(countFont: Font, countColor: Color) -> some View {
+        let dotSize: CGFloat = (isDocked ? 6.5 : 7) * interfaceScale
+        return HStack(spacing: 5 * interfaceScale) {
+            if let statusMarker {
+                Circle()
+                    .fill(Palette.statusDotColor(for: statusMarker))
+                    .frame(width: dotSize, height: dotSize)
+                    .accessibilityLabel(Text(Palette.statusDotLabel(for: statusMarker)))
+            }
+            Text(verbatim: count.formatted())
+                .font(countFont)
+                .foregroundStyle(countColor)
+                .fixedSize()
+        }
+        .fixedSize()
     }
 }
 
@@ -201,12 +219,20 @@ struct MacSidebarInlineSectionHeader: View {
     let count: Int
     let interfaceScale: CGFloat
     let style: MacSidebarSectionHeaderContent.HeaderStyle
+    var statusMarker: SessionPresentation.StatusMarker? = nil
     var separatorListWidth: CGFloat?
     let action: () -> Void
 
+    private final class WidthTracker {
+        var fullWidth: CGFloat = 0
+    }
+
     @State private var isHovered = false
+    @State private var widthTracker = WidthTracker()
+    @State private var isChevronNarrowed = false
 
     var body: some View {
+        let trailingInset: CGFloat = (isChevronNarrowed || isHovered) ? 2 : 14
         Button(action: action) {
             MacSidebarSectionHeaderContent(
                 title: title,
@@ -214,17 +240,36 @@ struct MacSidebarInlineSectionHeader: View {
                 interfaceScale: interfaceScale,
                 isHovered: isHovered,
                 isDocked: false,
-                style: style
+                style: style,
+                statusMarker: statusMarker
             )
-            // Native headers extend 14 pt beyond session content, independent of text zoom.
-            .padding(.trailing, 14)
+            // Native headers extend 14 pt beyond session content when no disclosure
+            // chevron is visible. Drop the extra inset whenever AppKit narrows the
+            // container for the chevron or the full header row is hovered.
+            .padding(.trailing, trailingInset)
+            // Keep vertical padding inside the button hit/hover region so hovering
+            // near the top edge never drops out of hover state while the chevron is shown.
+            .padding(.vertical, separatorListWidth == nil ? 0 : 7 * interfaceScale)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            isHovered = hovering
+            if isHovered != hovering { isHovered = hovering }
         }
-        // The native chevron centers on the entire header. Keep the count there too.
-        .padding(.vertical, separatorListWidth == nil ? 0 : 7 * interfaceScale)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+            guard width > 0 else { return }
+            if widthTracker.fullWidth == 0 || width > widthTracker.fullWidth {
+                widthTracker.fullWidth = width
+            }
+            let narrowed = (widthTracker.fullWidth - width) > 6
+            if isChevronNarrowed != narrowed {
+                isChevronNarrowed = narrowed
+            }
+        }
+        .onChange(of: separatorListWidth) { _, _ in
+            widthTracker.fullWidth = 0
+            if isChevronNarrowed { isChevronNarrowed = false }
+        }
         .overlay(alignment: .topLeading) {
             if let listWidth = separatorListWidth, listWidth > 0 {
                 // The chevron can narrow the header's relative container too. The
@@ -264,6 +309,7 @@ struct MacSidebarSectionDockStack: View {
                         title: title(section),
                         count: section.items.count,
                         style: Self.headerStyle(for: section.kind),
+                        statusMarker: section.headerStatusDot(surface: .stackedDock),
                         interfaceScale: interfaceScale,
                         action: { onJump(section) }
                     )
@@ -278,16 +324,14 @@ struct MacSidebarSectionDockStack: View {
     }
 
     static func headerStyle(for kind: DesktopSidebarProjection.Section.Kind) -> MacSidebarSectionHeaderContent.HeaderStyle {
-        switch kind {
-        case .smartGroup, .smartStagingNew, .smartPinnedActive, .smartFallback: .smart
-        case .pinned, .bucket: .standard
-        }
+        kind.isSmartSection ? .smart : .standard
     }
 
     private struct DockRow: View {
         let title: String
         let count: Int
         var style: MacSidebarSectionHeaderContent.HeaderStyle = .standard
+        var statusMarker: SessionPresentation.StatusMarker? = nil
         let interfaceScale: CGFloat
         let action: () -> Void
 
@@ -301,7 +345,8 @@ struct MacSidebarSectionDockStack: View {
                     interfaceScale: interfaceScale,
                     isHovered: isHovered,
                     isDocked: true,
-                    style: style
+                    style: style,
+                    statusMarker: statusMarker
                 )
                 .padding(.leading, Space.md * interfaceScale)
                 .padding(.trailing, 14)
@@ -324,7 +369,7 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
         let isPinned: Bool
         let isToday: Bool
         let isExpanded: Bool
-        let itemCount: Int
+        let hasPreviewControl: Bool
         let displayItemKeys: [String]
     }
 
@@ -345,22 +390,25 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
 
     func updateNSView(_ nsView: ObserverHostView, context: Context) {
         let coord = context.coordinator
-        let changed = coord.descriptors != descriptors
-            || coord.rowHeight != rowHeight
+        let structureChanged = coord.descriptors != descriptors
+        let changed = structureChanged || coord.rowHeight != rowHeight
             || coord.focusedSessionKey != focusedSessionKey
             || coord.hasFocusedSession != hasFocusedSession
         coord.hostView = nsView
-        coord.descriptors = descriptors
+        if structureChanged {
+            coord.descriptors = descriptors
+            coord.invalidateRows()
+            state.orderedSectionIDs = descriptors.map(\.id)
+        }
         coord.rowHeight = rowHeight
         coord.focusedSessionKey = focusedSessionKey
         coord.hasFocusedSession = hasFocusedSession
-        state.orderedSectionIDs = descriptors.map(\.id)
         state.rowHeight = rowHeight
         coord.attachIfNeeded(from: nsView)
-        coord.scheduleRecompute()
-        if changed {
-            coord.scheduleSettledRecompute()
+        if changed || state.pendingScrollTarget != nil || state.pendingSessionScrollKey != nil {
+            coord.scheduleRecompute()
         }
+        if structureChanged { coord.scheduleSettledRecompute() }
     }
 
     static func dismantleNSView(_ nsView: ObserverHostView, coordinator: Coordinator) {
@@ -392,6 +440,16 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
         private weak var observedScroll: NSScrollView?
         private var recomputePending = false
         private var attachRetryCount = 0
+        private var settledWork: DispatchWorkItem?
+        private var indexedRowCount = -1
+        private var headerRows: [Int] = []
+
+        func invalidateRows() {
+            indexedRowCount = -1
+            headerRows.removeAll(keepingCapacity: true)
+            state.sectionRowIndices = [:]
+            state.sessionRowIndices = [:]
+        }
 
         init(state: MacSidebarSectionDockState) {
             self.state = state
@@ -441,6 +499,9 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
 
         func detach() {
             NotificationCenter.default.removeObserver(self)
+            settledWork?.cancel()
+            settledWork = nil
+            invalidateRows()
             observedClip = nil
             observedOutline = nil
             observedScroll = nil
@@ -453,6 +514,7 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
         }
 
         @objc private func handleLayoutChanged(_ notification: Notification) {
+            if notification.name != NSView.frameDidChangeNotification { invalidateRows() }
             scheduleRecompute()
             scheduleSettledRecompute()
         }
@@ -468,9 +530,14 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
         }
 
         func scheduleSettledRecompute() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            settledWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                // SwiftUI can replace rows without changing their total count.
+                self?.invalidateRows()
                 self?.recomputeNow()
             }
+            settledWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
         }
 
         private func resolveSectionRows(in outline: NSOutlineView) -> [Int]? {
@@ -507,7 +574,8 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
             for desc in descriptors {
                 guard cursor < rowCount else { return nil }
                 computed.append(cursor)
-                cursor += 1 + (desc.isExpanded ? desc.itemCount : 0)
+                cursor += 1
+                if desc.isExpanded { cursor += desc.displayItemKeys.count + (desc.hasPreviewControl ? 1 : 0) }
             }
             if cursor == rowCount {
                 return computed
@@ -536,18 +604,33 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
                 }
                 return
             }
-            guard let sectionRows = resolveSectionRows(in: outline) else { return }
-
+            // The row identities are stable across bounds changes. Geometry is not:
+            // read current header rects on every scroll, including animated reflow.
+            let rowCount = outline.numberOfRows
+            if indexedRowCount != rowCount {
+                guard let rows = resolveSectionRows(in: outline) else { return }
+                var headers: [String: Int] = [:]
+                var sessions: [String: Int] = [:]
+                for (idx, desc) in descriptors.enumerated() {
+                    let row = rows[idx]
+                    headers[desc.id] = row
+                    let end = idx + 1 < rows.count ? rows[idx + 1] : rowCount
+                    if desc.isExpanded {
+                        for (offset, key) in desc.displayItemKeys.enumerated() {
+                            guard row + 1 + offset < end else { break }
+                            sessions[key] = row + 1 + offset
+                        }
+                    }
+                }
+                headerRows = rows
+                indexedRowCount = rowCount
+                state.sectionRowIndices = headers
+                state.sessionRowIndices = sessions
+            }
             var metrics: [DesktopSidebarSectionDock.SectionMetrics] = []
             metrics.reserveCapacity(descriptors.count)
-            var rowMap: [String: Int] = [:]
-            rowMap.reserveCapacity(descriptors.count)
-            var sessionMap: [String: Int] = [:]
-            let rowCount = outline.numberOfRows
             for (idx, desc) in descriptors.enumerated() {
-                let row = sectionRows[idx]
-                rowMap[desc.id] = row
-                let rect = outline.rect(ofRow: row)
+                let rect = outline.rect(ofRow: headerRows[idx])
                 metrics.append(.init(
                     id: desc.id,
                     isPinned: desc.isPinned,
@@ -555,19 +638,9 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
                     minY: Double(rect.minY),
                     maxY: Double(rect.maxY)
                 ))
-                if desc.isExpanded {
-                    for (itemIdx, key) in desc.displayItemKeys.enumerated() {
-                        let candidateRow = row + 1 + itemIdx
-                        if candidateRow < rowCount {
-                            sessionMap[key] = candidateRow
-                        }
-                    }
-                }
             }
-            state.sectionRowIndices = rowMap
-            state.sessionRowIndices = sessionMap
-
-            if let pending = state.pendingScrollTarget, rowMap[pending] != nil {
+            let sessionMap = state.sessionRowIndices
+            if let pending = state.pendingScrollTarget, state.sectionRowIndices[pending] != nil {
                 state.scrollToSection(pending)
             }
             if let pendingSession = state.pendingSessionScrollKey, sessionMap[pendingSession] != nil {

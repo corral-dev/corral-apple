@@ -10,7 +10,7 @@ Run (no Xcode / simulator needed):
     python3 scripts/check_localizations.py
 
 Checks: every localization key referenced from Swift source must exist in
-Localizable.xcstrings with non-empty `en` and `zh-Hans` values.
+Localizable.xcstrings with non-empty `en`, `zh-Hans`, and `ja` values.
 Exit 0 = covered, exit 1 = missing entries (listed with file:line).
 """
 
@@ -129,7 +129,7 @@ def load_catalog(path: Path) -> dict[str, dict[str, str]]:
     for key, entry in data.get("strings", {}).items():
         locs = entry.get("localizations", {})
         catalog[key] = {
-            lang: lang_value(locs.get(lang, {})) for lang in ("en", "zh-Hans")
+            lang: lang_value(locs.get(lang, {})) for lang in ("en", "zh-Hans", "ja")
         }
     return catalog
 
@@ -196,7 +196,7 @@ def main() -> int:
                 rel = swift_file
             if entry is None:
                 problems.append(f"missing key {key}  (used at {rel}:{lineno})")
-            elif not entry["en"].strip() or not entry["zh-Hans"].strip():
+            elif not entry["en"].strip() or not entry["zh-Hans"].strip() or not entry["ja"].strip():
                 problems.append(
                     f"empty translation {key}  (used at {rel}:{lineno})"
                 )
@@ -205,9 +205,9 @@ def main() -> int:
         print(f"checked {checked} key usages, {len(problems)} problem(s):")
         for problem in sorted(set(problems)):
             print(f"  {problem}")
-        print("Add the keys (en + zh-Hans) to Shared/Resources/Localizable.xcstrings.")
+        print("Add the keys (en + zh-Hans + ja) to Shared/Resources/Localizable.xcstrings.")
         return 1
-    print(f"checked {checked} key usages -- all present (en + zh-Hans).")
+    print(f"checked {checked} key usages -- all present (en + zh-Hans + ja).")
     return 0
 
 

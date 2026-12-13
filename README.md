@@ -5,7 +5,7 @@
 <p align="center"><strong>Keep your coding agents moving, wherever you are.</strong></p>
 <p align="center">
   Native Apple clients for <a href="https://github.com/corral-dev/corral-tui">Corral</a>.<br>
-  Switch between rich Markdown chat and live Metal agent terminals, jump straight to any turn via Your Prompts, inspect multi-step workflow graphs, monitor account quotas, and answer prompts from your phone.
+  Organize active work across repos and runtimes with Smart Session Lists, switch between rich Markdown chat and live Metal agent terminals, jump straight to any turn via Your Prompts, inspect multi-step workflow graphs, monitor account quotas, and answer prompts from your phone.
 </p>
 
 <p align="center">
@@ -27,6 +27,21 @@
 ## Features
 
 <table>
+<tr>
+<td width="46%" valign="middle">
+
+### Smart Session Lists & Dynamic Work Domains
+
+Stop hunting through flat chronological histories when juggling parallel sprints. Enable **Smart** in the sidebar to group active sessions semantically by work domain across repositories and all six assistants—powered by the host's `smartlist` plugin. **Dynamic Domain Area** automatically splits busy workstreams (`>= 9` sessions) into focused sub-topics and collapses quiet ones back together, while a 36-hour live focus window with 14-day dormant memory keeps stale noise out of sight and offline SWR caching switches instantly on Mac and iPhone.
+
+</td>
+<td width="54%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-smartlist-dark.png">
+    <img src="docs/screenshots/mac-smartlist-light.png" alt="Corral for Mac Smart Session List grouping related Claude Code, Codex, and Pi sessions across repositories into semantic work domains" width="100%">
+  </picture>
+</td>
+</tr>
 <tr>
 <td width="46%" valign="middle">
 

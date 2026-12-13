@@ -12,6 +12,8 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
     var aborted = true { didSet { savePreferences() } }
     /// Retryable failures: off by default, matching the phone's opt-in.
     var transient = false { didSet { savePreferences() } }
+    var quotaRecovered = true { didSet { savePreferences() } }
+    var openQuotasRequest = 0
     private(set) var authorization: UNAuthorizationStatus = .notDetermined
     var failure: String?
     private(set) var pendingOpen = PendingNotificationOpen()
@@ -24,7 +26,7 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var ledger = NotificationLedger()
     @ObservationIgnored private var ledgerLoaded = false
     @ObservationIgnored private var ledgerLoadTask: Task<NotificationLedger?, Never>?
-    @ObservationIgnored private let ledgerWriter = DispatchQueue(label: "com.x0c.corral.notification-ledger", qos: .utility)
+    @ObservationIgnored private let ledgerWriter = DispatchQueue(label: "com.caozc.corral.notification-ledger", qos: .utility)
     @ObservationIgnored private let center = UNUserNotificationCenter.current()
     @ObservationIgnored private lazy var ledgerURL: URL = AppStorageLocation.appDirectory.appendingPathComponent("notification-ledger.json", isDirectory: false)
     @ObservationIgnored private lazy var preferencesURL: URL = AppStorageLocation.appDirectory.appendingPathComponent("notifications.json", isDirectory: false)
@@ -38,6 +40,7 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
             completed = values["completed"] ?? true
             aborted = values["aborted"] ?? true
             transient = values["transient"] ?? false
+            quotaRecovered = values["quota_recovered"] ?? true
         }
     }
 
@@ -213,12 +216,15 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         guard enabled, let kind = SessionNotificationKind(rawValue: rawKind),
               (kind != .waiting || waiting), (kind != .completed || completed),
               (kind != .aborted || aborted), (kind != .transient || transient),
+              (kind != .quotaRecovered || quotaRecovered),
               model?.hosts.contains(where: { $0.hostID == hostID }) == true,
               let id = kind.identity(hostID: hostID, session: session) else { return }
         await ensureLedgerLoaded()
         guard !ledger.contains(id), inFlight.insert(id).inserted else { return }
         defer { inFlight.remove(id) }
-        await refreshAuthorization()
+        if authorization != .authorized && authorization != .provisional {
+            await refreshAuthorization()
+        }
         guard enabled, authorization == .authorized || authorization == .provisional else { return }
         let content = UNMutableNotificationContent()
         guard let title = SessionNotificationText.title(forKind: kind.rawValue) else { return }
@@ -243,6 +249,7 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
                 try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             }
         } catch {
+            await refreshAuthorization()
             failure = String(localized: "settings.notifications.registration_failed")
         }
     }
@@ -270,7 +277,7 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         do {
             let values = [
                 "enabled": enabled, "waiting": waiting, "completed": completed,
-                "aborted": aborted, "transient": transient,
+                "aborted": aborted, "transient": transient, "quota_recovered": quotaRecovered,
             ]
             let data = try JSONEncoder().encode(values)
             let url = preferencesURL
@@ -297,6 +304,11 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
     func resolvePending(feed: HostSessionFeed, workspace: MacWorkspace) async {
         guard let request = pendingOpen.request, request.hostID == feed.host.hostID,
               workspace.hostID == request.hostID else { return }
+        if request.sessionKey.hasPrefix("quotas:") {
+            pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
+            openQuotasRequest &+= 1
+            return
+        }
         let ticket = pendingOpen.ticket
         feed.loadCacheIfNeeded()
         // Open cached sessions immediately without waiting for network reconnect.

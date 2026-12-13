@@ -544,6 +544,7 @@ private struct MarkdownFilePageView: View {
                     ref: embedded.ref
                 )
                 let cachedBitmap = isTapped ? bitmap : MarkdownImageCache.memory.object(forKey: memKey as NSString)
+                let cachedAnimated = MarkdownImageCache.animatedMemory.object(forKey: memKey as NSString) as Data?
                 let cachedURL = isTapped
                     ? previewURL
                     : (weakLoader?.cachedEmbeddedFile(seq: seq, via: via, ref: embedded.ref)?.localURL
@@ -554,14 +555,14 @@ private struct MarkdownFilePageView: View {
                     loaderClosure = nil
                 } else {
                     loaderClosure = {
-                        if case .loaded(let img, let url) = await MarkdownImageCache.resolveEmbeddedImage(
+                        if case .loaded(let img, let url, let anim) = await MarkdownImageCache.resolveEmbeddedImage(
                             ref: ref,
                             seq: seq,
                             via: via,
                             documentDirectory: docDir,
                             loader: weakLoader
                         ) {
-                            return FloatingImagePreviewItem.LoadedPayload(image: img, fileURL: url)
+                            return FloatingImagePreviewItem.LoadedPayload(image: img, fileURL: url, animatedData: anim)
                         }
                         return nil
                     }
@@ -571,6 +572,7 @@ private struct MarkdownFilePageView: View {
                     title: embedded.displayName,
                     initialImage: cachedBitmap,
                     fileURL: cachedURL,
+                    animatedData: cachedAnimated,
                     loadFull: loaderClosure
                 )
             }
@@ -1242,6 +1244,13 @@ private enum MarkdownImageCache {
         return cache
     }()
 
+    static let animatedMemory: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 16
+        return cache
+    }()
+
     nonisolated static let maxDecodedPixels = 2048
     static let maxRemoteBytes = 20 * 1024 * 1024
 
@@ -1326,7 +1335,7 @@ private enum MarkdownImageCache {
     }
 
     enum ResolveOutcome {
-        case loaded(PlatformImage, URL?)
+        case loaded(PlatformImage, URL?, Data?)
         case failed(retryable: Bool)
         case cancelled
     }
@@ -1342,22 +1351,27 @@ private enum MarkdownImageCache {
         if let hit = memory.object(forKey: memKey as NSString) {
             let previewURL = loader?.cachedEmbeddedFile(seq: seq, via: via, ref: rawRef)?.localURL
                 ?? cachedLocalPreviewURL(for: rawRef, relativeTo: documentDirectory)
-            return .loaded(hit, previewURL)
+            let anim = animatedMemory.object(forKey: memKey as NSString) as Data?
+            return .loaded(hit, previewURL, anim)
         }
 
         let ref = rawRef.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ref.isEmpty else { return .failed(retryable: false) }
 
         if ref.lowercased().hasPrefix("data:") {
-            let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-                guard let data = decodeDataURI(ref) else { return nil }
-                return decodeCGImage(data)
+            let (cgImage, animData): (CGImage?, Data?) = await Task.detached(priority: .userInitiated) {
+                guard let data = decodeDataURI(ref) else { return (nil, nil) }
+                let anim: Data? = AnimatedImageData.isAnimated(data) ? data : nil
+                return (decodeCGImage(data), anim)
             }.value
             guard !Task.isCancelled else { return .cancelled }
             if let cgImage {
                 let decoded = PlatformImage(corralCGImage: cgImage)
                 memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
-                return .loaded(decoded, nil)
+                if let animData {
+                    animatedMemory.setObject(animData as NSData, forKey: memKey as NSString, cost: animData.count)
+                }
+                return .loaded(decoded, nil, animData)
             }
             return .failed(retryable: false)
         }
@@ -1369,8 +1383,12 @@ private enum MarkdownImageCache {
             if let existing = try? Data(contentsOf: diskURL),
                let cgImage = await Task.detached(priority: .userInitiated, operation: { decodeCGImage(existing) }).value {
                 let decoded = PlatformImage(corralCGImage: cgImage)
+                let animData: Data? = AnimatedImageData.isAnimated(existing) ? existing : nil
                 memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
-                return .loaded(decoded, diskURL)
+                if let animData {
+                    animatedMemory.setObject(animData as NSData, forKey: memKey as NSString, cost: animData.count)
+                }
+                return .loaded(decoded, diskURL, animData)
             }
             do {
                 var request = URLRequest(url: url)
@@ -1383,8 +1401,9 @@ private enum MarkdownImageCache {
                 guard !data.isEmpty, data.count <= maxRemoteBytes else {
                     return .failed(retryable: false)
                 }
-                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-                    decodeCGImage(data)
+                let (cgImage, animData): (CGImage?, Data?) = await Task.detached(priority: .userInitiated) {
+                    let anim: Data? = AnimatedImageData.isAnimated(data) ? data : nil
+                    return (decodeCGImage(data), anim)
                 }.value
                 guard !Task.isCancelled else { return .cancelled }
                 if let cgImage {
@@ -1398,7 +1417,10 @@ private enum MarkdownImageCache {
                     try? data.write(to: savedURL, options: .atomic)
                     try? data.write(to: diskURL, options: .atomic)
                     memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
-                    return .loaded(decoded, savedURL)
+                    if let animData {
+                        animatedMemory.setObject(animData as NSData, forKey: memKey as NSString, cost: animData.count)
+                    }
+                    return .loaded(decoded, savedURL, animData)
                 }
                 return .failed(retryable: false)
             } catch is CancellationError {
@@ -1413,15 +1435,19 @@ private enum MarkdownImageCache {
                 let loaded = try await loader.loadEmbeddedFile(seq: seq, via: via, ref: ref)
                 guard !Task.isCancelled else { return .cancelled }
                 let localURL = loaded.localURL
-                let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-                    guard let data = try? Data(contentsOf: localURL) else { return nil }
-                    return decodeCGImage(data)
+                let (cgImage, animData): (CGImage?, Data?) = await Task.detached(priority: .userInitiated) {
+                    guard let data = try? Data(contentsOf: localURL) else { return (nil, nil) }
+                    let anim: Data? = AnimatedImageData.isAnimated(data) ? data : nil
+                    return (decodeCGImage(data), anim)
                 }.value
                 guard !Task.isCancelled else { return .cancelled }
                 if let cgImage {
                     let decoded = PlatformImage(corralCGImage: cgImage)
                     memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
-                    return .loaded(decoded, localURL)
+                    if let animData {
+                        animatedMemory.setObject(animData as NSData, forKey: memKey as NSString, cost: animData.count)
+                    }
+                    return .loaded(decoded, localURL, animData)
                 }
                 return .failed(retryable: false)
             } catch is CancellationError {
@@ -1436,15 +1462,19 @@ private enum MarkdownImageCache {
         guard let localURL = resolveLocalURL(ref: ref, relativeTo: documentDirectory) else {
             return .failed(retryable: false)
         }
-        let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: localURL) else { return nil }
-            return decodeCGImage(data)
+        let (cgImage, animData): (CGImage?, Data?) = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: localURL) else { return (nil, nil) }
+            let anim: Data? = AnimatedImageData.isAnimated(data) ? data : nil
+            return (decodeCGImage(data), anim)
         }.value
         guard !Task.isCancelled else { return .cancelled }
         if let cgImage {
             let decoded = PlatformImage(corralCGImage: cgImage)
             memory.setObject(decoded, forKey: memKey as NSString, cost: cost(of: decoded))
-            return .loaded(decoded, localURL)
+            if let animData {
+                animatedMemory.setObject(animData as NSData, forKey: memKey as NSString, cost: animData.count)
+            }
+            return .loaded(decoded, localURL, animData)
         }
         return .failed(retryable: false)
     }
@@ -1466,7 +1496,7 @@ private struct MarkdownImageBlockView: View {
 
     private enum LoadPhase {
         case loading
-        case loaded(PlatformImage, URL?)
+        case loaded(PlatformImage, URL?, Data?)
         case failed(retryable: Bool)
     }
 
@@ -1498,7 +1528,8 @@ private struct MarkdownImageBlockView: View {
         if let hit = MarkdownImageCache.memory.object(forKey: memKey as NSString) {
             let cachedURL = loader?.cachedEmbeddedFile(seq: seq, via: via, ref: image.ref)?.localURL
                 ?? MarkdownImageCache.cachedLocalPreviewURL(for: image.ref, relativeTo: documentDirectory)
-            _phase = State(initialValue: .loaded(hit, cachedURL))
+            let cachedAnim = MarkdownImageCache.animatedMemory.object(forKey: memKey as NSString) as Data?
+            _phase = State(initialValue: .loaded(hit, cachedURL, cachedAnim))
         } else {
             _phase = State(initialValue: .loading)
         }
@@ -1521,17 +1552,33 @@ private struct MarkdownImageBlockView: View {
                     )
                     .accessibilityLabel(Text("chat.image.loading"))
 
-            case .loaded(let bitmap, let previewURL):
+            case .loaded(let bitmap, let previewURL, let animatedData):
                 let naturalWidth = naturalPointWidth(for: bitmap)
-                let rendered = Image(platformImage: bitmap)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: naturalWidth, maxHeight: 440 * interfaceScale, alignment: .leading)
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                    )
+                let naturalHeight = naturalPointHeight(for: bitmap, fittedWidth: naturalWidth)
+                let rendered = Group {
+                    if let animatedData {
+                        AnimatedPlatformImageView(
+                            animatedData: animatedData,
+                            fallbackImage: bitmap,
+                            maxPixelSize: 1024
+                        )
+                        .aspectRatio(
+                            max(bitmap.size.width, 1) / max(bitmap.size.height, 1),
+                            contentMode: .fit
+                        )
+                        .frame(maxWidth: naturalWidth, maxHeight: min(naturalHeight, 440 * interfaceScale), alignment: .leading)
+                    } else {
+                        Image(platformImage: bitmap)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: naturalWidth, maxHeight: 440 * interfaceScale, alignment: .leading)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
 
                 if let linkURL = image.linkURL, let action = linkHandler(linkURL) {
                     Button(action: action) {
@@ -1623,6 +1670,12 @@ private struct MarkdownImageBlockView: View {
         return max(32, (pixelWidth / divisor).rounded())
     }
 
+    private func naturalPointHeight(for bitmap: PlatformImage, fittedWidth: CGFloat) -> CGFloat {
+        let w = max(bitmap.size.width, 1)
+        let h = max(bitmap.size.height, 1)
+        return max(32, (fittedWidth * (h / w)).rounded())
+    }
+
     private func loadImage() async {
         switch await MarkdownImageCache.resolveEmbeddedImage(
             ref: image.ref,
@@ -1631,8 +1684,8 @@ private struct MarkdownImageBlockView: View {
             documentDirectory: documentDirectory,
             loader: loader
         ) {
-        case .loaded(let bitmap, let url):
-            phase = .loaded(bitmap, url)
+        case .loaded(let bitmap, let url, let anim):
+            phase = .loaded(bitmap, url, anim)
         case .failed(let retryable):
             phase = .failed(retryable: retryable)
         case .cancelled:

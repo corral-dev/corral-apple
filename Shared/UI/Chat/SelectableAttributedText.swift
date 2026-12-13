@@ -8,6 +8,7 @@ import QuartzCore
 private final class EdgeFadeTextView: UITextView {
     private static let fadeLength: CGFloat = 28
     private var fadeMask: CAGradientLayer?
+    private var animatedAttachmentOverlays: [String: AnimatedGIFUIImageView] = [:]
     /// Original markdown source for Copy. When set, Copy puts this instead of
     /// the rendered plain text so a selection pastes as markdown.
     var sourceMarkdown: String?
@@ -69,11 +70,78 @@ private final class EdgeFadeTextView: UITextView {
             let maximum = max(0, contentSize.height - bounds.height)
             setContentOffset(CGPoint(x: contentOffset.x, y: min(maximum, max(0, rect.minY - anchor.offset))), animated: false)
         }
+        syncAnimatedAttachmentOverlays()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncAnimatedAttachmentOverlays()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         refreshEdgeFade()
+        syncAnimatedAttachmentOverlays()
+    }
+
+    private func syncAnimatedAttachmentOverlays() {
+        guard let text = attributedText, text.length > 0 else {
+            if !animatedAttachmentOverlays.isEmpty {
+                for view in animatedAttachmentOverlays.values {
+                    view.clearAnimatedData()
+                    view.removeFromSuperview()
+                }
+                animatedAttachmentOverlays.removeAll()
+            }
+            return
+        }
+        var animatedRuns: [(key: String, range: NSRange, attachment: ChatImageAttachment, data: Data)] = []
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let attachment = value as? ChatImageAttachment, let data = attachment.animatedData {
+                animatedRuns.append(("\(range.location)|\(attachment.ref)", range, attachment, data))
+            }
+        }
+        if animatedRuns.isEmpty {
+            if !animatedAttachmentOverlays.isEmpty {
+                for view in animatedAttachmentOverlays.values {
+                    view.clearAnimatedData()
+                    view.removeFromSuperview()
+                }
+                animatedAttachmentOverlays.removeAll()
+            }
+            return
+        }
+        layoutManager.ensureLayout(for: textContainer)
+        var activeKeys = Set<String>()
+        for entry in animatedRuns {
+            activeKeys.insert(entry.key)
+            let glyphRange = layoutManager.glyphRange(forCharacterRange: entry.range, actualCharacterRange: nil)
+            guard glyphRange.length > 0 else { continue }
+            var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+            rect.origin.x += textContainerInset.left
+            rect.origin.y += textContainerInset.top
+            guard rect.width > 1, rect.height > 1 else { continue }
+            let overlay: AnimatedGIFUIImageView
+            if let existing = animatedAttachmentOverlays[entry.key] {
+                overlay = existing
+            } else {
+                overlay = AnimatedGIFUIImageView(frame: rect)
+                overlay.contentMode = .scaleAspectFit
+                overlay.clipsToBounds = true
+                overlay.isUserInteractionEnabled = false
+                addSubview(overlay)
+                animatedAttachmentOverlays[entry.key] = overlay
+            }
+            if overlay.frame != rect {
+                overlay.frame = rect
+            }
+            overlay.setAnimatedData(entry.data, fallback: entry.attachment.image, maxPixelSize: 640)
+        }
+        for (key, view) in animatedAttachmentOverlays where !activeKeys.contains(key) {
+            view.clearAnimatedData()
+            view.removeFromSuperview()
+            animatedAttachmentOverlays.removeValue(forKey: key)
+        }
     }
 
     func refreshEdgeFade() {
@@ -653,6 +721,7 @@ private struct MacSelectableTextView: NSViewRepresentable {
         var source: Source?
         var converted: NSAttributedString?
         lazy var standaloneEngine = MacSingleTextEngine()
+        var standaloneView: MacDirectMessageTextView?
         /// Keep the chosen native text network alive through representable updates.
         var textStorage: NSTextStorage?
     }
@@ -671,15 +740,7 @@ private struct MacSelectableTextView: NSViewRepresentable {
     /// rows keep the fading scroll container.
     private var usesScrollWrapper: Bool { maxHeight != nil }
 
-    private func makeConfiguredTextView(coordinator: Coordinator) -> NSTextView {
-        let textView: NSTextView
-        if !usesScrollWrapper, let selectionID, let existing = document?.textView(for: selectionID) {
-            textView = existing
-        } else if usesScrollWrapper {
-            textView = MacMessageTextView(frame: .zero, textContainer: coordinator.standaloneEngine.container)
-        } else {
-            textView = MacDirectMessageTextView(frame: .zero, textContainer: coordinator.standaloneEngine.container)
-        }
+    private func configureStaticAttributes(on textView: NSTextView) {
         // These flags are shared across the message text view. Reassigning them
         // needlessly on reuse can trigger layout work even when already set.
         if textView.isEditable { textView.isEditable = false }
@@ -706,6 +767,27 @@ private struct MacSelectableTextView: NSViewRepresentable {
         if textView.isAutomaticDashSubstitutionEnabled { textView.isAutomaticDashSubstitutionEnabled = false }
         if textView.isAutomaticTextReplacementEnabled { textView.isAutomaticTextReplacementEnabled = false }
         if textView.isIncrementalSearchingEnabled { textView.isIncrementalSearchingEnabled = false }
+    }
+
+    private func standaloneDirectTextView(coordinator: Coordinator) -> MacDirectMessageTextView {
+        if let existing = coordinator.standaloneView {
+            return existing
+        }
+        let created = MacDirectMessageTextView(frame: .zero, textContainer: coordinator.standaloneEngine.container)
+        coordinator.standaloneView = created
+        return created
+    }
+
+    private func makeConfiguredTextView(coordinator: Coordinator) -> NSTextView {
+        let textView: NSTextView
+        if !usesScrollWrapper, let selectionID, let existing = document?.textView(for: selectionID) {
+            textView = existing
+        } else if usesScrollWrapper {
+            textView = MacMessageTextView(frame: .zero, textContainer: coordinator.standaloneEngine.container)
+        } else {
+            textView = standaloneDirectTextView(coordinator: coordinator)
+        }
+        configureStaticAttributes(on: textView)
         return textView
     }
 
@@ -732,6 +814,7 @@ private struct MacSelectableTextView: NSViewRepresentable {
         #endif
         guard usesScrollWrapper else {
             let mount = MacMessageTextMount()
+            bindRecovery(on: mount, coordinator: context.coordinator)
             #if DEBUG
             macAttr(&MacFirstScrollAttribution.attachMs) { mount.attach(textView) }
             macAttr(&MacFirstScrollAttribution.applyMs) {
@@ -766,13 +849,53 @@ private struct MacSelectableTextView: NSViewRepresentable {
         if let scroll = nsView as? FadingTextScrollView {
             guard let textView = scroll.documentView as? NSTextView else { return }
             apply(to: textView, scroll: scroll, coordinator: context.coordinator)
-        } else if let mount = nsView as? MacMessageTextMount,
-                  let textView = mount.textView, textView.superview === mount {
-            apply(to: textView, scroll: nil, coordinator: context.coordinator)
+        } else if let mount = nsView as? MacMessageTextMount {
+            bindRecovery(on: mount, coordinator: context.coordinator)
+            // Re-attach when a document block becomes ready after initial mount
+            // or when another cell detached this mount's text view; otherwise a
+            // fallback row stays blank while `sizeThatFits` reports full height.
+            let targetView: NSTextView
+            if let selectionID, let docView = document?.textView(for: selectionID) {
+                context.coordinator.textStorage = document?.storage(for: selectionID)
+                targetView = docView
+            } else {
+                context.coordinator.textStorage = context.coordinator.standaloneEngine.storage
+                targetView = standaloneDirectTextView(coordinator: context.coordinator)
+            }
+            if mount.textView !== targetView || targetView.superview !== mount {
+                configureStaticAttributes(on: targetView)
+                mount.attach(targetView)
+            }
+            apply(to: targetView, scroll: nil, coordinator: context.coordinator)
         }
         #if DEBUG
         MacFirstScrollAttribution.updateMs += Double(DispatchTime.now().uptimeNanoseconds - updateStart) / 1_000_000
         #endif
+    }
+
+    private func bindRecovery(on mount: MacMessageTextMount, coordinator: Coordinator) {
+        // Drop the strong reference to `document` from the captured template so
+        // `mount -> closure -> document -> textView -> superview(mount)` never cycles.
+        var template = self
+        template.document = nil
+        let doc = document
+        let selID = selectionID
+        mount.onNeedsAttachment = { [weak doc, weak coordinator] in
+            guard let coordinator else { return nil }
+            var live = template
+            live.document = doc
+            let target: NSTextView
+            if let selID, let docView = doc?.textView(for: selID) {
+                coordinator.textStorage = doc?.storage(for: selID)
+                target = docView
+            } else {
+                coordinator.textStorage = coordinator.standaloneEngine.storage
+                target = live.standaloneDirectTextView(coordinator: coordinator)
+            }
+            live.configureStaticAttributes(on: target)
+            live.apply(to: target, scroll: nil, coordinator: coordinator)
+            return target
+        }
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -785,6 +908,7 @@ private struct MacSelectableTextView: NSViewRepresentable {
                 MacConversationTextDocument.retireTextView(view)
             }
         } else if let mount = nsView as? MacMessageTextMount {
+            mount.onNeedsAttachment = nil
             mount.releaseTextView()
         }
         coordinator.textStorage = nil
@@ -836,7 +960,10 @@ private struct MacSelectableTextView: NSViewRepresentable {
     }
 
     private func apply(to textView: NSTextView, scroll: FadingTextScrollView?, coordinator: Coordinator) {
-        let managedByDocument = !usesScrollWrapper && selectionID != nil && document?.container(for: selectionID!) != nil
+        // Gate standalone storage updates by the mounted text view's actual
+        // container, never merely by whether the document owns a block.
+        let managedByDocument = !usesScrollWrapper && selectionID != nil
+            && textView.textContainer === document?.container(for: selectionID!)
         if !managedByDocument {
             let ns = converted(coordinator)
             if coordinator.appliedText !== ns {
@@ -1013,6 +1140,24 @@ extension EnvironmentValues {
     /// Project directory of the session a conversation belongs to (Mac panes);
     /// relative path mentions resolve against it.
     @Entry var chatWorkingDirectory: String? = nil
+
+    /// Revision counter bumped by `MacConversationTextSelection` whenever
+    /// `MacConversationTextDocument.update` changes blocks or style, ensuring
+    /// SwiftUI invalidates `MacConversationTable` even when `rows` are unchanged.
+    @Entry var macConversationDocumentRevision: UInt64 = 0
+
+    /// Single-owner hover state shared by `MacConversationTable` with fallback
+    /// SwiftUI message rows so at most one message ever shows a copy icon.
+    @Entry var macConversationHoverState: MacConversationHoverState? = nil
+}
+
+/// Per-table hover bridge for rare SwiftUI fallback message rows (`RowCell`).
+/// Mutated only when a fallback row enters or leaves hover, so pure-AppKit
+/// `MacMessageRowCell` hover transitions emit zero SwiftUI observations.
+@MainActor
+@Observable
+final class MacConversationHoverState {
+    var hoveredFallbackSeq: Int?
 }
 
 struct MacConversationTextSelection: ViewModifier {
@@ -1061,6 +1206,7 @@ struct MacConversationTextSelection: ViewModifier {
         }
         return content
             .environment(\.macConversationTextDocument, document)
+            .environment(\.macConversationDocumentRevision, document.layoutRevision)
             .id(identity)
     }
 }

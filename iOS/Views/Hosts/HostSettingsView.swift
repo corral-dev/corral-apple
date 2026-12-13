@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 import UserNotifications
 
 struct HostSettingsView: View {
@@ -10,33 +11,47 @@ struct HostSettingsView: View {
     let host: HostInfo
     @State private var confirmUnpair = false
     @State private var fingerprint = ""
+    @State private var copiedFingerprint = false
     @State private var customName = ""
     @State private var customNameSaved = ""
+    @State private var didLoadCustomName = false
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
-    @State private var notificationPreferences = CompletionNotificationPreferences.shared
     @State private var hapticScope = HapticScope()
+
 
     var body: some View {
         Form {
-            Section("settings.display") {
-                Picker("settings.language", selection: Bindable(appModel).appLanguage) {
-                    ForEach(AppLanguage.allCases) { language in
-                        Text(language.title).tag(language)
-                    }
-                }
+            if AccountPluginRegistry.shared.isAvailable {
+                AccountPluginRegistry.shared.plugin.makeOverviewSection()
+            }
+
+            Section {
                 Picker("settings.appearance", selection: Bindable(appModel).appAppearance) {
                     ForEach(AppAppearance.allCases) { appearance in
                         Text(appearance.title).tag(appearance)
                     }
                 }
+
+                Picker("settings.language", selection: Bindable(appModel).appLanguage) {
+                    ForEach(AppLanguage.allCases) { language in
+                        Text(language.title).tag(language)
+                    }
+                }
+
                 NavigationLink {
                     SessionTextSizeSettingsView()
                 } label: {
                     LabeledContent("settings.session_text_size") {
                         chatTextSizeSummary
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                 }
+            } header: {
+                sectionHeader("settings.display")
+            }
+
+            Section {
                 if ProductFeatures.terminalPaneEnabled {
                     Picker("mac.settings.new_session_view", selection: Binding(
                         get: { SessionDetailModeStore.shared.defaultMode },
@@ -47,96 +62,177 @@ struct HostSettingsView: View {
                         }
                     }
                 }
-                Toggle("settings.show_agent_activity", isOn: Bindable(appModel).showAgentActivity)
-            }
 
-            Section("settings.notifications") {
-                notificationSettingsRow
-                Toggle("settings.notifications.completed", isOn: $notificationPreferences.completed)
-                Toggle("settings.notifications.aborted", isOn: $notificationPreferences.aborted)
-                Toggle("settings.notifications.transient", isOn: $notificationPreferences.transient)
-                if let error = notificationPreferences.registrationError {
-                    Text(verbatim: error).foregroundStyle(.red)
-                    Button("action.retry") { Task { await syncNotificationPreferences() } }
+                Toggle(isOn: Bindable(appModel).showAgentActivity) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("settings.show_agent_activity")
+                        Text("settings.show_agent_activity.subtitle")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+            } header: {
+                sectionHeader("settings.sessions")
             }
 
-            Section("settings.notifications.sound") {
-                NotificationSoundPicker()
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-            }
+            Section {
+                NavigationLink {
+                    HostNotificationSettingsView(
+                        host: host,
+                        showsSubswapQuotaNotificationToggle: showsSubswapQuotaNotificationToggle
+                    )
+                } label: {
+                    LabeledContent {
+                        Text(notificationsEnabledSummary)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        settingsRowLabel("settings.notifications", systemImage: "bell.badge")
+                    }
+                }
 
-            if showsPluginsLink || VoiceInputPluginRegistry.shared.isAvailable {
-                Section {
+                if showsPluginsLink || VoiceInputPluginRegistry.shared.isAvailable {
                     NavigationLink {
                         HostPluginsView(host: host)
                     } label: {
                         LabeledContent {
                             if let count = cachedPluginCount {
                                 Text("plugins.count \(count)")
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
                         } label: {
-                            Label("settings.plugins", systemImage: "puzzlepiece.extension")
+                            settingsRowLabel("settings.plugins", systemImage: "puzzlepiece.extension")
                         }
                     }
                 }
+            } header: {
+                sectionHeader("settings.preferences")
             }
 
-            Section("hosts.device_fingerprint") {
-                Text(fingerprint.isEmpty ? "…" : fingerprint)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-            }
-
-            Section("hosts.custom_name") {
-                TextField("hosts.custom_name.placeholder", text: $customName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .onSubmit { saveCustomName() }
-                if !customNameSaved.isEmpty {
-                    Text("hosts.custom_name.default_value \(customNameSaved)")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+            Section {
+                let connected = appModel.isConnected(to: host)
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(connected ? Palette.accent : Color.secondary.opacity(0.45))
+                            .frame(width: 7, height: 7)
+                        Text(connected ? "settings.machine.status_connected" : "settings.machine.status_standby")
+                            .font(.subheadline)
+                            .foregroundStyle(connected ? .primary : .secondary)
+                    }
+                } label: {
+                    Text("settings.machine.status")
                 }
+
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        TextField(customNameSaved.isEmpty ? host.name : customNameSaved, text: $customName)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit { saveCustomName() }
+
+                        if !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                customName = ""
+                                saveCustomName()
+                                HapticFeedback.shared.emit(.selection, scope: hapticScope)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } label: {
+                    Text("hosts.custom_name")
+                }
+
+                if !fingerprint.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = fingerprint
+                        HapticFeedback.shared.emit(.selection, scope: hapticScope)
+                        copiedFingerprint = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedFingerprint = false
+                        }
+                    } label: {
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                Text(verbatim: abbreviatedFingerprint)
+                                    .font(.footnote.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Image(systemName: copiedFingerprint ? "checkmark" : "doc.on.doc")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(copiedFingerprint ? Palette.accent : Palette.inkTertiary)
+                            }
+                        } label: {
+                            Text("hosts.device_fingerprint")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                sectionHeader("mac.settings.machine")
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !customNameSaved.isEmpty && !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("hosts.custom_name.default_value \(customNameSaved)")
+                    }
+                    if !fingerprint.isEmpty {
+                        Text("settings.machine.fingerprint_footer")
+                    }
+                }
+                .font(.footnote)
             }
 
             Section {
                 Button("hosts.unpair", role: .destructive) {
                     confirmUnpair = true
                 }
+                .confirmationDialog(
+                    "settings.unpair_confirm.title",
+                    isPresented: $confirmUnpair,
+                    titleVisibility: .visible
+                ) {
+                    Button("hosts.unpair", role: .destructive) {
+                        HapticFeedback.shared.emit(.committed, scope: hapticScope)
+                        appModel.removeHost(host)
+                        dismiss()
+                    }
+                    Button("action.cancel", role: .cancel) {}
+                } message: {
+                    Text("settings.unpair_confirm.message")
+                }
+            } footer: {
+                Text("settings.machine.unpair_detail")
+                    .font(.footnote)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Palette.pageCanvas)
         .navigationTitle(currentDisplayName)
         .hapticScope(hapticScope)
-        .confirmationDialog("settings.unpair_confirm.title", isPresented: $confirmUnpair, titleVisibility: .visible) {
-            Button("hosts.unpair", role: .destructive) {
-                appModel.removeHost(host)
-                if !appModel.hosts.contains(where: { $0.hostID == host.hostID }) {
-                    HapticFeedback.shared.emit(.committed, scope: hapticScope)
-                }
-                dismiss()
-            }
-            Button("action.cancel", role: .cancel) {}
-        } message: {
-            Text("settings.unpair_confirm.message")
-        }
+
         .task {
             fingerprint = (try? HostStore.shared.devicePublicKeyHex()) ?? ""
             loadCustomName()
             await refreshNotificationStatus()
         }
-        .onChange(of: notificationPreferences.completed) { _, _ in
-            Task { await syncNotificationPreferences() }
+        .onChange(of: customName) { _, _ in
+            guard didLoadCustomName else { return }
+            saveCustomName()
         }
-        .onChange(of: notificationPreferences.aborted) { _, _ in
-            Task { await syncNotificationPreferences() }
-        }
-        .onChange(of: notificationPreferences.transient) { _, _ in
-            Task { await syncNotificationPreferences() }
+        .onDisappear {
+            guard didLoadCustomName else { return }
+            saveCustomName()
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -144,38 +240,37 @@ struct HostSettingsView: View {
         }
     }
 
-    @ViewBuilder
-    private var notificationSettingsRow: some View {
-        switch notificationStatus {
-        case .authorized, .provisional, .ephemeral:
-            LabeledContent("settings.notifications") {
-                Text("settings.notifications.on")
-                    .foregroundStyle(.secondary)
-            }
-        case .denied:
-            VStack(alignment: .leading, spacing: Space.sm) {
-                Text("settings.notifications.denied")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Button("action.open_settings") {
-                    PushRegistrar.shared.openSystemSettings()
-                }
-            }
-        case .notDetermined:
-            Button("settings.notifications.enable") {
-                Task {
-                    await PushRegistrar.shared.requestAuthorizationIfNeeded()
-                    await refreshNotificationStatus()
-                }
-            }
-        @unknown default:
-            EmptyView()
+    private func settingsRowLabel(_ key: LocalizedStringKey, systemImage: String) -> some View {
+        Label {
+            Text(key)
+                .foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: systemImage)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.secondary)
         }
     }
 
-    private func syncNotificationPreferences() async {
-        guard appModel.isConnected(to: host), let client = appModel.client else { return }
-        await PushRegistrar.shared.registerIfNeeded(client: client)
+    private func sectionHeader(_ key: LocalizedStringKey) -> some View {
+        Text(key)
+            .font(.footnote.weight(.medium))
+            .textCase(nil)
+    }
+
+    private var notificationsEnabledSummary: LocalizedStringKey {
+        switch notificationStatus {
+        case .authorized, .provisional, .ephemeral:
+            return "settings.notifications.on"
+        case .denied, .notDetermined:
+            return "settings.notifications.off"
+        @unknown default:
+            return "settings.notifications.off"
+        }
+    }
+
+    private var abbreviatedFingerprint: String {
+        guard fingerprint.count > 14 else { return fingerprint }
+        return "\(fingerprint.prefix(6))…\(fingerprint.suffix(6))"
     }
 
     private func refreshNotificationStatus() async {
@@ -183,7 +278,6 @@ struct HostSettingsView: View {
         notificationStatus = PushRegistrar.shared.authorizationStatus
     }
 
-    /// 设置页标题与输入框初值：别名优先，否则默认名。
     private var currentDisplayName: String {
         let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? host.displayName : trimmed
@@ -193,13 +287,15 @@ struct HostSettingsView: View {
         let stored = HostStore.shared.host(for: host.hostID)
         customName = stored?.customName ?? ""
         customNameSaved = stored?.name ?? host.name
+        didLoadCustomName = true
     }
 
-    /// 回车即保存；清空即恢复默认名。只写本机 paired-hosts.json，不发服务端。
     private func saveCustomName() {
-        HostStore.shared.setCustomName(hostID: host.hostID, name: customName)
+        let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentStored = HostStore.shared.host(for: host.hostID)?.customName ?? ""
+        guard currentStored != trimmed else { return }
+        HostStore.shared.setCustomName(hostID: host.hostID, name: trimmed)
         appModel.refreshHosts()
-        loadCustomName()
     }
 
     @ViewBuilder
@@ -219,8 +315,221 @@ struct HostSettingsView: View {
         return true
     }
 
+    private var showsSubswapQuotaNotificationToggle: Bool {
+        if appModel.connectedHostID == host.hostID, let client = appModel.client {
+            return client.hostCapabilities.hasSubswapPlugin
+        }
+        if let cached = HostPluginCache.load(hostID: host.hostID)?.snapshot.plugins {
+            if cached.contains(where: { $0.name == "subswap" && $0.enabled }) {
+                return true
+            }
+        }
+        return appModel.hostCapabilities.hasSubswapPlugin
+    }
+
     private var cachedPluginCount: Int? {
-        HostPluginCache.load(hostID: host.hostID)?.snapshot.plugins.count
+        let remoteCount = HostPluginCache.load(hostID: host.hostID)?.snapshot.plugins.count
+        let localCount = VoiceInputPluginRegistry.shared.isAvailable ? 1 : 0
+        if let remoteCount {
+            return remoteCount + localCount
+        }
+        return localCount > 0 ? localCount : nil
+    }
+}
+
+/// Progressive-disclosure 2nd-level Notification preferences & sound picker.
+private struct HostNotificationSettingsView: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.scenePhase) private var scenePhase
+
+    let host: HostInfo
+    let showsSubswapQuotaNotificationToggle: Bool
+
+    @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @State private var notificationPreferences = CompletionNotificationPreferences.shared
+
+    private var isAuthorized: Bool {
+        switch notificationStatus {
+        case .authorized, .provisional, .ephemeral: return true
+        default: return false
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                notificationAuthorizationCard
+                if let error = notificationPreferences.registrationError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(verbatim: error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("action.retry") {
+                            Task { await syncNotificationPreferences() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .lineLimit(1)
+                        .fixedSize()
+                    }
+                }
+            }
+
+            Section {
+                eventToggle(
+                    title: "settings.notifications.completed",
+                    detail: "settings.notifications.completed.detail",
+                    isOn: $notificationPreferences.completed
+                )
+                eventToggle(
+                    title: "settings.notifications.aborted",
+                    detail: "settings.notifications.aborted.detail",
+                    isOn: $notificationPreferences.aborted
+                )
+                eventToggle(
+                    title: "settings.notifications.transient",
+                    detail: "settings.notifications.transient.detail",
+                    isOn: $notificationPreferences.transient
+                )
+                if showsSubswapQuotaNotificationToggle {
+                    eventToggle(
+                        title: "settings.notifications.quota_recovered",
+                        detail: "settings.notifications.quota_recovered.detail",
+                        isOn: $notificationPreferences.quotaRecovered
+                    )
+                }
+            } header: {
+                Text("settings.notifications.events")
+                    .font(.footnote.weight(.medium))
+                    .textCase(nil)
+            }
+            .disabled(!isAuthorized)
+
+            Section {
+                NotificationSoundPicker()
+            } header: {
+                Text("settings.notifications.sound")
+                    .font(.footnote.weight(.medium))
+                    .textCase(nil)
+            }
+            .disabled(!isAuthorized)
+        }
+        .scrollContentBackground(.hidden)
+        .background(Palette.pageCanvas)
+        .navigationTitle("settings.notifications")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await refreshNotificationStatus()
+        }
+        .onChange(of: notificationPreferences.completed) { _, _ in
+            Task { await syncNotificationPreferences() }
+        }
+        .onChange(of: notificationPreferences.aborted) { _, _ in
+            Task { await syncNotificationPreferences() }
+        }
+        .onChange(of: notificationPreferences.transient) { _, _ in
+            Task { await syncNotificationPreferences() }
+        }
+        .onChange(of: notificationPreferences.quotaRecovered) { _, _ in
+            Task { await syncNotificationPreferences() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await refreshNotificationStatus() }
+        }
+    }
+
+    @ViewBuilder
+    private var notificationAuthorizationCard: some View {
+        switch notificationStatus {
+        case .authorized, .provisional, .ephemeral:
+            LabeledContent {
+                Text("settings.notifications.on")
+                    .font(.subheadline)
+                    .foregroundStyle(Palette.accent)
+            } label: {
+                Label {
+                    Text("settings.notifications")
+                        .foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "bell.badge.fill")
+                        .foregroundStyle(Palette.accent)
+                }
+            }
+
+        case .denied:
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "bell.slash.fill")
+                        .foregroundStyle(.orange)
+                        .font(.body)
+                    Text("settings.notifications.denied")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("action.open_settings") {
+                    PushRegistrar.shared.openSystemSettings()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.vertical, 4)
+
+        case .notDetermined:
+            LabeledContent {
+                Button("settings.notifications.enable") {
+                    Task {
+                        await PushRegistrar.shared.requestAuthorizationIfNeeded()
+                        await refreshNotificationStatus()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .lineLimit(1)
+                .fixedSize()
+            } label: {
+                Label {
+                    Text("settings.notifications")
+                } icon: {
+                    Image(systemName: "bell.badge")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+        @unknown default:
+            EmptyView()
+        }
+    }
+
+    private func eventToggle(
+        title: LocalizedStringKey,
+        detail: LocalizedStringKey,
+        isOn: Binding<Bool>
+    ) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func syncNotificationPreferences() async {
+        guard appModel.isConnected(to: host), let client = appModel.client else { return }
+        await PushRegistrar.shared.registerIfNeeded(client: client)
+    }
+
+    private func refreshNotificationStatus() async {
+        await PushRegistrar.shared.refreshAuthorizationStatus()
+        notificationStatus = PushRegistrar.shared.authorizationStatus
     }
 }
 
@@ -228,6 +537,7 @@ struct SessionTextSizeSettingsView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.colorScheme) private var colorScheme
+    @State private var hapticScope = HapticScope()
 
     private var activeScale: CGFloat { CGFloat(appModel.mobileChatZoomScale) }
 
@@ -274,7 +584,13 @@ struct SessionTextSizeSettingsView: View {
                     Slider(
                         value: Binding(
                             get: { SessionTextSize.nearest(to: activeScale).sliderIndex },
-                            set: { appModel.sessionTextSize = SessionTextSize.from(sliderIndex: $0) }
+                            set: { nextValue in
+                                let target = SessionTextSize.from(sliderIndex: nextValue)
+                                if target != appModel.sessionTextSize {
+                                    appModel.sessionTextSize = target
+                                    HapticFeedback.shared.emit(.selection, scope: hapticScope)
+                                }
+                            }
                         ),
                         in: 0 ... Double(SessionTextSize.allCases.count - 1),
                         step: 1
@@ -295,6 +611,7 @@ struct SessionTextSizeSettingsView: View {
         .navigationTitle("settings.session_text_size")
         .navigationBarTitleDisplayMode(.inline)
         .background(Palette.pageCanvas)
+        .hapticScope(hapticScope)
     }
 
     @ViewBuilder

@@ -51,7 +51,9 @@ let package = Package(
                 "ChatScrollMomentumTests.swift",
                 "ChatTopAlignmentLayoutTests.swift",
                 "ChatWorkingLayoutTests.swift",
+                "ConversationLoadEarlierLifecycleTests.swift",
                 "FloatingImagePreviewTests.swift",
+                "FulltextSearchStoreTests.swift",
                 "HostConnectionTests.swift",
                 "MessageBubbleLayoutTests.swift",
                 "NewSessionChoiceLayoutTests.swift",
@@ -127,6 +129,8 @@ let package = Package(
                 "TerminalInputPassiveTests.swift",
                 "ClientPerformanceTests.swift",
                 "WorkflowGraphLayoutTests.swift",
+                "LegacyDefaultsMigrationTests.swift",
+                "NearbyHostDiscoveryTests.swift",
                 "MarkdownConformanceAndTortureTests.swift",
             ],
             swiftSettings: [

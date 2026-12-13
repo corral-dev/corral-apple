@@ -70,7 +70,7 @@ private struct MessageImageTile: View {
 
     private enum Phase {
         case loading
-        case loaded(PlatformImage)
+        case loaded(PlatformImage, animatedData: Data?)
         case hidden
         case unavailable
     }
@@ -80,10 +80,6 @@ private struct MessageImageTile: View {
     private static let placeholderSize = CGSize(width: 200, height: 140)
 
     @State private var phase: Phase
-    #if !os(iOS)
-    @State private var quickLookURL: URL?
-    @State private var isOpening = false
-    #endif
     @Environment(\.displayScale) private var displayScale
 
     init(
@@ -97,29 +93,39 @@ private struct MessageImageTile: View {
         self.userForeground = userForeground
         // A cached preview lays out at its real size in the first pass; a
         // placeholder that later resizes would shove the bubbles below it.
-        let cached = loader.cachedImage(seq: seq, ref: reference.ref, tier: loader.inlineTier())
-        _phase = State(initialValue: cached.map(Phase.loaded) ?? .loading)
+        let tier = loader.inlineTier()
+        let cached = loader.cachedImage(seq: seq, ref: reference.ref, tier: tier)
+        let animated = cached != nil ? loader.cachedAnimatedData(seq: seq, ref: reference.ref, tier: tier) : nil
+        _phase = State(initialValue: cached.map { .loaded($0, animatedData: animated) } ?? .loading)
     }
 
     private struct LoadKey: Equatable {
         let seq: Int
         let ref: String
         let tier: ChatImageTier
+        let clientGeneration: Int
     }
 
     var body: some View {
         content
-            .task(id: LoadKey(seq: seq, ref: reference.ref, tier: loader.inlineTier())) {
+            .task(id: LoadKey(seq: seq, ref: reference.ref, tier: loader.inlineTier(), clientGeneration: loader.clientGeneration)) {
                 await load()
             }
-            #if !os(iOS)
-            .quickLookPreview($quickLookURL)
-            #endif
+    }
+
+    private var effectivePhase: Phase {
+        _ = loader.revision
+        let tier = loader.inlineTier()
+        if let cached = loader.cachedImage(seq: seq, ref: reference.ref, tier: tier) {
+            let animated = loader.cachedAnimatedData(seq: seq, ref: reference.ref, tier: tier)
+            return .loaded(cached, animatedData: animated)
+        }
+        return phase
     }
 
     @ViewBuilder
     private var content: some View {
-        switch phase {
+        switch effectivePhase {
         case .loading:
             RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
                 .fill(placeholderFill)
@@ -128,21 +134,31 @@ private struct MessageImageTile: View {
                     ProgressView().tint(isUser ? userForeground : Palette.accent)
                 }
                 .accessibilityLabel(Text("chat.image.loading"))
-        case .loaded(let image):
+        case .loaded(let image, let animatedData):
+            let tileSize = displaySize(of: image)
             Button(action: openFullImage) {
-                Image(platformImage: image)
-                    .resizable()
-                    .interfaceFrame(width: displaySize(of: image).width, height: displaySize(of: image).height)
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous))
-                    #if !os(iOS)
-                    .overlay {
-                        if isOpening {
-                            ProgressView().tint(isUser ? userForeground : Palette.accent)
-                        }
+                Group {
+                    if let animatedData {
+                        AnimatedPlatformImageView(
+                            animatedData: animatedData,
+                            fallbackImage: image,
+                            maxPixelSize: 640
+                        )
+                    } else {
+                        Image(platformImage: image)
+                            .resizable()
                     }
-                    #endif
+                }
+                .interfaceFrame(width: tileSize.width, height: tileSize.height)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous))
             }
             .buttonStyle(PressableButtonStyle())
+            #if os(macOS)
+            .pointerStyle(.link)
+            .contextMenu {
+                macImageContextMenu(image: image, animatedData: animatedData)
+            }
+            #endif
             .accessibilityLabel(Text(verbatim: reference.displayName))
             .accessibilityHint(Text("chat.image.open_hint"))
             .accessibilityAddTraits(.isImage)
@@ -165,23 +181,33 @@ private struct MessageImageTile: View {
     }
 
     private func displaySize(of image: PlatformImage) -> CGSize {
-        let width = max(image.size.width / max(displayScale, 1), 1)
-        let height = max(image.size.height / max(displayScale, 1), 1)
-        let maxSide = Self.maxSide * interfaceScale
-        let scale = min(1, maxSide / width, maxSide / height)
+        #if os(macOS)
+        // Off-screen row measurement hosts have no attached window, so
+        // `@Environment(\.displayScale)` falls back to 1.0 there; match
+        // `NSScreen.main` so measurement and live cells compute identical sizes.
+        let scaleFactor = max(NSScreen.main?.backingScaleFactor ?? displayScale, 1)
+        #else
+        let scaleFactor = max(displayScale, 1)
+        #endif
+        let width = max(image.size.width / scaleFactor, 1)
+        let height = max(image.size.height / scaleFactor, 1)
+        // `.interfaceFrame(width:height:)` scales the returned base size once.
+        let scale = min(1, Self.maxSide / width, Self.maxSide / height)
         return CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
     }
 
     private func load() async {
         let tier = loader.inlineTier()
         if let cached = loader.cachedImage(seq: seq, ref: reference.ref, tier: tier) {
-            phase = .loaded(cached)
+            let animated = loader.cachedAnimatedData(seq: seq, ref: reference.ref, tier: tier)
+            phase = .loaded(cached, animatedData: animated)
             return
         }
         if case .loaded = phase {} else { phase = .loading }
         switch await loader.load(seq: seq, ref: reference.ref, tier: tier) {
         case .image(let image):
-            phase = .loaded(image)
+            let animated = loader.cachedAnimatedData(seq: seq, ref: reference.ref, tier: tier)
+            phase = .loaded(image, animatedData: animated)
         case .missing:
             // A path mentioned in prose may simply not exist; only cited images say so.
             phase = reference.kind == .explicit ? .unavailable : .hidden
@@ -191,30 +217,65 @@ private struct MessageImageTile: View {
         }
     }
 
-    /// User-initiated: present the floating gallery immediately on iOS (with background
-    /// full-quality upgrade) or hand a full-quality file to Quick Look on macOS.
+    /// User-initiated: present the floating gallery immediately on iOS or macOS's
+    /// in-pane lightbox overlay.
     private func openFullImage() {
-        #if os(iOS)
-        guard case .loaded(let inlineImage) = phase else { return }
+        guard case .loaded(let inlineImage, _) = effectivePhase else { return }
         loader.openFullImage(
             seq: seq,
             ref: reference.ref,
             name: reference.displayName,
             previewImage: inlineImage
         )
-        #else
-        guard !isOpening else { return }
-        isOpening = true
-        Task {
-            defer { isOpening = false }
-            quickLookURL = await loader.fullImageFile(
-                seq: seq,
-                ref: reference.ref,
-                name: reference.displayName
-            )
-        }
-        #endif
     }
+
+    #if os(macOS)
+    @ViewBuilder
+    private func macImageContextMenu(image: PlatformImage, animatedData: Data? = nil) -> some View {
+        let loadFileURL: @MainActor () async -> URL? = {
+            await loader.fullImageFile(seq: seq, ref: reference.ref, name: reference.displayName)
+        }
+        Button {
+            openFullImage()
+        } label: {
+            Label("chat.image.menu.preview", systemImage: "eye")
+        }
+        Button {
+            MacChatImageActions.copyImage(image: image, rawData: animatedData, loadFileURL: loadFileURL)
+        } label: {
+            Label("chat.image.menu.copy_image", systemImage: "doc.on.doc")
+        }
+        Button {
+            MacChatImageActions.saveImage(suggestedName: reference.displayName, image: image, rawData: animatedData, loadFileURL: loadFileURL)
+        } label: {
+            Label("chat.image.menu.save_as", systemImage: "square.and.arrow.down")
+        }
+        Button {
+            MacChatImageActions.openWithDefaultApp(suggestedName: reference.displayName, image: image, rawData: animatedData, loadFileURL: loadFileURL)
+        } label: {
+            Label("chat.image.menu.open_default", systemImage: "arrow.up.forward.app")
+        }
+        let localURL = MacChatImageActions.localFileURL(for: reference.ref)
+        let trimmedRef = reference.ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        if localURL != nil || !trimmedRef.isEmpty {
+            Divider()
+        }
+        if let localURL {
+            Button {
+                MacChatImageActions.revealInFinder(localURL)
+            } label: {
+                Label("chat.image.menu.reveal_in_finder", systemImage: "folder")
+            }
+        }
+        if !trimmedRef.isEmpty {
+            Button {
+                PlatformPasteboard.copy(trimmedRef)
+            } label: {
+                Label("chat.image.menu.copy_path", systemImage: "link")
+            }
+        }
+    }
+    #endif
 }
 
 /// Optimistic echo of the images a send carries.
@@ -226,6 +287,7 @@ private struct MessageImageTile: View {
 /// instead of a second `[image]` placeholder (owner report 2026-11-15).
 struct LocalEchoImagesView: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.chatImageLoader) private var imageLoader
     let payloads: [Data]
     let isUser: Bool
     #if os(iOS)
@@ -251,10 +313,22 @@ struct LocalEchoImagesView: View {
     @ViewBuilder
     private func tile(for data: Data, at index: Int) -> some View {
         if let image = PlatformImage(data: data) {
-            let rendered = Image(platformImage: image)
-                .resizable()
-                .interfaceFrame(width: size(of: image).width, height: size(of: image).height)
-                .clipShape(RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous))
+            let isAnimated = AnimatedImageData.isAnimated(data)
+            let tileSize = size(of: image)
+            let rendered = Group {
+                if isAnimated {
+                    AnimatedPlatformImageView(
+                        animatedData: data,
+                        fallbackImage: image,
+                        maxPixelSize: 640
+                    )
+                } else {
+                    Image(platformImage: image)
+                        .resizable()
+                }
+            }
+            .interfaceFrame(width: tileSize.width, height: tileSize.height)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous))
             #if os(iOS)
             Button {
                 openEchoGallery(at: index)
@@ -265,16 +339,46 @@ struct LocalEchoImagesView: View {
             .accessibilityLabel(Text("chat.image.sending"))
             .accessibilityAddTraits(.isImage)
             #else
-            rendered
-                .accessibilityLabel(Text("chat.image.sending"))
-                .accessibilityAddTraits(.isImage)
+            let title = String(localized: "composer.image_index \(index + 1)")
+            Button {
+                openMacEchoGallery(at: index)
+            } label: {
+                rendered
+            }
+            .buttonStyle(PressableButtonStyle())
+            .pointerStyle(.link)
+            .contextMenu {
+                Button {
+                    openMacEchoGallery(at: index)
+                } label: {
+                    Label("chat.image.menu.preview", systemImage: "eye")
+                }
+                Button {
+                    MacChatImageActions.copyImage(image: image, rawData: data)
+                } label: {
+                    Label("chat.image.menu.copy_image", systemImage: "doc.on.doc")
+                }
+                Button {
+                    MacChatImageActions.saveImage(suggestedName: title, image: image, rawData: data)
+                } label: {
+                    Label("chat.image.menu.save_as", systemImage: "square.and.arrow.down")
+                }
+                Button {
+                    MacChatImageActions.openWithDefaultApp(suggestedName: title, image: image, rawData: data)
+                } label: {
+                    Label("chat.image.menu.open_default", systemImage: "arrow.up.forward.app")
+                }
+            }
+            .accessibilityLabel(Text("chat.image.sending"))
+            .accessibilityHint(Text("chat.image.open_hint"))
+            .accessibilityAddTraits(.isImage)
             #endif
         } else {
             RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
                 .fill(isUser ? Palette.userBubbleForeground.opacity(0.12) : Color(.tertiarySystemFill))
                 .interfaceFrame(
-                    width: Self.placeholderSize.width * interfaceScale,
-                    height: Self.placeholderSize.height * interfaceScale
+                    width: Self.placeholderSize.width,
+                    height: Self.placeholderSize.height
                 )
                 .overlay {
                     Image(systemName: "photo")
@@ -298,16 +402,40 @@ struct LocalEchoImagesView: View {
             pages.append(FloatingImagePage(
                 key: "echo-\(offset)",
                 title: title,
-                initialImage: thumb
+                initialImage: thumb,
+                animatedData: AnimatedImageData.isAnimated(raw) ? raw : nil
             ) {
                 let decoded = await Task.detached(priority: .userInitiated) {
                     FloatingImagePreviewItem.decodeImage(data: raw)
                 }.value
-                return FloatingImagePreviewItem.LoadedPayload(image: decoded ?? thumb, fileURL: nil)
+                return FloatingImagePreviewItem.LoadedPayload(
+                    image: decoded ?? thumb,
+                    fileURL: nil,
+                    animatedData: AnimatedImageData.isAnimated(raw) ? raw : nil
+                )
             })
         }
         guard !pages.isEmpty else { return }
         floatingPreview = FloatingImagePreviewItem(pages: pages, initialIndex: resolvedIndex)
+    }
+    #else
+    private func openMacEchoGallery(at tappedIndex: Int) {
+        let bounded = Array(payloads.prefix(ChatImageReference.maxPerMessage))
+        var pages: [MacImageLightboxPage] = []
+        var resolvedIndex = 0
+        for (offset, data) in bounded.enumerated() {
+            guard let thumb = PlatformImage(data: data) else { continue }
+            if offset == tappedIndex { resolvedIndex = pages.count }
+            let title = String(localized: "composer.image_index \(offset + 1)")
+            pages.append(MacImageLightboxPage(
+                key: "echo-\(offset)",
+                title: title,
+                initialImage: thumb,
+                rawData: data
+            ))
+        }
+        guard !pages.isEmpty else { return }
+        imageLoader?.macLightbox = MacImageLightboxItem(pages: pages, initialIndex: resolvedIndex)
     }
     #endif
 
@@ -315,8 +443,8 @@ struct LocalEchoImagesView: View {
         // A decoded payload is in pixels; the tile lays it out in points.
         let width = max(image.size.width, 1)
         let height = max(image.size.height, 1)
-        let maxSide = Self.maxSide * interfaceScale
-        let scale = min(1, maxSide / width, maxSide / height)
+        // `.interfaceFrame(width:height:)` scales the returned base size once.
+        let scale = min(1, Self.maxSide / width, Self.maxSide / height)
         return CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
     }
 }

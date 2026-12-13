@@ -1,7 +1,7 @@
 import Foundation
 
-/// Automatically detects and recovers a dead, restarting, or wedged local `corral remote`
-/// daemon when the Mac client is stuck reconnecting to its own machine.
+/// Automatically detects and recovers a dead, restarting, wedged, or newly-migrated
+/// local `corral remote` daemon when the Mac client is connecting to its own machine.
 @MainActor
 final class MacLocalHostRecovery {
     static let shared = MacLocalHostRecovery()
@@ -12,6 +12,70 @@ final class MacLocalHostRecovery {
     private var lastVersionCheckAt: Date?
 
     private init() {}
+
+    /// Synchronous heuristic check for whether `host` represents This Mac.
+    func isSameMachine(host: HostInfo) -> Bool {
+        guard !MacHostCommand.isSandboxed else { return false }
+        let allHints = host.localHints + [host.lastLocalHint].compactMap { $0 }
+        return (HostStore.storedLocalHostID == host.hostID)
+            || (SameMachineHost.loopbackHint(for: allHints) != nil)
+    }
+
+    /// Resolves the local `corral` CLI executable if `host` is confirmed to be This Mac.
+    func resolveLocalCorralIfSameMachine(host: HostInfo) async -> URL? {
+        guard !MacHostCommand.isSandboxed else { return nil }
+        guard let corralURL = await MacHostCommand.locateCorral() else { return nil }
+        if let localID = await MacHostCommand.localHostID(corral: corralURL) {
+            HostStore.setStoredLocalHostID(localID)
+            guard localID == host.hostID else { return nil }
+            return corralURL
+        }
+        guard isSameMachine(host: host) else { return nil }
+        if HostStore.storedLocalHostID != host.hostID {
+            HostStore.setStoredLocalHostID(host.hostID)
+        }
+        return corralURL
+    }
+
+    /// Returns true if the local `corral remote` HTTP gateway responds healthy on loopback.
+    func isLocalGatewayHealthy(for host: HostInfo) async -> Bool {
+        let allHints = host.localHints + [host.lastLocalHint].compactMap { $0 }
+        let port = LocalHostRecoveryPolicy.extractPort(from: allHints)
+        return await probeHealthz(port: port) != nil
+    }
+
+    /// Re-mints a local pairing link via `corral remote pair --json` (which also starts
+    /// the background service if stopped) and pairs This Mac in-process, preserving
+    /// `hostID`, `customName`, cached sessions, and saved workspace panes.
+    func repairLocalConnection(
+        host: HostInfo,
+        appModel: AppModel
+    ) async throws {
+        guard let corralURL = await MacHostCommand.locateCorral() else {
+            throw MacHostCommand.Failure.message(String(localized: "mac.pairing.corral_missing_after_install"))
+        }
+        // Do not open a pairing window if the shared identity cannot be read.
+        _ = try HostStore.shared.loadOrCreateDevicePrivateKey()
+        let link = try await MacHostCommand.pairingLink(corral: corralURL)
+        let payload = try PairingPayload.parse(string: link)
+        guard payload.hostID == host.hostID else { throw PairingParseError.hostIDMismatch }
+        _ = try await appModel.completePairing(payload, deviceName: UIDeviceName.current)
+        HostStore.setStoredLocalHostID(payload.hostID)
+    }
+
+    /// Starts (or restarts) the local `corral remote` background service and reconnects,
+    /// falling back to local in-process re-pairing if the local daemon rejects the current
+    /// device identity.
+    func startLocalServiceAndReconnect(host: HostInfo, appModel: AppModel) async throws {
+        guard let corralURL = await MacHostCommand.locateCorral() else {
+            throw MacHostCommand.Failure.message(String(localized: "mac.pairing.corral_missing_after_install"))
+        }
+        await MacHostCommand.ensureLocalRemoteStarted(corral: corralURL, force: true)
+        await appModel.connect(to: host)
+        if !appModel.isConnected(to: host) {
+            try await repairLocalConnection(host: host, appModel: appModel)
+        }
+    }
 
     func noteConnected(hostID: String, host: HostInfo? = nil) {
         recoveryTask?.cancel()

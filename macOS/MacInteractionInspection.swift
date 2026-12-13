@@ -5,7 +5,7 @@ import SwiftUI
 /// Debug-only interaction acceptance (`-CorralInspectInteraction`), run on the
 /// real window without driving the pointer or keyboard. Opens two ended
 /// sessions outside groups as a split and checks that selecting a pane puts
-/// the caret in that pane's composer (⌘1/⌘2 path, sidebar keyboard path that
+/// the caret in that pane's composer (pane click, sidebar keyboard path that
 /// must not move it, the composer-to-pane direction), then jumps the first
 /// pane to its first prompt. Pauses between steps for window captures, writes
 /// `/tmp/corral-mac-interaction.json`, and closes the panes again so the host
@@ -33,13 +33,15 @@ enum MacInteractionInspection {
         try? await Task.sleep(for: .seconds(pause))
         record("added B (expect caret B)")
 
-        workspace.focusPane(at: 0)
+        workspace.focus(a.key)
+        workspace.requestKeyFocus(a.key)
         try? await Task.sleep(for: .seconds(pause))
-        record("cmd-1 (expect caret A)")
+        record("select A (expect caret A)")
 
-        workspace.focusPane(at: 1)
+        workspace.focus(b.key)
+        workspace.requestKeyFocus(b.key)
         try? await Task.sleep(for: .seconds(pause))
-        record("cmd-2 (expect caret B)")
+        record("select B (expect caret B)")
 
         // Sidebar arrow keys: the pane opens, the caret stays where it was.
         let before = caretPane(workspace)
@@ -49,7 +51,8 @@ enum MacInteractionInspection {
                       "caret_pane": caretPane(workspace) ?? "none", "focused": workspace.focusedKey ?? "none"])
 
         // Composer → pane: the caret entering A's composer selects A.
-        workspace.focusPane(at: 1)
+        workspace.focus(b.key)
+        workspace.requestKeyFocus(b.key)
         try? await Task.sleep(for: .seconds(1))
         workspace.composerDidGainFocus(a.key)
         steps.append(["step": "composer focus A selects A", "focused": workspace.focusedKey ?? "none"])

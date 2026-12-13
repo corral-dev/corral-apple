@@ -3,6 +3,7 @@ import Observation
 import SwiftUI
 
 @MainActor @Observable final class LayoutProbeModel {
+    let workspace = MacWorkspace()
     var visible = ["a", "b"]
     var roster = ["a", "b"]
     @ObservationIgnored var views: [String: NSView] = [:]
@@ -25,7 +26,7 @@ struct NativeSlotProbe: NSViewRepresentable {
 struct RetainedLayoutProbeView: View {
     let model: LayoutProbeModel
     var body: some View {
-        MacRetainedPaneLayout(visibleKeys: model.visible) {
+        MacRetainedPaneLayout(visibleKeys: model.visible, workspace: model.workspace) {
             ForEach(model.roster, id: \.self) { key in
                 NativeSlotProbe(key: key, model: model)
                     .opacity(model.visible.contains(key) ? 1 : 0)

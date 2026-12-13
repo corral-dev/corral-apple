@@ -615,6 +615,96 @@ final class SessionListStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.metadataEpoch, 0)
     }
 
+    func testLocalUserPromptProjectsImmediatelyAndSurvivesStaleHostListUntilReconciled() throws {
+        let store = SessionListStore()
+        var seedDict = sessionDict(key: "antigravity:a", title: "Voice bug")
+        seedDict["mtime"] = 100.0
+        seedDict["last_user"] = "第一条提示词"
+        seedDict["last_msg_role"] = "user"
+        let seed = try RemoteJSONDecoder.decode(SessionSummary.self, from: seedDict)
+        store.applyListResponse(
+            SessionsListResponse(sessions: [seed], version: "v1", revision: 1),
+            persist: false
+        )
+
+        // User sends a second prompt while turn #1 is still running tools.
+        store.recordLocalUserPrompt(for: "antigravity:a", text: "第二条提示词", timestamp: 120)
+        XCTAssertEqual(store.session(for: "antigravity:a")?.lastUser, "第二条提示词")
+        XCTAssertEqual(store.session(for: "antigravity:a")?.lastMessageRole, "user")
+        XCTAssertEqual(store.session(for: "antigravity:a")?.mtime, 120)
+
+        // Intermediate host push (tool-only progress, mtime advanced, last_user still turn #1)
+        // must NOT revert the list row preview back to the first prompt.
+        var staleHostDict = sessionDict(key: "antigravity:a", title: "Voice bug")
+        staleHostDict["mtime"] = 115.0
+        staleHostDict["last_user"] = "第一条提示词"
+        staleHostDict["last_msg_role"] = "user"
+        let staleHost = try RemoteJSONDecoder.decode(SessionSummary.self, from: staleHostDict)
+        store.applyListResponse(
+            SessionsListResponse(sessions: [staleHost], version: "v2", revision: 2),
+            persist: false
+        )
+        XCTAssertEqual(store.session(for: "antigravity:a")?.lastUser, "第二条提示词")
+        XCTAssertEqual(store.session(for: "antigravity:a")?.lastMessageRole, "user")
+
+        // Once the runtime flushes turn #2 and replies, the host record cleanly takes over.
+        var convergedDict = sessionDict(key: "antigravity:a", title: "Voice bug")
+        convergedDict["mtime"] = 140.0
+        convergedDict["last_user"] = "第二条提示词"
+        convergedDict["last_agent"] = "已经修好了"
+        convergedDict["last_msg_role"] = "assistant"
+        let converged = try RemoteJSONDecoder.decode(SessionSummary.self, from: convergedDict)
+        store.applyListResponse(
+            SessionsListResponse(sessions: [converged], version: "v3", revision: 3),
+            persist: false
+        )
+        XCTAssertEqual(store.session(for: "antigravity:a")?.lastUser, "第二条提示词")
+        XCTAssertEqual(store.session(for: "antigravity:a")?.lastAgent, "已经修好了")
+        XCTAssertEqual(store.session(for: "antigravity:a")?.lastMessageRole, "assistant")
+    }
+
+    func testBindMetadataStorePersistsLocalPromptToTailCacheAndUpdatesList() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corral-local-prompt-\(UUID().uuidString)", isDirectory: true)
+        let previousOverride = ConversationTailCache.directoryOverride
+        ConversationTailCache.directoryOverride = tmp
+        defer {
+            ConversationTailCache.directoryOverride = previousOverride
+            try? FileManager.default.removeItem(at: tmp)
+        }
+
+        let store = SessionListStore()
+        var seedDict = sessionDict(key: "antigravity:live-1", title: "Live")
+        seedDict["mtime"] = 100.0
+        seedDict["last_user"] = "第一条"
+        seedDict["last_msg_role"] = "user"
+        let seed = try RemoteJSONDecoder.decode(SessionSummary.self, from: seedDict)
+        store.applyListResponse(
+            SessionsListResponse(sessions: [seed], version: "v1", revision: 1),
+            persist: false
+        )
+
+        let conversation = ConversationStore(
+            sessionKey: "antigravity:live-1",
+            client: nil,
+            live: true,
+            attention: .working,
+            hostID: "host-local-test"
+        )
+        conversation.bindMetadataStore(store)
+        _ = conversation.enqueueLocalUser("第二条离线优先提示词", commandID: "cmd-2")
+
+        XCTAssertEqual(store.session(for: "antigravity:live-1")?.lastUser, "第二条离线优先提示词")
+        XCTAssertEqual(store.session(for: "antigravity:live-1")?.lastMessageRole, "user")
+
+        let cached = ConversationTailCache.load(hostID: "host-local-test", sessionKey: "antigravity:live-1")
+        XCTAssertNotNil(cached)
+        XCTAssertTrue(
+            cached?.messages.contains(where: { $0.seq < 0 && $0.text == "第二条离线优先提示词" }) == true,
+            "enqueueLocalUser must persist local prompts immediately into ConversationTailCache for hover preview"
+        )
+    }
+
     func testDormantRuntimeHiddenFromLiveListAndLookup() throws {
         let store = SessionListStore()
         store.updateSessions([
@@ -1331,7 +1421,7 @@ final class SessionListStoreTests: XCTestCase {
         )
         XCTAssertEqual(
             iosSections.map(\.id),
-            ["smart:group:grp_new", "smart:fallback", "smart:group:grp_old"],
+            ["smart-group-grp_new", "smart-fallback", "smart-group-grp_old"],
             "iOS Recent Other should interleave by recency instead of sinking to the bottom"
         )
 
@@ -1345,8 +1435,216 @@ final class SessionListStoreTests: XCTestCase {
         )
         XCTAssertEqual(
             macSections.map(\.id),
-            ["smart:group:grp_new", "smart:fallback", "smart:group:grp_old"],
+            ["smart-group-grp_new", "smart-fallback", "smart-group-grp_old"],
             "macOS Recent Other should interleave by recency instead of sinking to the bottom"
         )
+    }
+
+    func testSmartListFreshUserEmptyToFirstSessionJourneyAndCatchUpPolicy() throws {
+        let now = Date().timeIntervalSince1970
+        let emptySnap = try JSONDecoder().decode(
+            SmartListSnapshot.self,
+            from: Data("""
+            {"schema_version": 1, "revision": 0, "generated_at": \(now), "groups": [], "staging_new": [], "fallback_recent": [], "pinned_active": []}
+            """.utf8)
+        )
+        // 1. Zero sessions: no catch-up refresh, empty sections on both iOS and Mac.
+        XCTAssertFalse(emptySnap.needsInitialCatchUp)
+        XCTAssertTrue(SessionListStore.Section.smartSections(snapshot: emptySnap, sessions: [], now: now).isEmpty)
+        XCTAssertTrue(DesktopSidebarProjection.smartSections(snapshot: emptySnap, sessions: [], layout: .empty).isEmpty)
+
+        // 2. First newly created live session surfaces immediately in Organizing (staging_new).
+        let first = SessionSummary(
+            key: "claude:first-1",
+            runtime: "claude",
+            title: "Build expense tracker",
+            cwd: "/tmp/expense-app",
+            mtime: now - 5,
+            live: true
+        )
+        let iosAfterCreate = SessionListStore.Section.smartSections(snapshot: emptySnap, sessions: [first], now: now)
+        let macAfterCreate = DesktopSidebarProjection.smartSections(snapshot: emptySnap, sessions: [first], layout: .empty)
+        XCTAssertEqual(iosAfterCreate.map(\.id), ["smart-staging-new"])
+        XCTAssertEqual(macAfterCreate.map(\.id), ["smart-staging-new"])
+
+        // 3. Ungrouped fallback_recent triggers catch-up refresh and cleanly exits Organizing.
+        let fallbackSnap = try JSONDecoder().decode(
+            SmartListSnapshot.self,
+            from: Data("""
+            {
+              "schema_version": 1,
+              "revision": 1,
+              "generated_at": \(now),
+              "groups": [],
+              "staging_new": [],
+              "fallback_recent": [
+                {"key": "claude:first-1", "ref": "claude:first-1", "title": "Build expense tracker", "runtime": "claude", "mtime": \(now - 5), "live": true, "attention_kind": "none", "project": "expense-app"}
+              ],
+              "pinned_active": []
+            }
+            """.utf8)
+        )
+        XCTAssertTrue(fallbackSnap.needsInitialCatchUp)
+        XCTAssertEqual(
+            SessionListStore.Section.smartSections(snapshot: fallbackSnap, sessions: [first], now: now).map(\.id),
+            ["smart-fallback"]
+        )
+        XCTAssertEqual(
+            DesktopSidebarProjection.smartSections(snapshot: fallbackSnap, sessions: [first], layout: .empty).map(\.id),
+            ["smart-fallback"]
+        )
+
+        // 4. Once grouped, initial catch-up is not needed.
+        let groupedSnap = try JSONDecoder().decode(
+            SmartListSnapshot.self,
+            from: Data("""
+            {
+              "schema_version": 1,
+              "revision": 2,
+              "generated_at": \(now),
+              "groups": [
+                {
+                  "id": "grp_exp",
+                  "name": "Expense Tracker",
+                  "desc": "Personal finance web app",
+                  "last_active_at": \(now - 5),
+                  "session_count": 1,
+                  "sessions": [
+                    {"key": "claude:first-1", "ref": "claude:first-1", "title": "Build expense tracker", "runtime": "claude", "mtime": \(now - 5), "live": true, "attention_kind": "none", "project": "expense-app"}
+                  ]
+                }
+              ],
+              "staging_new": [],
+              "fallback_recent": [],
+              "pinned_active": []
+            }
+            """.utf8)
+        )
+        XCTAssertFalse(groupedSnap.needsInitialCatchUp)
+        XCTAssertEqual(
+            SessionListStore.Section.smartSections(snapshot: groupedSnap, sessions: [first], now: now).map(\.id),
+            ["smart-group-grp_exp"]
+        )
+        XCTAssertEqual(
+            DesktopSidebarProjection.smartSections(snapshot: groupedSnap, sessions: [first], layout: .empty).map(\.id),
+            ["smart-group-grp_exp"]
+        )
+    }
+
+    func testApplyAliasesOverwritesStalePersistedAliasWithAuthoritativeTarget() {
+        let store = SessionListStore()
+        let wrong = SessionSummary(
+            key: "antigravity:933fa3f6",
+            runtime: "antigravity",
+            title: "PocketDesktop",
+            cwd: "/tmp/Codes/PocketDesktop",
+            mtime: 100
+        )
+        let right = SessionSummary(
+            key: "antigravity:e55cc566",
+            runtime: "antigravity",
+            title: "Corral Handoff",
+            cwd: "/tmp/Codes/Corral",
+            mtime: 200
+        )
+        let provisional = SessionSummary(
+            key: "antigravity:b84a0c20",
+            runtime: "antigravity",
+            title: "Antigravity · 新会话",
+            cwd: "/tmp/Codes/Corral",
+            mtime: 190
+        )
+        store.updateSessions([wrong, provisional])
+
+        // Simulate stale/wrong provisional promotion persisted earlier.
+        XCTAssertTrue(store.applyAliases(["antigravity:b84a0c20": "antigravity:933fa3f6"]))
+        XCTAssertEqual(store.resolvedKey("antigravity:b84a0c20"), "antigravity:933fa3f6")
+
+        // Host later publishes the real canonical target for the same provisional key.
+        store.updateSessions([wrong, right])
+        XCTAssertTrue(
+            store.applyAliases(["antigravity:b84a0c20": "antigravity:e55cc566"]),
+            "Authoritative host alias must overwrite a previously persisted wrong alias"
+        )
+        XCTAssertEqual(store.resolvedKey("antigravity:b84a0c20"), "antigravity:e55cc566")
+        XCTAssertEqual(store.session(for: "antigravity:b84a0c20")?.key, "antigravity:e55cc566")
+        XCTAssertEqual(store.session(for: "antigravity:933fa3f6")?.title, "PocketDesktop")
+    }
+
+    func testDesktopLayoutCanonicalizedPromotesSplitMembersFocusAndPins() {
+        let store = SessionListStore()
+        let prov = SessionSummary(key: "antigravity:b84a0c20", runtime: "antigravity", title: "New", cwd: "/tmp/corral", mtime: 10)
+        let canon = SessionSummary(key: "antigravity:e55cc566", runtime: "antigravity", title: "Real", cwd: "/tmp/corral", mtime: 20)
+        let peer = SessionSummary(key: "pi:802a3c0f", runtime: "pi", title: "Peer", cwd: "/tmp/corral", mtime: 15)
+        store.updateSessions([prov, canon, peer])
+        XCTAssertTrue(store.applyAliases(["antigravity:b84a0c20": "antigravity:e55cc566"]))
+
+        let rawLayout = DesktopLayout(
+            revision: 7,
+            groups: [
+                DesktopGroup(
+                    id: "grp-1",
+                    name: "split",
+                    project: "/tmp/corral",
+                    members: ["pi:802a3c0f", "antigravity:b84a0c20"],
+                    focus: "antigravity:b84a0c20"
+                )
+            ],
+            pinnedSessions: ["antigravity:b84a0c20": 123.0]
+        )
+        let canonical = rawLayout.canonicalized { store.resolvedKey($0) }
+        XCTAssertEqual(canonical.group(containing: "antigravity:e55cc566")?.id, "grp-1")
+        XCTAssertEqual(canonical.groups.first?.members, ["pi:802a3c0f", "antigravity:e55cc566"])
+        XCTAssertEqual(canonical.groups.first?.focus, "antigravity:e55cc566")
+        XCTAssertEqual(canonical.pinnedSessions["antigravity:e55cc566"], 123.0)
+        XCTAssertNil(canonical.pinnedSessions["antigravity:b84a0c20"])
+    }
+
+    func testConversationStorePromoteSessionKeyMigratesIdentityAndPersistedTail() {
+        let hostID = "promote-key-test-\(UUID().uuidString)"
+        let store = ConversationStore(
+            sessionKey: "antigravity:prov1",
+            client: nil,
+            live: true,
+            hostID: hostID
+        )
+        _ = store.enqueueLocalUser("draft before promotion")
+        store.promoteSessionKey(to: "antigravity:canon1")
+        XCTAssertEqual(store.sessionKey, "antigravity:canon1")
+
+        let reloaded = ConversationTailCache.load(hostID: hostID, sessionKey: "antigravity:canon1")
+        XCTAssertNotNil(reloaded)
+        XCTAssertTrue(reloaded?.messages.contains(where: { $0.text == "draft before promotion" }) == true)
+    }
+
+    func testChronologicalSectionsPreserveFirstSeenOrderAcrossLiveUpdatesAndAliasMigration() {
+        let now = Date()
+        let store = SessionListStore(now: { now }, calendar: { .current })
+        store.loadPersisted(hostID: "stable-order-host-\(UUID().uuidString)")
+
+        let t0 = now.timeIntervalSince1970
+        let s1 = SessionSummary(key: "codex:first", runtime: "codex", title: "First", cwd: "/p", mtime: t0 - 10, live: true)
+        let s2 = SessionSummary(key: "codex:prov2", runtime: "codex", title: "Second", cwd: "/p", mtime: t0 - 20, live: true)
+        let s3 = SessionSummary(key: "codex:third", runtime: "codex", title: "Third", cwd: "/p", mtime: t0 - 30, live: true)
+        store.updateSessions([s1, s2, s3])
+        XCTAssertEqual(store.sections.first?.sessions.map(\.key), ["codex:first", "codex:prov2", "codex:third"])
+
+        // Live mtime tick: third becomes newest -> order MUST NOT reshuffle.
+        let s3Hot = SessionSummary(key: "codex:third", runtime: "codex", title: "Third", cwd: "/p", mtime: t0 + 50, live: true)
+        store.updateSessions([s3Hot, s1, s2])
+        XCTAssertEqual(store.sections.first?.sessions.map(\.key), ["codex:first", "codex:prov2", "codex:third"])
+
+        // Provisional -> canonical alias migration keeps slot 1 in place.
+        store.migrateSession(from: "codex:prov2", to: "codex:canon2")
+        XCTAssertEqual(store.sections.first?.sessions.map(\.key), ["codex:first", "codex:canon2", "codex:third"])
+
+        // Brand-new session inserts at the top without reshuffling existing rows.
+        let brandNew = SessionSummary(key: "codex:fresh", runtime: "codex", title: "Fresh", cwd: "/p", mtime: t0 + 60, live: true)
+        store.updateSessions([brandNew, s3Hot, s1, SessionSummary(key: "codex:canon2", runtime: "codex", title: "Second", cwd: "/p", mtime: t0 - 20, live: true)])
+        XCTAssertEqual(store.sections.first?.sessions.map(\.key), ["codex:fresh", "codex:first", "codex:canon2", "codex:third"])
+
+        // Explicit reset (pull-to-refresh) rebases to current recency.
+        store.resetStableOrder()
+        XCTAssertEqual(store.sections.first?.sessions.map(\.key), ["codex:fresh", "codex:third", "codex:first", "codex:canon2"])
     }
 }

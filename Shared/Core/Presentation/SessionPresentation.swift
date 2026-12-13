@@ -182,22 +182,242 @@ enum SessionPresentation {
         activityMarker(for: session) != nil || hasUnread(for: session)
     }
 
-    /// Preview slice for a collapsed smart group: keeps the first `previewLimit` items
-    /// and always reveals any remaining session that has a red/yellow/green status dot.
+    /// Presentation surface for a Smart List section header.
+    enum SmartHeaderSurface: Equatable, Sendable {
+        /// Inline section header inside the scrollable list.
+        case inline(isExpanded: Bool)
+        /// Stacked sticky header pinned to the top or bottom dock edge.
+        /// Always displays the rolled-up dot because member rows can be
+        /// partially or fully scrolled out of view.
+        case stackedDock
+    }
+
+    /// Single source of truth for whether a section header (Smart List or date-grouped)
+    /// renders a rolled-up status dot.
+    /// - Expanded inline headers hide the dot (member rows sit directly below).
+    /// - Collapsed inline headers and ALL stacked sticky-docked headers render
+    ///   at most one dot with precedence: red (`unread`) > yellow (`waiting`) > green (`working`/`recent`).
+    static func sectionHeaderStatusDot<S: Sequence>(
+        in sessions: S,
+        surface: SmartHeaderSurface
+    ) -> StatusMarker? where S.Element == SessionSummary {
+        switch surface {
+        case .inline(isExpanded: true):
+            return nil
+        case .inline(isExpanded: false), .stackedDock:
+            return dominantStatusMarker(in: sessions)
+        }
+    }
+
+    /// Single rolled-up status dot for a collection of sessions (e.g. Smart List group header).
+    /// Precedence: red (`unread`) > yellow (`waiting`) > green (`working` / `recent`) > `nil`.
+    /// Normalizes `.recent` to `.working` because both represent the green activity dot.
+    static func dominantStatusMarker<S: Sequence>(
+        in sessions: S
+    ) -> StatusMarker? where S.Element == SessionSummary {
+        var best: StatusMarker?
+        for session in sessions {
+            if hasUnread(for: session) {
+                return .unread
+            }
+            switch activityMarker(for: session) {
+            case .waiting:
+                best = .waiting
+            case .working, .recent:
+                if best == nil {
+                    best = .working
+                }
+            case .unread, nil:
+                break
+            }
+        }
+        return best
+    }
+
+    /// Preview slice for a collapsed smart group: strictly keeps the first `previewLimit` items
+    /// so background status-dot changes never pop hidden rows in or out and shift sections below.
+    /// Hidden activity is rolled up onto the "Show N more" row via `smartGroupHiddenStatusMarker`.
     static func smartGroupPreviewItems<T>(
         _ items: [T],
         previewLimit: Int,
         session: (T) -> SessionSummary
     ) -> [T] {
+        _ = session
         guard items.count > previewLimit else { return items }
-        var result: [T] = []
-        result.reserveCapacity(items.count)
-        for (idx, item) in items.enumerated() {
-            if idx < previewLimit || hasStatusDot(for: session(item)) {
-                result.append(item)
+        return Array(items.prefix(previewLimit))
+    }
+
+    /// Rolled-up status dot (`Red > Yellow > Green`) for members currently hidden behind "Show N more".
+    static func smartGroupHiddenStatusMarker<T>(
+        _ items: [T],
+        previewLimit: Int,
+        session: (T) -> SessionSummary
+    ) -> StatusMarker? {
+        guard items.count > previewLimit else { return nil }
+        return dominantStatusMarker(in: items.dropFirst(previewLimit).lazy.map(session))
+    }
+
+    /// Default expansion rule shared by Mac and iOS for Smart List groups and fallback:
+    /// expands up to `defaultExpandedCount` leading groups (or the sole group if only one exists).
+    /// Collapsed groups beyond the default limit stay calmly collapsed even when status dots appear
+    /// because their inline and sticky headers already surface the rolled-up status dot.
+    static func defaultSmartSectionExpanded<S: Sequence>(
+        sectionID: String,
+        sessions: S,
+        orderedSmartSectionIDs: [String],
+        defaultExpandedCount: Int
+    ) -> Bool where S.Element == SessionSummary {
+        _ = sessions
+        if orderedSmartSectionIDs.count <= 1 {
+            return true
+        }
+        if let idx = orderedSmartSectionIDs.firstIndex(of: sectionID) {
+            return idx < defaultExpandedCount
+        }
+        return true
+    }
+
+    /// Remembers first-seen Smart List group and member order per host while honoring the host's
+    /// persisted initial order so live `mtime` ticks, reconnects, and periodic `smartlist.snapshot`
+    /// polls never reshuffle already-visible groups or sessions under the user's pointer.
+    final class SmartListStableOrder {
+        private var hostID: String?
+        private var groupOrder = FirstSeenOrder()
+        private var memberOrder = FirstSeenOrder()
+
+        func reset(for hostID: String? = nil) {
+            self.hostID = hostID
+            groupOrder = FirstSeenOrder()
+            memberOrder = FirstSeenOrder()
+        }
+
+        func migrate(from oldKey: String, to newKey: String) {
+            memberOrder.migrate(from: oldKey, to: newKey)
+        }
+
+        func stabilize<Section, Item>(
+            hostID: String,
+            sections: [Section],
+            hasSnapshot: Bool = true,
+            resolveKey: (String) -> String = { $0 },
+            sectionID: (Section) -> String,
+            isMovableGroup: (Section) -> Bool,
+            sectionLastActive: (Section) -> Double,
+            items: (Section) -> [Item],
+            itemKey: (Item) -> String,
+            itemTime: (Item) -> Double,
+            rebuildSection: (Section, [Item]) -> Section
+        ) -> [Section] {
+            if self.hostID != hostID {
+                reset(for: hostID)
+            }
+            // Do not seed fallback-only cold-start rows before the first real snapshot arrives.
+            guard hasSnapshot else { return sections }
+
+            // Reconcile any provisional keys already stored in memberOrder whose alias now points
+            // to a canonical key, even when incoming items only carry the canonical key.
+            memberOrder.reconcileAliases(resolveKey: resolveKey)
+
+            let seedGroups = groupOrder.isEmpty
+            let seedMembers = memberOrder.isEmpty
+            var leading: [Section] = []
+            var movable: [(id: String, originalIndex: Int, section: Section)] = []
+
+            for (idx, section) in sections.enumerated() {
+                let rawItems = items(section)
+                let stabilizedItems: [Item]
+                if isMovableGroup(section) {
+                    for item in rawItems {
+                        let rawKey = itemKey(item)
+                        let canonical = resolveKey(rawKey)
+                        if canonical != rawKey {
+                            memberOrder.migrate(from: rawKey, to: canonical)
+                        }
+                        memberOrder.register(id: canonical, time: itemTime(item), preserveInputOrder: seedMembers)
+                    }
+                    stabilizedItems = rawItems.enumerated().sorted { lhs, rhs in
+                        let lk = resolveKey(itemKey(lhs.element))
+                        let rk = resolveKey(itemKey(rhs.element))
+                        let lr = memberOrder.rank[lk] ?? Int.max
+                        let rr = memberOrder.rank[rk] ?? Int.max
+                        if lr != rr { return lr < rr }
+                        return lhs.offset < rhs.offset
+                    }.map(\.element)
+                } else {
+                    stabilizedItems = rawItems
+                }
+
+                let rebuilt = rebuildSection(section, stabilizedItems)
+                if isMovableGroup(section) {
+                    let id = sectionID(section)
+                    groupOrder.register(id: id, time: sectionLastActive(section), preserveInputOrder: seedGroups)
+                    movable.append((id, idx, rebuilt))
+                } else {
+                    leading.append(rebuilt)
+                }
+            }
+
+            movable.sort { lhs, rhs in
+                let lr = groupOrder.rank[lhs.id] ?? Int.max
+                let rr = groupOrder.rank[rhs.id] ?? Int.max
+                if lr != rr { return lr < rr }
+                return lhs.originalIndex < rhs.originalIndex
+            }
+
+            return leading + movable.map(\.section)
+        }
+
+        private struct FirstSeenOrder {
+            private(set) var rank: [String: Int] = [:]
+            private var ids: [String] = []
+            private var firstSeenTime: [String: Double] = [:]
+
+            var isEmpty: Bool { ids.isEmpty }
+
+            mutating func reconcileAliases(resolveKey: (String) -> String) {
+                var snapshot = ids
+                var changed = false
+                for idx in snapshot.indices {
+                    let oldKey = snapshot[idx]
+                    let nextKey = resolveKey(oldKey)
+                    if !nextKey.isEmpty, nextKey != oldKey {
+                        migrate(from: oldKey, to: nextKey)
+                        changed = true
+                    }
+                }
+                _ = changed
+                snapshot.removeAll(keepingCapacity: false)
+            }
+
+            mutating func migrate(from oldKey: String, to newKey: String) {
+                guard !oldKey.isEmpty, !newKey.isEmpty, oldKey != newKey else { return }
+                guard let oldIdx = ids.firstIndex(of: oldKey) else { return }
+                if firstSeenTime[newKey] != nil {
+                    ids.remove(at: oldIdx)
+                    firstSeenTime.removeValue(forKey: oldKey)
+                } else {
+                    ids[oldIdx] = newKey
+                    let t = firstSeenTime.removeValue(forKey: oldKey) ?? 0
+                    firstSeenTime[newKey] = t
+                }
+                rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
+            }
+
+            mutating func register(id: String, time: Double, preserveInputOrder: Bool = false) {
+                guard firstSeenTime[id] == nil else { return }
+                let index: Int
+                if preserveInputOrder {
+                    index = ids.endIndex
+                } else {
+                    index = ids.firstIndex {
+                        firstSeenTime[$0, default: 0] < time
+                    } ?? ids.endIndex
+                }
+                ids.insert(id, at: index)
+                firstSeenTime[id] = time
+                rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
             }
         }
-        return result
     }
 
     /// 列表时间：按 `mtime` 现算相对文案（刚刚 / N分钟前 / N小时前），超过一天用 `MM-dd HH:mm`。
@@ -244,15 +464,17 @@ enum SessionPresentation {
 
     /// 列表预览：按最新发言方展示最近一条消息（user 或 assistant），缺省或旧宿主回退优先助手再用户。
     static func preview(for session: SessionSummary) -> String {
-        let source: String
+        let rawSource: String
         switch session.lastMessageRole {
         case "user":
-            source = session.lastUser.isEmpty ? session.lastAgent : session.lastUser
+            rawSource = session.lastUser.isEmpty ? session.lastAgent : session.lastUser
         case "assistant":
-            source = session.lastAgent.isEmpty ? session.lastUser : session.lastAgent
+            rawSource = session.lastAgent.isEmpty ? session.lastUser : session.lastAgent
         default:
-            source = session.lastAgent.isEmpty ? session.lastUser : session.lastAgent
+            rawSource = session.lastAgent.isEmpty ? session.lastUser : session.lastAgent
         }
+        let cleanedBody = HostPasteAttachment.body(rawSource)
+        let source = cleanedBody.isEmpty ? rawSource : cleanedBody
         // A list excerpt is bounded; full source remains available in the conversation.
         let excerpt = String(source.prefix(1_024))
         let key = excerpt as NSString

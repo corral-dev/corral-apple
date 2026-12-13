@@ -403,7 +403,7 @@ nonisolated struct CachedHostWorkflows: Codable, Sendable, Equatable {
 
 enum HostWorkflowCache {
     static var directoryOverride: URL?
-    private static let io = DispatchQueue(label: "com.x0c.corral.host-workflows", qos: .utility)
+    private static let io = DispatchQueue(label: "com.caozc.corral.host-workflows", qos: .utility)
 
     static func load(hostID: String) -> CachedHostWorkflows? {
         guard let url = fileURL(hostID: hostID),

@@ -58,4 +58,47 @@ import XCTest
         XCTAssertTrue(restored.aborted)
         XCTAssertTrue(restored.transient)
     }
+
+    func testQuotaRecoveredIdentityBypassesRuntimeFilterAndRequiresCompletionAnchor() {
+        let valid = SessionSummary(
+            key: "quotas:codex:dev@example.com",
+            runtime: "Codex",
+            title: "Codex · dev@example.com",
+            mtime: 100,
+            lastAgent: "5h 100%",
+            completionID: "quota:codex/dev@example.com:100"
+        )
+        let missingAnchor = SessionSummary(
+            key: "quotas:codex:dev@example.com",
+            runtime: "Codex",
+            title: "Codex · dev@example.com",
+            mtime: 100,
+            lastAgent: "5h 100%",
+            completionID: ""
+        )
+        let id1 = SessionNotificationKind.quotaRecovered.identity(hostID: "host-1", session: valid)
+        XCTAssertNotNil(id1)
+        XCTAssertNil(SessionNotificationKind.quotaRecovered.identity(hostID: "host-1", session: missingAnchor))
+
+        let nextWindow = SessionSummary(
+            key: "quotas:codex:dev@example.com",
+            runtime: "Codex",
+            title: "Codex · dev@example.com",
+            mtime: 200,
+            lastAgent: "5h 100%",
+            completionID: "quota:codex/dev@example.com:200"
+        )
+        XCTAssertNotEqual(id1, SessionNotificationKind.quotaRecovered.identity(hostID: "host-1", session: nextWindow))
+    }
+
+    func testQuotaRecoveredPreferenceDefaultsTrueAndPersists() {
+        let name = "CorralQuotaNotifyPrefTests-\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = CompletionNotificationPreferences(defaults: defaults)
+        XCTAssertTrue(preferences.quotaRecovered)
+        preferences.quotaRecovered = false
+        let restored = CompletionNotificationPreferences(defaults: defaults)
+        XCTAssertFalse(restored.quotaRecovered)
+    }
 }

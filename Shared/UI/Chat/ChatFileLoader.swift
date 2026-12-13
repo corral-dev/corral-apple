@@ -102,7 +102,7 @@ final class ChatFileLoader {
         let sha256: String
     }
 
-    let hostID: String
+    private(set) var hostID: String
     let sessionKey: String
     private weak var client: RemoteClient?
 
@@ -146,6 +146,15 @@ final class ChatFileLoader {
         self.client = client
         self.hostID = hostID
         self.sessionKey = sessionKey
+    }
+
+    func bind(client nextClient: RemoteClient?, hostID nextHostID: String) {
+        if !nextHostID.isEmpty, nextHostID != hostID {
+            hostID = nextHostID
+        }
+        if client.map(ObjectIdentifier.init) != nextClient.map(ObjectIdentifier.init) {
+            client = nextClient
+        }
     }
 
     func presentation(for layerID: UUID) -> MarkdownPresentation? {

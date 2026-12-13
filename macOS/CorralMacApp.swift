@@ -39,9 +39,11 @@ private enum LaunchPrewarmer {
             async let sessionWarm: Void = SessionListCache.preload(hostID: host.hostID)
             HostKeychain.preloadDevicePrivateKey()
             if let key = try? HostKeychain.readDevicePrivateKey() {
+                let pqSeed = try? HostKeychain.readDeviceMLDSA65Seed()
                 LaunchHandshakePrewarmer.prewarm(
                     host: host,
                     devicePrivateKey: key,
+                    deviceMLDSA65Seed: pqSeed,
                     includeLocal: true,
                     deviceName: deviceName,
                     terminalTheme: terminalTheme
@@ -67,7 +69,9 @@ struct CorralMacApp: App {
 
     init() {
         LaunchClock.markLaunch()
+        LegacyDefaultsMigration.migrateIfNeeded()
         ClientMemoryPressure.install()
+        ProAccountPluginBootstrap.registerIfAvailable()
         ProVoicePluginBootstrap.registerIfAvailable()
         let model = AppModel()
         _appModel = State(initialValue: model)
@@ -217,17 +221,11 @@ final class MacCommandCenter {
     var toggleViewRequest = 0
     var searchRequest = 0
     var pinRequest = 0
-    /// Focus-pane requests need a counter, not an assigned index: pressing ⌘2
-    /// twice before the window clears the value must deliver two requests.
-    var focusPaneIndex = 0
-    var focusPaneRequest = 0
     var pairRequest = 0
-    var nextAttentionRequest = 0
-    var previousAttentionRequest = 0
+    var pairDeviceRequest = 0
     var toggleTerminalRequest = 0
     var newTerminalTabRequest = 0
     var openInSplitRequest = 0
-    var restartRequest = 0
     var toggleVoiceInputRequest = 0
     var showQuotasRequest = 0
     var openSettingsRequest = 0
@@ -249,8 +247,6 @@ final class MacCommandCenter {
     }
     @ObservationIgnored var onSidebarSelectionChange: (() -> Void)?
     var canOpenInSplit = false
-    var canRestartSession = false
-    var paneCount = 0
     /// The machine runs project shells and this pairing may use them.
     var canUseTerminal = false
     /// Whether the main window currently has a connected, writable machine.
@@ -299,6 +295,10 @@ struct MacCommands: Commands {
             Divider()
             Button("mac.pair_machine") { center.pairRequest += 1 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+            if !MacHostCommand.isSandboxed {
+                Button("mac.pair_device.menu") { center.pairDeviceRequest += 1 }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+            }
         }
         CommandGroup(after: .textEditing) {
             Button("mac.search.title") { center.searchRequest += 1 }
@@ -316,30 +316,13 @@ struct MacCommands: Commands {
                       systemImage: center.focusedSessionPinned ? "pin.slash" : "pin")
             }
                 .labelStyle(.titleAndIcon)
-                .keyboardShortcut("p", modifiers: [.command, .option])
+                .keyboardShortcut("p", modifiers: .command)
                 .disabled(!center.hasFocusedPane || !center.canCreateSession)
-            Button("session.actions.restart") { center.restartRequest += 1 }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(!center.canRestartSession)
             if VoiceInputPluginRegistry.shared.isEnabled {
                 Button("voice.input.toggle") { center.toggleVoiceInputRequest += 1 }
-                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .keyboardShortcut("i", modifiers: .command)
                     .disabled(!center.hasFocusedPane)
             }
-            Divider()
-            ForEach(0..<4, id: \.self) { index in
-                Button("mac.pane.focus \(index + 1)") {
-                    center.focusPaneIndex = index
-                    center.focusPaneRequest += 1
-                }
-                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                .disabled(index >= center.paneCount)
-            }
-            Divider()
-            Button("mac.menu.next_needs_you") { center.nextAttentionRequest += 1 }
-                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-            Button("mac.menu.previous_needs_you") { center.previousAttentionRequest += 1 }
-                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
         }
         CommandGroup(after: .toolbar) {
             Button("mac.navigation.back") { center.backRequest += 1 }

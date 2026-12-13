@@ -1,3 +1,4 @@
+import SwiftUI
 import SwiftTerm
 import UIKit
 import XCTest
@@ -5,6 +6,54 @@ import XCTest
 
 @MainActor
 final class TerminalFunctionKeypadTests: XCTestCase {
+    private var previousVoiceEnabled = false
+
+    override func setUp() {
+        super.setUp()
+        previousVoiceEnabled = VoiceInputPluginRegistry.shared.plugin.isUserEnabled
+        VoiceInputPluginRegistry.shared.plugin.isUserEnabled = false
+    }
+
+    override func tearDown() {
+        VoiceInputPluginRegistry.shared.plugin.isUserEnabled = previousVoiceEnabled
+        super.tearDown()
+    }
+
+    func testEnablingVoicePluginExposesMicKeyInTerminalShortcutStrip() throws {
+        final class StubVoicePlugin: VoiceInputPlugin {
+            let id = "stub.voice"
+            let name = "voice"
+            let version = "0.2.0"
+            let isAvailable = true
+            var isUserEnabled = true
+            let isEntitled = true
+            let statusSummary = "Auto"
+            let snapshot = VoiceInputSnapshot()
+            func startDictation(contextSummary: String?, onChange: @escaping @MainActor (VoiceInputSnapshot) -> Void, onCommit: @escaping @MainActor (String) -> Void) {}
+            func stopDictation() {}
+            func cancelDictation() {}
+            func makeSettingsSheet() -> AnyView { AnyView(EmptyView()) }
+        }
+
+        let originalPlugin = VoiceInputPluginRegistry.shared.plugin
+        defer { VoiceInputPluginRegistry.shared.register(originalPlugin) }
+
+        let stub = StubVoicePlugin()
+        VoiceInputPluginRegistry.shared.register(stub)
+
+        let terminal = ShellTerminalHost(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        let strip = try XCTUnwrap(terminal.inputAccessoryView as? TerminalShortcutStrip)
+        XCTAssertEqual(buttons(in: strip).count, 12)
+        let micButton = try shortcut("mic", in: strip)
+        let beforeReq = VoiceInputPluginRegistry.shared.terminalToggleRequest
+        micButton.sendActions(for: .primaryActionTriggered)
+        XCTAssertEqual(VoiceInputPluginRegistry.shared.terminalToggleRequest, beforeReq + 1)
+
+        stub.isUserEnabled = false
+        strip.refreshState()
+        XCTAssertEqual(buttons(in: strip).count, 11)
+    }
+
     func testActualShortcutToggleKeepsStripAndRestoresSystemInput() throws {
         let terminal = ShellTerminalHost(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
         let strip = try XCTUnwrap(terminal.inputAccessoryView as? TerminalShortcutStrip)

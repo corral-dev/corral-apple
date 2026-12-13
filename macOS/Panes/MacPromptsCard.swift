@@ -107,7 +107,14 @@ struct MacPromptsCard: View {
     var maxResizeWidth: CGFloat? = nil
     /// The clicked row's jump status, shown in place of its time.
     var status: TerminalPromptRowStatus? = nil
+    /// Whether the session allows composing new input (false for read-only pairings).
+    var canInsertIntoComposer = true
+    /// True when the user saved a custom card width so the card menu can offer Reset Width.
+    var isCustomWidth = false
     var onSelect: (RichMessage) -> Void = { _ in }
+    var onCopy: ((RichMessage) -> Void)? = nil
+    var onInsertIntoComposer: ((RichMessage) -> Void)? = nil
+    var onCopyAll: (() -> Void)? = nil
     /// Fixed footer: return the pane to the latest position (owner 2026-10-25,
     /// pinned to the bottom 2026-10-31).
     var onJumpLatest: () -> Void = {}
@@ -181,6 +188,11 @@ struct MacPromptsCard: View {
                     .nativeOverlayScrollers()
                     .interfacePadding(.horizontal, Self.rowInset)
                     .interfacePadding(.top, Self.rowInset)
+                    .background {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .contextMenu { cardContextMenu }
+                    }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: {
                         if abs(listHeight - $0) >= 0.5 { listHeight = $0 }
                     }
@@ -222,11 +234,15 @@ struct MacPromptsCard: View {
                     .id(Self.latestRowID)
                     .interfacePadding(Self.rowInset)
             }
+            .contentShape(Rectangle())
+            .contextMenu { cardContextMenu }
         }
         .frame(width: effectiveWidth)
         .background {
             let shape = RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
             shape.fill(onTerminal ? Color(nsColor: TerminalAppearance.background) : Palette.elevatedCanvas)
+                .contentShape(shape)
+                .contextMenu { cardContextMenu }
         }
         .overlay {
             RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
@@ -268,6 +284,7 @@ struct MacPromptsCard: View {
                 onCommitWidth?(nil)
             }
             .highPriorityGesture(leadingResizeGesture)
+            .contextMenu { cardContextMenu }
             .accessibilityIdentifier("corral.prompts.resize.leading")
     }
 
@@ -330,6 +347,7 @@ struct MacPromptsCard: View {
         .interfacePadding(.bottom, Space.xs)
         .contentShape(Rectangle())
         .onTapGesture { setOpen(false) }
+        .contextMenu { cardContextMenu }
     }
 
     private func row(_ prompt: RichMessage) -> some View {
@@ -352,11 +370,116 @@ struct MacPromptsCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("corral.prompt.\(prompt.seq)")
+        .contextMenu { promptRowContextMenu(for: prompt) }
         .onHover { inside in
             if inside { hoveredID = prompt.id } else if hoveredID == prompt.id { hoveredID = nil }
         }
         // Compact rows cut long prompts at two lines; hovering shows the rest.
         .help(overContent ? Text(verbatim: Self.hoverText(prompt)) : Text("mac.prompts.jump"))
+    }
+
+    // MARK: - Context menus (owner request 2026-12-13)
+
+    private var hasCopyablePrompts: Bool {
+        !UserPromptActions.copyAllText(from: prompts).isEmpty
+    }
+
+    @ViewBuilder
+    private func promptRowContextMenu(for prompt: RichMessage) -> some View {
+        let promptText = UserPromptActions.copyableText(for: prompt)
+        Group {
+            Button {
+                performCopy(prompt)
+            } label: {
+                Label("prompts.menu.copy", systemImage: "doc.on.doc")
+            }
+            .disabled(promptText.isEmpty)
+
+            if let onInsertIntoComposer {
+                Button {
+                    onInsertIntoComposer(prompt)
+                } label: {
+                    Label("prompts.menu.insert_into_composer", systemImage: "square.and.pencil")
+                }
+                .disabled(!canInsertIntoComposer || promptText.isEmpty)
+            }
+
+            Button {
+                currentID = prompt.id
+                onSelect(prompt)
+            } label: {
+                Label("prompts.menu.jump", systemImage: "arrow.turn.down.right")
+            }
+
+            Divider()
+
+            Button {
+                performCopyAll()
+            } label: {
+                Label("prompts.menu.copy_all", systemImage: "list.bullet.clipboard")
+            }
+            .disabled(!hasCopyablePrompts)
+        }
+        .labelStyle(.titleAndIcon)
+        .tint(nil)
+    }
+
+    @ViewBuilder
+    private var cardContextMenu: some View {
+        Group {
+            Button {
+                performCopyAll()
+            } label: {
+                Label("prompts.menu.copy_all", systemImage: "list.bullet.clipboard")
+            }
+            .disabled(!hasCopyablePrompts)
+
+            Button {
+                onJumpLatest()
+            } label: {
+                Label("session.detail.user_prompts.jump_latest", systemImage: "arrow.down.to.line.compact")
+            }
+
+            Divider()
+
+            if isCustomWidth, let onCommitWidth {
+                Button {
+                    onCommitWidth(nil)
+                } label: {
+                    Label("prompts.menu.reset_width", systemImage: "arrow.left.and.right")
+                }
+            }
+
+            Button {
+                setOpen(false)
+            } label: {
+                Label("mac.prompts.hide", systemImage: "chevron.up")
+            }
+        }
+        .labelStyle(.titleAndIcon)
+        .tint(nil)
+    }
+
+    private func performCopy(_ prompt: RichMessage) {
+        if let onCopy {
+            onCopy(prompt)
+            return
+        }
+        let text = UserPromptActions.copyableText(for: prompt)
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func performCopyAll() {
+        if let onCopyAll {
+            onCopyAll()
+            return
+        }
+        let text = UserPromptActions.copyAllText(from: prompts)
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     /// Fixed footer: returns the pane to the latest position, never to a
@@ -456,7 +579,13 @@ struct MacPromptsCard: View {
     }
 
     private static func oneLine(_ prompt: RichMessage) -> String {
-        (prompt.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let raw = prompt.chatBodyText ?? prompt.text ?? ""
+        let body = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if !body.isEmpty { return body }
+        if HostPasteAttachment.hasAttachments(in: prompt.text) || prompt.hasLocalImages {
+            return String(localized: "chat.image.attachment_label")
+        }
+        return ""
     }
 
     /// Bounded so a very long prompt does not open a screen-sized tooltip.

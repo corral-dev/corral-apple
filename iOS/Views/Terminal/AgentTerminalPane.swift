@@ -52,6 +52,11 @@ struct AgentTerminalPane: View {
             if isPresented { status }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .mobileTerminalVoiceOverlay(
+            stream: stream,
+            isShell: false,
+            allowsInput: isActive && isReady && !isReadonly && !inputSuspended
+        )
         .allowsHitTesting(isPresented)
         .accessibilityHidden(!isPresented)
         .background {

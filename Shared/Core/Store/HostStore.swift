@@ -10,6 +10,25 @@ import Security
 @MainActor
 @Observable
 final class HostStore {
+    #if os(macOS)
+    enum DevicePairingMigration {
+        private static let key = "corral.pendingDevicePairings"
+
+        static func recordReplacement(hostIDs: [String], defaults: UserDefaults = .standard) {
+            defaults.set(hostIDs, forKey: key)
+        }
+
+        static func requiresPairing(_ id: String, defaults: UserDefaults = .standard) -> Bool {
+            defaults.stringArray(forKey: key)?.contains(id) == true
+        }
+
+        static func clear(_ id: String, defaults: UserDefaults = .standard) {
+            guard let ids = defaults.stringArray(forKey: key), ids.contains(id) else { return }
+            defaults.set(ids.filter { $0 != id }, forKey: key)
+        }
+    }
+    #endif
+
     static let shared = HostStore()
     private nonisolated static let localHostIDKey = "corral.localHostID"
 
@@ -32,7 +51,7 @@ final class HostStore {
     /// Tests use coverage directory: nil means the real Application Support path.
     static var directoryOverride: URL?
     /// File writes go here so pairing/rename never blocks the UI thread.
-    private static let io = DispatchQueue(label: "com.x0c.corral.paired-hosts", qos: .utility)
+    private static let io = DispatchQueue(label: "com.caozc.corral.paired-hosts", qos: .utility)
 
     private(set) var hosts: [HostInfo] = []
 
@@ -67,6 +86,9 @@ final class HostStore {
         }
         let key = RemoteCryptoKeys.generatePrivateKey()
         try saveKeychainPrivateKey(key)
+        #if os(macOS)
+        DevicePairingMigration.recordReplacement(hostIDs: hosts.map(\.hostID))
+        #endif
         return key
     }
 
@@ -138,6 +160,9 @@ final class HostStore {
     }
 
     func removeHost(hostID: String) {
+        #if os(macOS)
+        DevicePairingMigration.clear(hostID)
+        #endif
         hosts.removeAll { $0.hostID == hostID }
         HostKeychain.removeHostPublicKey(hostID: hostID)
         ConversationTailCache.removeAll(hostID: hostID)
@@ -164,6 +189,9 @@ final class HostStore {
         var fresh = HostInfo(from: payload)
         fresh.customName = existing?.customName
         upsertHost(fresh, syncKeychain: true)
+        #if os(macOS)
+        DevicePairingMigration.clear(payload.hostID)
+        #endif
     }
 
     /// 设置/清除本机自定义别名。空串表示清除，回到开发机下发的默认名。

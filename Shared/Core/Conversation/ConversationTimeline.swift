@@ -247,7 +247,23 @@ nonisolated enum ConversationMessageMerge: Sendable {
             bySequence[message.seq] = message
         }
         for message in incoming {
-            bySequence[message.seq] = message
+            if message.seq > 0,
+               let prior = bySequence[message.seq],
+               normalizedRole(message.role) == "user",
+               prior.hasLocalAttachments {
+                let incomingHasHostImages = !HostPasteAttachment.paths(in: message.text).isEmpty
+                let incomingHasHostFiles = !HostPasteAttachment.filePaths(in: message.text).isEmpty
+                var merged = message
+                if !incomingHasHostImages, merged.localImageData.isEmpty, !prior.localImageData.isEmpty {
+                    merged.localImageData = prior.localImageData
+                }
+                if !incomingHasHostFiles, merged.localFiles.isEmpty, !prior.localFiles.isEmpty {
+                    merged.localFiles = prior.localFiles
+                }
+                bySequence[message.seq] = merged
+            } else {
+                bySequence[message.seq] = message
+            }
         }
         return consumingLocalEchoes(displayOrdered(Array(bySequence.values)))
     }
@@ -283,8 +299,10 @@ nonisolated enum ConversationMessageMerge: Sendable {
         }
         officialUsers.sort { $0.seq < $1.seq }
         var claimed: Set<Int> = []
+        var inheritedImages: [Int: [Data]] = [:]
+        var inheritedFiles: [Int: [LocalFileAttachment]] = [:]
 
-        return messages.filter { message in
+        let filtered = messages.filter { message in
             guard message.seq < 0 else { return true }
             let role = normalizedRole(message.role)
             let body = displayBody(message)
@@ -295,13 +313,36 @@ nonisolated enum ConversationMessageMerge: Sendable {
                 official.seq > (message.localAfterSeq ?? 0)
                     && official.key == key
                     && !claimed.contains(official.seq)
-                    // The chat bubble keeps local previews until history also carries them.
-                    // Text-only projections can confirm a nonempty text match independently.
-                    && (official.hasAttachments || !message.hasLocalAttachments
-                        || (allowTextMatchWithoutAttachment && !body.isEmpty))
+                    // Attachment-only sends require host attachment paths to match;
+                    // text-bearing sends can match and inherit local attachments when
+                    // an older host or runtime omits attachment paths from history.
+                    && (official.hasAttachments || !message.hasLocalAttachments || !body.isEmpty)
             }) else { return true }
             claimed.insert(match.seq)
+            if !match.hasAttachments && !allowTextMatchWithoutAttachment {
+                if !message.localImageData.isEmpty {
+                    inheritedImages[match.seq] = message.localImageData
+                }
+                if !message.localFiles.isEmpty {
+                    inheritedFiles[match.seq] = message.localFiles
+                }
+            }
             return false
+        }
+        guard !inheritedImages.isEmpty || !inheritedFiles.isEmpty else { return filtered }
+        return filtered.map { message in
+            guard message.seq > 0 else { return message }
+            let images = inheritedImages[message.seq]
+            let files = inheritedFiles[message.seq]
+            guard images != nil || files != nil else { return message }
+            var copy = message
+            if let images, copy.localImageData.isEmpty {
+                copy.localImageData = images
+            }
+            if let files, copy.localFiles.isEmpty {
+                copy.localFiles = files
+            }
+            return copy
         }
     }
 

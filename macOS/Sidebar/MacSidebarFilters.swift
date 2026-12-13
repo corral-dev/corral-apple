@@ -12,7 +12,6 @@ struct MacSidebarFilters: View {
     @Binding var smartEnabled: Bool
     var smartCount: Int = 0
     var smartRefreshing: Bool = false
-    var onSmartRefresh: (() -> Void)? = nil
     private static let projectCandidateLimit = 24
     private static let projectMaxRows = 2
 
@@ -66,8 +65,7 @@ struct MacSidebarFilters: View {
         smartAvailable: Bool = false,
         smartEnabled: Binding<Bool> = .constant(false),
         smartCount: Int = 0,
-        smartRefreshing: Bool = false,
-        onSmartRefresh: (() -> Void)? = nil
+        smartRefreshing: Bool = false
     ) {
         self.sessions = sessions
         self._quickFilter = quickFilter
@@ -78,7 +76,6 @@ struct MacSidebarFilters: View {
         self._smartEnabled = smartEnabled
         self.smartCount = smartCount
         self.smartRefreshing = smartRefreshing
-        self.onSmartRefresh = onSmartRefresh
         self._choices = State(initialValue: InitialChoicesMemo.shared.initialChoices(for: sessions))
     }
 
@@ -107,11 +104,6 @@ struct MacSidebarFilters: View {
                         if smartEnabled { quickFilter = .all }
                     }
                     .fixedSize()
-                    .contextMenu {
-                        if let onSmartRefresh {
-                            Button("sessions.smart.refresh", action: onSmartRefresh)
-                        }
-                    }
                     .accessibilityLabel(Text("sessions.filter.smart"))
                     .accessibilityIdentifier("corral.filter.smart")
                 } else {

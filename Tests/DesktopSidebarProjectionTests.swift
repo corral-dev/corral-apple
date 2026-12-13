@@ -294,5 +294,110 @@ final class DesktopSidebarProjectionTests: XCTestCase {
         let malformed = FulltextLine(role: "user", text: "short", spans: [[3], [4, 2], [2, 99]])
         XCTAssertEqual(FulltextSnippet.window(malformed, maxLeadScalars: 90, lead: 20).ranges, [2..<5])
     }
+
+    func testSectionHeaderStatusDotCoversSmartAndDateSections() {
+        let unread = SessionSummary(key: "codex:r", attention: .unread, marker: "unread")
+        let waiting = SessionSummary(key: "codex:y", attention: .waiting, marker: "waiting")
+        let working = SessionSummary(key: "codex:g", attention: .working, marker: "working")
+
+        // Date-grouped & pinned sections share the exact same inline + stacked-dock rollup model.
+        let pinnedSection = DesktopSidebarProjection.Section(
+            kind: .pinned,
+            items: [.init(session: working, split: nil), .init(session: unread, split: nil)]
+        )
+        let todaySection = DesktopSidebarProjection.Section(
+            kind: .bucket(.today),
+            items: [.init(session: working, split: nil), .init(session: waiting, split: nil)]
+        )
+        XCTAssertEqual(pinnedSection.dominantStatusMarker, .unread)
+        XCTAssertEqual(pinnedSection.headerStatusDot(surface: .inline(isExpanded: false)), .unread)
+        XCTAssertNil(pinnedSection.headerStatusDot(surface: .inline(isExpanded: true)))
+        XCTAssertEqual(pinnedSection.headerStatusDot(surface: .stackedDock), .unread)
+
+        XCTAssertEqual(todaySection.dominantStatusMarker, .waiting)
+        XCTAssertEqual(todaySection.headerStatusDot(surface: .inline(isExpanded: false)), .waiting)
+        XCTAssertNil(todaySection.headerStatusDot(surface: .inline(isExpanded: true)))
+        XCTAssertEqual(todaySection.headerStatusDot(surface: .stackedDock), .waiting)
+
+        let smartGroup = DesktopSidebarProjection.Section(
+            kind: .smartGroup(id: "grp_1", name: "Corral", desc: ""),
+            items: [
+                .init(session: working, split: nil),
+                .init(session: waiting, split: nil),
+            ]
+        )
+        XCTAssertEqual(smartGroup.dominantStatusMarker, .waiting)
+        XCTAssertEqual(smartGroup.headerStatusDot(surface: .inline(isExpanded: false)), .waiting)
+        XCTAssertNil(
+            smartGroup.headerStatusDot(surface: .inline(isExpanded: true)),
+            "Expanded inline section header must hide the rolled-up dot"
+        )
+        XCTAssertEqual(
+            smartGroup.headerStatusDot(surface: .stackedDock),
+            .waiting,
+            "Stacked sticky dock header must always display the rolled-up dot"
+        )
+    }
+
+    func testSmartSectionsRollupUsesFullMembersFallbackAndLiveUnreadClear() throws {
+        let json = """
+        {
+          "revision": 7,
+          "updated_at": 1764820000.0,
+          "groups": [
+            {
+              "id": "grp_corral",
+              "name": "Corral",
+              "desc": "Core work",
+              "last_active_at": 1764820000.0,
+              "session_count": 5,
+              "sessions": [
+                {"key": "codex:1", "title": "s1", "runtime": "codex", "mtime": 1764820000.0, "attention_kind": "none"},
+                {"key": "codex:2", "title": "s2", "runtime": "codex", "mtime": 1764819900.0, "attention_kind": "none"},
+                {"key": "codex:3", "title": "s3", "runtime": "codex", "mtime": 1764819800.0, "attention_kind": "working"},
+                {"key": "codex:fallback_wait", "title": "s4", "runtime": "codex", "mtime": 1764819700.0, "attention_kind": "waiting"},
+                {"key": "codex:deleted_red", "title": "s5", "runtime": "codex", "mtime": 1764819600.0, "attention_kind": "unread"}
+              ]
+            }
+          ],
+          "fallback_recent": [],
+          "pinned_active": [],
+          "staging_new": []
+        }
+        """
+        let snapshot = try JSONDecoder().decode(SmartListSnapshot.self, from: Data(json.utf8))
+        let liveWithRed: [SessionSummary] = [
+            SessionSummary(key: "codex:1", runtime: "codex", title: "s1", mtime: 1764820000, attention: .unread, marker: "unread"),
+            SessionSummary(key: "codex:2", runtime: "codex", title: "s2", mtime: 1764819900, attention: .none, marker: ""),
+            SessionSummary(key: "codex:3", runtime: "codex", title: "s3", mtime: 1764819800, attention: .working, marker: "working"),
+        ]
+        let withRedSections = DesktopSidebarProjection.smartSections(
+            snapshot: snapshot,
+            sessions: liveWithRed,
+            layout: .empty,
+            isDeleted: { $0 == "codex:deleted_red" }
+        )
+        let grpWithRed = try XCTUnwrap(withRedSections.first)
+        XCTAssertEqual(grpWithRed.items.count, 4)
+        XCTAssertEqual(grpWithRed.headerStatusDot(surface: .inline(isExpanded: false)), .unread)
+        XCTAssertNil(grpWithRed.headerStatusDot(surface: .inline(isExpanded: true)))
+        XCTAssertEqual(grpWithRed.headerStatusDot(surface: .stackedDock), .unread)
+
+        // After local unread clear on codex:1, rollup immediately drops from red to yellow (from fallback_wait at index 3).
+        let liveAfterClear: [SessionSummary] = [
+            SessionSummary(key: "codex:1", runtime: "codex", title: "s1", mtime: 1764820000, attention: .none, marker: ""),
+            SessionSummary(key: "codex:2", runtime: "codex", title: "s2", mtime: 1764819900, attention: .none, marker: ""),
+            SessionSummary(key: "codex:3", runtime: "codex", title: "s3", mtime: 1764819800, attention: .working, marker: "working"),
+        ]
+        let afterClearSections = DesktopSidebarProjection.smartSections(
+            snapshot: snapshot,
+            sessions: liveAfterClear,
+            layout: .empty,
+            isDeleted: { $0 == "codex:deleted_red" }
+        )
+        let grpAfterClear = try XCTUnwrap(afterClearSections.first)
+        XCTAssertEqual(grpAfterClear.headerStatusDot(surface: .inline(isExpanded: false)), .waiting)
+        XCTAssertEqual(grpAfterClear.headerStatusDot(surface: .stackedDock), .waiting)
+    }
 }
 

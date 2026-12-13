@@ -10,11 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # scan in check_localizations.py; both mode labels must exist in the catalog.
 CATALOG = json.loads((ROOT / "Shared/Resources/Localizable.xcstrings").read_text())["strings"]
 for key in ("sessions.filter.attention", "sessions.filter.active"):
-    for language in ("en", "zh-Hans"):
+    for language in ("en", "zh-Hans", "ja"):
         unit = CATALOG[key]["localizations"][language]["stringUnit"]
         if unit["state"] != "translated" or not unit["value"].strip():
             raise AssertionError(f"Missing translated quick-filter label: {key}/{language}")
-print("PASS dynamic quick-filter labels in English and Simplified Chinese", flush=True)
+print("PASS dynamic quick-filter labels in English, Simplified Chinese, and Japanese", flush=True)
 
 PROBE = r'''
 import Foundation

@@ -27,6 +27,19 @@ enum Palette {
     /// A quiet warm note for auxiliary icon/number surfaces, not message fills.
     static let warmSurface = Color("WarmSurface")
 
+    /// Warm amber-gold Pro accent ink & badge wash (matches `CorralProPalette`).
+    static func proAccent(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.961, green: 0.718, blue: 0.259)
+            : Color(red: 0.706, green: 0.325, blue: 0.035)
+    }
+
+    static func proBadgeFill(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.961, green: 0.718, blue: 0.259).opacity(0.18)
+            : Color(red: 0.780, green: 0.410, blue: 0.055).opacity(0.13)
+    }
+
     // MARK: - 助手配色（电脑端同源）
 
     static let antigravity = Color(hex: 0x22D3EE)
@@ -112,6 +125,23 @@ enum Palette {
         case .working: attentionWorking
         case .unread: attentionUnread
         case .none: .clear
+        }
+    }
+
+    static func statusDotColor(for marker: SessionPresentation.StatusMarker) -> Color {
+        switch marker {
+        case .waiting: attentionWaiting
+        case .working, .recent: attentionWorking
+        case .unread: attentionUnread
+        }
+    }
+
+    static func statusDotLabel(for marker: SessionPresentation.StatusMarker) -> LocalizedStringKey {
+        switch marker {
+        case .waiting: "sessions.attention.waiting"
+        case .working: "sessions.attention.working"
+        case .unread: "sessions.attention.unread"
+        case .recent: "sessions.live"
         }
     }
 

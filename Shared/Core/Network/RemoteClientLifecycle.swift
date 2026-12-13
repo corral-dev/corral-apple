@@ -10,6 +10,8 @@ import Foundation
         dataBindingTask = nil
         upgradeTask?.cancel()
         upgradeTask = nil
+        deferredLocalUpgradeOnIdle = false
+        lastLocalUpgradeAttemptAt = nil
         dataAttachmentGeneration += 1
         receiveTask?.cancel()
         receiveTask = nil
@@ -113,6 +115,9 @@ import Foundation
                         guard !Task.isCancelled else { break }
                         do {
                             try await plane.sendPing()
+                            if isControl {
+                                await self?.schedulePeriodicLocalUpgradeIfNeeded(for: plane)
+                            }
                         } catch is CancellationError {
                             break
                         } catch {
@@ -334,7 +339,10 @@ import Foundation
         guard allowReconnect, isUsable, let name = lastHelloName, dataPlane == nil, dataBindingTask == nil,
               let source = controlPlane else { return }
         do {
-            let raw = try await callRaw(WireProtocol.mHello, params: WireProtocol.controlHelloParams(name: name))
+            let raw = try await callRaw(
+                WireProtocol.mHello,
+                params: WireProtocol.controlHelloParams(name: name, pqPublicKeyBase64: devicePQPublicKeyBase64)
+            )
             guard isCurrentPlane(source, isControl: true), !Task.isCancelled else { return }
             if raw["ok"] as? Bool == false { throw RemoteCallError(from: raw) ?? ConnectionError.invalidResponse }
             let hello = try RemoteJSONDecoder.decode(HelloResponse.self, from: raw["d"] ?? [:])

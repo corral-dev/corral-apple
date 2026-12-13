@@ -28,15 +28,25 @@ final class MacSettingsState {
 
 enum MacSettingsPane: String, CaseIterable, Identifiable {
     case general
+    case account
     case notifications
     case machines
     case plugins
 
     var id: String { rawValue }
 
+    @MainActor
+    static var visibleCases: [MacSettingsPane] {
+        if AccountPluginRegistry.shared.isAvailable {
+            return [.general, .account, .notifications, .machines, .plugins]
+        }
+        return [.general, .notifications, .machines, .plugins]
+    }
+
     var titleKey: LocalizedStringKey {
         switch self {
         case .general: "mac.settings.general"
+        case .account: "settings.account"
         case .notifications: "settings.notifications"
         case .machines: "nav.hosts"
         case .plugins: "settings.plugins"
@@ -47,21 +57,23 @@ enum MacSettingsPane: String, CaseIterable, Identifiable {
     var sidebarLabel: some View {
         switch self {
         case .general: Label("mac.settings.general", systemImage: "gearshape")
-        case .notifications: Label("settings.notifications", systemImage: "bell")
+        case .account: Label("settings.account", systemImage: "person.crop.circle")
+        case .notifications: Label("settings.notifications", systemImage: "bell.badge")
         case .machines: Label("nav.hosts", systemImage: "desktopcomputer")
         case .plugins: Label("settings.plugins", systemImage: "puzzlepiece.extension")
         }
     }
 }
 
-/// Left category list for full-window settings (shared between main split view
-/// and empty-host fallback wrapper).
+/// Left category list for full-window settings.
 struct MacSettingsSidebar: View {
     @Bindable var state: MacSettingsState
 
     var body: some View {
-        List(MacSettingsPane.allCases, selection: $state.pane) { pane in
+        List(MacSettingsPane.visibleCases, selection: $state.pane) { pane in
             pane.sidebarLabel
+                .symbolRenderingMode(.hierarchical)
+                .padding(.vertical, 3)
                 .background(NativeSidebarSelection(isSelected: state.pane == pane))
                 .tag(pane)
         }
@@ -71,6 +83,8 @@ struct MacSettingsSidebar: View {
 }
 
 /// Centered grouped-Form settings detail view.
+/// Uses `.scrollBounceBehavior(.basedOnSize)` so compact panes stay static while
+/// multi-section panes (`Plugins` or zoomed layouts) scroll cleanly without clipping.
 struct MacSettingsDetail: View {
     let state: MacSettingsState
 
@@ -80,12 +94,12 @@ struct MacSettingsDetail: View {
         ScrollView {
             paneContent
                 .scrollContentBackground(.hidden)
-                .scrollDisabled(true)
                 .frame(maxWidth: 680 * interfaceScale)
-                .padding(.horizontal, 8 * interfaceScale)
+                .padding(.horizontal, 10 * interfaceScale)
                 .padding(.vertical, 8 * interfaceScale)
                 .frame(maxWidth: .infinity)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .background(Color(.windowBackgroundColor))
     }
 
@@ -94,6 +108,12 @@ struct MacSettingsDetail: View {
         switch state.pane {
         case .general:
             MacGeneralSettings()
+        case .account:
+            if AccountPluginRegistry.shared.isAvailable {
+                AccountPluginRegistry.shared.plugin.makeAccountSettingsView()
+            } else {
+                MacGeneralSettings()
+            }
         case .notifications:
             MacNotificationSettings()
         case .machines:
@@ -116,9 +136,9 @@ struct MacSettingsView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             MacSettingsSidebar(state: state)
                 .navigationSplitViewColumnWidth(
-                    min: 190 * interfaceScale,
-                    ideal: 216 * interfaceScale,
-                    max: 250 * interfaceScale
+                    min: 192 * interfaceScale,
+                    ideal: 218 * interfaceScale,
+                    max: 252 * interfaceScale
                 )
         } detail: {
             MacSettingsDetail(state: state)
@@ -186,10 +206,13 @@ private struct MacSettingsWindowAnchor: NSViewRepresentable {
     }
 }
 
+// MARK: - 1. General Pane (Appearance & Display / Sessions / Updates / About)
+
 private struct MacGeneralSettings: View {
     var body: some View {
         Form {
             MacDisplaySettingsSection()
+            MacSessionBehaviorSection()
             #if CORRAL_DIRECT_DOWNLOAD
             MacUpdateSettings()
             #endif
@@ -204,36 +227,65 @@ private struct MacGeneralSettings: View {
 
 private struct MacDisplaySettingsSection: View {
     @Environment(AppModel.self) private var appModel
-    @AppStorage(MacWorkspace.newSessionModeKey) private var newSessionMode = MacWorkspace.PaneMode.chat
 
     var body: some View {
         @Bindable var model = appModel
-        Section("settings.display") {
-            Picker("settings.language", selection: $model.appLanguage) {
-                ForEach(AppLanguage.allCases) { language in
-                    Text(language.title).tag(language)
-                }
-            }
+        Section {
             Picker("settings.appearance", selection: $model.appAppearance) {
                 ForEach(AppAppearance.allCases) { appearance in
                     Text(appearance.title).tag(appearance)
                 }
             }
             .pickerStyle(.segmented)
+
+            Picker("settings.language", selection: $model.appLanguage) {
+                ForEach(AppLanguage.allCases) { language in
+                    Text(language.title).tag(language)
+                }
+            }
+
             MacZoomPickerRow()
+
             Picker("settings.session_text_size", selection: $model.sessionTextSize) {
                 ForEach(SessionTextSize.allCases) { size in
                     Text(size.title).tag(size)
                 }
             }
+        } header: {
+            Text("settings.display")
+                .font(.footnote.weight(.medium))
+                .textCase(nil)
+        }
+    }
+}
+
+private struct MacSessionBehaviorSection: View {
+    @Environment(AppModel.self) private var appModel
+    @AppStorage(MacWorkspace.newSessionModeKey) private var newSessionMode = MacWorkspace.PaneMode.chat
+
+    var body: some View {
+        @Bindable var model = appModel
+        Section {
             Picker("mac.settings.new_session_view", selection: $newSessionMode) {
                 Text("mac.pane.chat").tag(MacWorkspace.PaneMode.chat)
                 Text("mac.pane.terminal").tag(MacWorkspace.PaneMode.terminal)
             }
             .pickerStyle(.segmented)
             .help(Text("mac.settings.new_session_view.help"))
-            Toggle("settings.show_agent_activity", isOn: $model.showAgentActivity)
-                .help(Text("settings.show_agent_activity.help"))
+
+            Toggle(isOn: $model.showAgentActivity) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("settings.show_agent_activity")
+                    Text("settings.show_agent_activity.subtitle")
+                        .interfaceFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } header: {
+            Text("settings.sessions")
+                .font(.footnote.weight(.medium))
+                .textCase(nil)
         }
     }
 }
@@ -250,7 +302,9 @@ private struct MacZoomPickerRow: View {
             get: { zoom.percentage }, set: { zoom.setPercentage($0) }
         )) {
             ForEach(Self.percentages, id: \.self) { percentage in
-                Text(verbatim: "\(percentage)%").tag(percentage)
+                Text(verbatim: "\(percentage)%")
+                    .monospacedDigit()
+                    .tag(percentage)
             }
         }
         if zoom.persistenceFailed {
@@ -259,7 +313,10 @@ private struct MacZoomPickerRow: View {
     }
 }
 
+// MARK: - 2. Notifications Pane (Master Switch / Explained Events / Interactive Sound Preview)
+
 private struct MacNotificationSettings: View {
+    @Environment(AppModel.self) private var appModel
     @State private var notifications = MacNotifications.shared
     @Environment(\.scenePhase) private var scenePhase
 
@@ -270,32 +327,79 @@ private struct MacNotificationSettings: View {
                     get: { notifications.enabled },
                     set: { value in Task { await notifications.setEnabled(value) } }
                 ))
-                if notifications.enabled {
-                    Toggle("settings.notifications.waiting", isOn: $notifications.waiting)
-                    Toggle("settings.notifications.completed", isOn: $notifications.completed)
-                    Toggle("settings.notifications.aborted", isOn: $notifications.aborted)
-                    Toggle("settings.notifications.transient", isOn: $notifications.transient)
-                    NotificationSoundPicker()
-                        .pickerStyle(.radioGroup)
-                    if notifications.authorization == .denied {
-                        LabeledContent {
-                            Button("action.open_settings") { notifications.openSystemSettings() }
-                        } label: {
-                            Label("settings.notifications.denied", systemImage: "exclamationmark.triangle.fill")
+
+                if notifications.authorization == .denied {
+                    LabeledContent {
+                        Button("action.open_settings") { notifications.openSystemSettings() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } label: {
+                        Label {
+                            Text("settings.notifications.denied")
+                                .interfaceFont(.caption)
                                 .foregroundStyle(.secondary)
-                        }
-                    } else if notifications.authorization == .notDetermined {
-                        LabeledContent("settings.notifications") {
-                            Button("settings.notifications.enable") {
-                                Task { await notifications.setEnabled(true) }
-                            }
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
                         }
                     }
+                } else if notifications.authorization == .notDetermined && notifications.enabled {
+                    LabeledContent("settings.notifications.system_permission") {
+                        Button("settings.notifications.enable") {
+                            Task { await notifications.setEnabled(true) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                 }
+
                 if let failure = notifications.failure {
-                    Text(verbatim: failure).foregroundStyle(.red)
+                    Text(verbatim: failure)
+                        .interfaceFont(.caption)
+                        .foregroundStyle(.red)
                 }
             }
+
+            Section {
+                eventToggle(
+                    title: "settings.notifications.waiting",
+                    detail: "settings.notifications.waiting.detail",
+                    isOn: $notifications.waiting
+                )
+                eventToggle(
+                    title: "settings.notifications.completed",
+                    detail: "settings.notifications.completed.detail",
+                    isOn: $notifications.completed
+                )
+                eventToggle(
+                    title: "settings.notifications.aborted",
+                    detail: "settings.notifications.aborted.detail",
+                    isOn: $notifications.aborted
+                )
+                eventToggle(
+                    title: "settings.notifications.transient",
+                    detail: "settings.notifications.transient.detail",
+                    isOn: $notifications.transient
+                )
+                if appModel.hostCapabilities.hasSubswapPlugin {
+                    eventToggle(
+                        title: "settings.notifications.quota_recovered",
+                        detail: "settings.notifications.quota_recovered.detail",
+                        isOn: $notifications.quotaRecovered
+                    )
+                }
+            } header: {
+                Text("settings.notifications.events")
+                    .font(.footnote.weight(.medium))
+                    .textCase(nil)
+            }
+            .disabled(!notifications.enabled)
+
+            Section {
+                NotificationSoundPicker()
+            }
+            .disabled(!notifications.enabled)
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
@@ -304,13 +408,33 @@ private struct MacNotificationSettings: View {
             if phase == .active { Task { await notifications.refreshAuthorization() } }
         }
     }
+
+    private func eventToggle(
+        title: LocalizedStringKey,
+        detail: LocalizedStringKey,
+        isOn: Binding<Bool>
+    ) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail)
+                    .interfaceFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
 }
+
+// MARK: - 3. Machines Pane (Live Auto-Saved Nickname / Connection Status / Key Verification)
 
 private struct MacMachinesSettings: View {
     @Environment(AppModel.self) private var appModel
     @Environment(MacCommandCenter.self) private var commands
+    @Environment(\.interfaceScale) private var interfaceScale
     @State private var selectedHostID: String?
     @State private var customName = ""
+    @State private var loadedHostIDForName: String?
     @State private var fingerprint = ""
     @State private var copiedFingerprint = false
     @State private var confirmUnpair = false
@@ -323,34 +447,109 @@ private struct MacMachinesSettings: View {
         Form {
             if appModel.hosts.isEmpty {
                 Section {
-                    Text("hosts.empty.title")
-                        .foregroundStyle(.secondary)
-                    Button("mac.pair_machine") { commands.pairRequest += 1 }
+                    ContentUnavailableView {
+                        Label("hosts.empty.title", systemImage: "desktopcomputer")
+                    } description: {
+                        Text("hosts.welcome.subtitle")
+                    } actions: {
+                        Button("mac.pair_machine") { commands.pairRequest += 1 }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16 * interfaceScale)
                 }
             } else {
                 Section {
-                    Picker("mac.settings.machine", selection: Binding(
-                        get: { selectedHost?.hostID ?? "" },
-                        set: { selectedHostID = $0 }
-                    )) {
-                        ForEach(appModel.hosts) { host in
-                            Text(verbatim: host.displayName).tag(host.hostID)
+                    if appModel.hosts.count > 1 {
+                        Picker("mac.settings.machine", selection: Binding(
+                            get: { selectedHost?.hostID ?? "" },
+                            set: { nextID in
+                                persistCustomNameIfNeeded()
+                                selectedHostID = nextID
+                            }
+                        )) {
+                            ForEach(appModel.hosts) { host in
+                                Text(verbatim: host.displayName).tag(host.hostID)
+                            }
                         }
                     }
+
                     if let host = selectedHost {
-                        TextField("hosts.custom_name", text: $customName,
-                                  prompt: Text("hosts.custom_name.placeholder"))
-                            .autocorrectionDisabled()
-                            .onSubmit { saveCustomName(host) }
-                            .help(Text("hosts.custom_name.default_value \(host.name)"))
+                        let connected = appModel.isConnected(to: host)
+                        LabeledContent("settings.machine.status") {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(connected ? Palette.accent : Color.secondary.opacity(0.45))
+                                    .frame(width: 7, height: 7)
+                                Text(connected ? "settings.machine.status_connected" : "settings.machine.status_standby")
+                                    .foregroundStyle(connected ? .primary : .secondary)
+                            }
+                        }
+
+                        LabeledContent("hosts.custom_name") {
+                            HStack(spacing: 6) {
+                                TextField(
+                                    "",
+                                    text: $customName,
+                                    prompt: Text(verbatim: host.name)
+                                )
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: 220 * interfaceScale)
+                                .autocorrectionDisabled()
+                                .onSubmit { persistCustomNameIfNeeded() }
+
+                                if !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Button {
+                                        customName = ""
+                                        saveCustomName(host, value: "")
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(Text("hosts.custom_name.default_value \(host.name)"))
+                                }
+                            }
+                        }
                     }
-                    Button("mac.pair_machine") { commands.pairRequest += 1 }
+
+                    LabeledContent("settings.machine.add_another") {
+                        Button("mac.pair_machine") { commands.pairRequest += 1 }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+
+                    if !MacHostCommand.isSandboxed {
+                        LabeledContent("mac.pair_device.title") {
+                            Button("mac.pair_device.button") { commands.pairDeviceRequest += 1 }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                } header: {
+                    Text("mac.settings.machine")
+                        .font(.footnote.weight(.medium))
+                        .textCase(nil)
+                } footer: {
+                    if let host = selectedHost,
+                       !customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("hosts.custom_name.default_value \(host.name)")
+                            .interfaceFont(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+
                 if let host = selectedHost {
-                    Section("mac.settings.device_fingerprint") {
+                    Section {
                         HStack(alignment: .center, spacing: Space.sm) {
+                            Image(systemName: "key.horizontal")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             Text(verbatim: fingerprint.isEmpty ? "…" : fingerprint)
                                 .interfaceFont(.caption.monospaced())
+                                .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: Space.sm)
@@ -364,21 +563,40 @@ private struct MacMachinesSettings: View {
                                         copiedFingerprint = false
                                     }
                                 } label: {
-                                    Image(systemName: copiedFingerprint ? "checkmark" : "doc.on.doc")
+                                    Label(
+                                        copiedFingerprint ? "action.copied" : "action.copy",
+                                        systemImage: copiedFingerprint ? "checkmark" : "doc.on.doc"
+                                    )
                                 }
-                                .buttonStyle(.borderless)
-                                .tint(.primary)
-                                .help(copiedFingerprint ? Text("action.copied") : Text("action.copy"))
-                                .accessibilityLabel(copiedFingerprint ? Text("action.copied") : Text("action.copy"))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .fixedSize()
                             }
                         }
+                    } header: {
+                        Text("mac.settings.device_fingerprint")
+                            .font(.footnote.weight(.medium))
+                            .textCase(nil)
+                    } footer: {
+                        Text("settings.machine.fingerprint_footer")
+                            .interfaceFont(.caption)
+                            .foregroundStyle(.secondary)
                     }
+
                     Section {
                         LabeledContent {
                             Button("hosts.unpair", role: .destructive) { confirmUnpair = true }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                                 .tint(.red)
                         } label: {
-                            Text(verbatim: host.displayName)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: host.displayName)
+                                    .fontWeight(.medium)
+                                Text("settings.machine.unpair_detail")
+                                    .interfaceFont(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .confirmationDialog("settings.unpair_confirm.title", isPresented: $confirmUnpair, titleVisibility: .visible) {
@@ -399,7 +617,15 @@ private struct MacMachinesSettings: View {
             if fingerprint.isEmpty {
                 fingerprint = Self.loadDeviceFingerprint()
             }
+            loadedHostIDForName = selectedHost?.hostID
             customName = selectedHost?.customName ?? ""
+        }
+        .onChange(of: customName) { _, next in
+            guard let host = selectedHost, host.hostID == loadedHostIDForName else { return }
+            saveCustomName(host, value: next)
+        }
+        .onDisappear {
+            persistCustomNameIfNeeded()
         }
     }
 
@@ -412,36 +638,63 @@ private struct MacMachinesSettings: View {
         return hex
     }
 
-    private func saveCustomName(_ host: HostInfo) {
-        HostStore.shared.setCustomName(hostID: host.hostID, name: customName)
+    private func persistCustomNameIfNeeded() {
+        guard let id = loadedHostIDForName,
+              let host = appModel.hosts.first(where: { $0.hostID == id }) else { return }
+        saveCustomName(host, value: customName)
+    }
+
+    private func saveCustomName(_ host: HostInfo, value: String) {
+        let currentStored = HostStore.shared.host(for: host.hostID)?.customName ?? ""
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard currentStored != trimmed else { return }
+        HostStore.shared.setCustomName(hostID: host.hostID, name: trimmed)
         appModel.refreshHosts()
     }
 }
+
+// MARK: - About Card
 
 private struct MacSettingsAboutRow: View {
     #if CORRAL_DIRECT_DOWNLOAD
     @State private var updater = MacUpdater.shared
     #endif
     private static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    private static let appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
-                .interfaceFrame(width: 32, height: 32)
+                .interfaceFrame(width: 36, height: 36)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: "Corral").fontWeight(.medium)
-                Text(verbatim: Self.appVersion)
-                    .interfaceFont(.subheadline)
-                    .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "Corral")
+                    .fontWeight(.semibold)
+                if Self.appBuild.isEmpty {
+                    Text(verbatim: Self.appVersion)
+                        .interfaceFont(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("mac.about.version \(Self.appVersion) (\(Self.appBuild))")
+                        .interfaceFont(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
             .accessibilityElement(children: .combine)
+
             Spacer(minLength: 12)
+
             #if CORRAL_DIRECT_DOWNLOAD
             Button("mac.updates.check") { updater.checkForUpdates() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 .disabled(!updater.canCheckForUpdates)
             #endif
         }
+        .padding(.vertical, 2)
     }
 }

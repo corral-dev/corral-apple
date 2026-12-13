@@ -63,6 +63,7 @@ MAC_SHOTS = {
     "terminal": {"indexes": [0, 1], "extra_args": ["-CorralInspectTerminal", "-CorralInspectPromptsClosed"]},
     "workflows": {"indexes": [0], "extra_args": ["-CorralInspectChat", "-CorralInspectWorkflowsDemo", "-CorralInspectPromptsClosed"]},
     "quotas": {"indexes": [0, 1], "extra_args": ["-CorralInspectChat", "-CorralInspectPromptsClosed", "-CorralInspectQuotas"]},
+    "smartlist": {"indexes": [0, 1], "extra_args": ["-sessions.smartlist.enabled", "YES"]},
 }
 IPHONE_SHOTS = {
     "sessions": {"indexes": [], "markers": ["logged out", "refresh-lock"]},
@@ -315,22 +316,28 @@ def launch_client(app: Path, run_dir: Path, pair_url: str | None, keys: list[str
     }
     if pair_url:
         env["CORRAL_INSPECTION_PAIR_URL"] = pair_url
+    defaults_args: list[str] = []
+    flag_args: list[str] = []
+    it = iter(extra_args or ())
+    for tok in it:
+        if tok == "-sessions.smartlist.enabled":
+            defaults_args.extend([tok, next(it, "YES")])
+        else:
+            flag_args.append(tok)
     args = ["-ApplePersistenceIgnoreState", "YES", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+            *defaults_args,
             "-CorralInspectConversation", "-CorralInspectKeyWindow",
             "-CorralInspectDark" if appearance == "dark" else "-CorralInspectLight",
-            *(extra_args or ())]
-    cmd = ["open", "-n", "-g", "-F"]
-    for key, value in env.items():
-        cmd += ["--env", f"{key}={value}"]
-    run(cmd + [str(app), "--args", *args])
+            *flag_args]
     executable = str(app / "Contents" / "MacOS" / "Corral")
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        for pid in corral_app_pids():
-            if pid_executable(pid) == executable:
-                return pid
-        time.sleep(0.3)
-    sys.exit("the Debug client did not start")
+    proc_env = {**os.environ, **env}
+    proc = subprocess.Popen(
+        [executable, *args],
+        env=proc_env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return proc.pid
 
 
 def find_window(helper: Path, pid: int, timeout: float = 45) -> int:

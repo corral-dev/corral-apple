@@ -49,7 +49,7 @@ struct RuntimeBoundsMarker: NSViewRepresentable {{
 
 private struct FilterHostView: View {{
     let sessions: [SessionSummary]
-    var hostRuntimes: [RuntimeEntry] = []
+    var hostRuntimes = RuntimeEntry.activeIDs.sorted().map {{ RuntimeEntry(id: $0, name: nil, available: true) }}
     @State var quickFilter: SessionQuickFilter
     @State var runtimes: Set<SessionRuntimeFilter>
     @State var projects: Set<SessionProjectFilter>
@@ -341,8 +341,11 @@ with tempfile.TemporaryDirectory(prefix="corral-sidebar-filters-") as directory:
         probe_file,
     ]
     binary = macos_dir / "probe"
+    subprocess.run(["swift", "build", "--target", "SubswapQuotaCore"], cwd=ROOT, check=True)
+    products = Path(subprocess.check_output(["swift", "build", "--show-bin-path"], cwd=ROOT, text=True).strip())
     subprocess.run([
         "swiftc", "-D", "DEBUG", "-swift-version", "6", "-default-isolation", "MainActor",
+        "-I", str(products), str(products / "SubswapQuotaCore.o"),
         "-parse-as-library", *map(str, sources), "-o", str(binary),
     ], check=True)
     subprocess.run([str(binary), "-AppleLanguages", "(en)"], check=True, timeout=40)

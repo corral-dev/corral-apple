@@ -19,7 +19,8 @@ struct MacSessionRow: View, Equatable {
     let clock: SessionClock
 
     var body: some View {
-        let preview = SessionPresentation.preview(for: session)
+        let rawPreview = SessionPresentation.preview(for: session)
+        let preview = rawPreview.count > 160 ? String(rawPreview.prefix(160)) : rawPreview
         HStack(alignment: .top, spacing: Space.xs * interfaceScale) {
             RuntimeGlyph(runtimeID: session.runtime, size: MacSidebarMetrics.glyph(rowSize))
                 .interfaceFrame(height: MacSidebarMetrics.titleLineHeight, alignment: .center)
@@ -98,12 +99,10 @@ struct MacSessionRow: View, Equatable {
                 .fontWeight(.semibold)
                 .foregroundStyle(Palette.sessionProject(selected: isSelected))
         case (let name?, false):
-            var attributed = AttributedString(name)
-            attributed.inlinePresentationIntent = nil
-            attributed.font = Font.system(size: 12 * interfaceScale, weight: .semibold)
-            attributed.foregroundColor = Palette.sessionProject(selected: isSelected)
-            attributed.append(AttributedString("    \(preview)"))
-            return Text(attributed)
+            let projectText = Text(verbatim: name)
+                .fontWeight(.semibold)
+                .foregroundStyle(Palette.sessionProject(selected: isSelected))
+            return Text("\(projectText)    \(Text(verbatim: preview))")
         }
     }
 
@@ -222,19 +221,10 @@ enum MacSidebarMetrics {
     }
 
     static func color(for marker: SessionPresentation.StatusMarker) -> Color {
-        switch marker {
-        case .waiting: Palette.attentionWaiting
-        case .working, .recent: Palette.attentionWorking
-        case .unread: Palette.attentionUnread
-        }
+        Palette.statusDotColor(for: marker)
     }
 
     static func label(for marker: SessionPresentation.StatusMarker) -> LocalizedStringKey {
-        switch marker {
-        case .waiting: "sessions.attention.waiting"
-        case .working: "sessions.attention.working"
-        case .unread: "sessions.attention.unread"
-        case .recent: "sessions.live"
-        }
+        Palette.statusDotLabel(for: marker)
     }
 }

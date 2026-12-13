@@ -10,6 +10,7 @@ struct MacPairingView: View {
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var appModel
+    @Environment(MacCommandCenter.self) private var commands
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     var isSheet = false
@@ -22,6 +23,9 @@ struct MacPairingView: View {
     @State private var copyResetTask: Task<Void, Never>?
     @State private var showOtherComputer: Bool
     @State private var localSetup: MacLocalHostSetup
+    @State private var discovery = NearbyHostDiscovery()
+    @State private var selectedNearbyHost: NearbyHostDiscovery.DiscoveredEndpoint?
+    @State private var nearbyCode = "" 
 
     init(isSheet: Bool = false, localSetup: MacLocalHostSetup = MacLocalHostSetup()) {
         self.isSheet = isSheet
@@ -95,7 +99,11 @@ struct MacPairingView: View {
         .onChange(of: MacCLISync.shared.lastSyncCompletionSerial) { _, _ in
             Task { await localSetup.refresh(pairedHostIDs: pairedHostIDs) }
         }
-        .onDisappear { copyResetTask?.cancel() }
+        .onAppear { discovery.start() }
+        .onDisappear {
+            copyResetTask?.cancel()
+            discovery.stop()
+        }
     }
 
     private var contentColumn: some View {
@@ -110,24 +118,32 @@ struct MacPairingView: View {
     }
 
     private var headerRow: some View {
-        HStack(spacing: Space.md * interfaceScale) {
-            MachineIconTile(size: isFirstLaunchWelcome ? 36 : 32)
-            Text(isFirstLaunchWelcome ? "mac.welcome.title" : "mac.pairing.title")
-                .interfaceFont(.title2.weight(.semibold))
-            Spacer(minLength: Space.sm * interfaceScale)
-            if isSheet {
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .interfaceFont(.title3)
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+            HStack(spacing: Space.md * interfaceScale) {
+                MachineIconTile(size: isFirstLaunchWelcome ? 40 : 32)
+                Text(isFirstLaunchWelcome ? "mac.welcome.title" : "mac.pairing.title")
+                    .interfaceFont(.title2.weight(.semibold))
+                Spacer(minLength: Space.sm * interfaceScale)
+                if isSheet {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .interfaceFont(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .tint(.primary)
+                    .keyboardShortcut(.cancelAction)
+                    .help(Text("action.cancel"))
+                    .accessibilityLabel(Text("action.cancel"))
                 }
-                .buttonStyle(.borderless)
-                .tint(.primary)
-                .keyboardShortcut(.cancelAction)
-                .help(Text("action.cancel"))
-                .accessibilityLabel(Text("action.cancel"))
+            }
+            if isFirstLaunchWelcome {
+                Text("mac.welcome.subtitle")
+                    .interfaceFont(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -147,8 +163,16 @@ struct MacPairingView: View {
                     }
                 case .ready(let corral):
                     HStack(spacing: Space.sm * interfaceScale) {
-                        Text("mac.pairing.this_mac")
-                            .interfaceFont(.headline)
+                        VStack(alignment: .leading, spacing: 2 * interfaceScale) {
+                            Text("mac.pairing.this_mac")
+                                .interfaceFont(.headline)
+                            if isFirstLaunchWelcome {
+                                Text("mac.welcome.ready_detail")
+                                    .interfaceFont(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                         Spacer(minLength: Space.sm * interfaceScale)
                         Button(isFirstLaunchWelcome ? "mac.welcome.start" : "mac.pairing.connect") {
                             localSetup.connect(corral: corral, appModel: appModel, onPaired: finishLocalPairing)
@@ -160,8 +184,16 @@ struct MacPairingView: View {
                     }
                 case .needsInstall(let brew):
                     HStack(spacing: Space.sm * interfaceScale) {
-                        Text("mac.pairing.this_mac")
-                            .interfaceFont(.headline)
+                        VStack(alignment: .leading, spacing: 2 * interfaceScale) {
+                            Text("mac.pairing.this_mac")
+                                .interfaceFont(.headline)
+                            if isFirstLaunchWelcome {
+                                Text("mac.welcome.install_detail")
+                                    .interfaceFont(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                         Spacer(minLength: Space.sm * interfaceScale)
                         Button(isFirstLaunchWelcome ? "mac.welcome.setup_start" : "mac.pairing.install_connect") {
                             localSetup.install(brew: brew, appModel: appModel, onPaired: finishLocalPairing)
@@ -173,8 +205,16 @@ struct MacPairingView: View {
                     }
                 case .needsScriptInstall:
                     HStack(spacing: Space.sm * interfaceScale) {
-                        Text("mac.pairing.this_mac")
-                            .interfaceFont(.headline)
+                        VStack(alignment: .leading, spacing: 2 * interfaceScale) {
+                            Text("mac.pairing.this_mac")
+                                .interfaceFont(.headline)
+                            if isFirstLaunchWelcome {
+                                Text("mac.welcome.install_detail")
+                                    .interfaceFont(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                         Spacer(minLength: Space.sm * interfaceScale)
                         Button(isFirstLaunchWelcome ? "mac.welcome.setup_start" : "mac.pairing.install_connect") {
                             localSetup.installWithScript(appModel: appModel, onPaired: finishLocalPairing)
@@ -277,6 +317,9 @@ struct MacPairingView: View {
                 }
             }
             if showOtherComputer || localSetup.state == .hidden {
+                if !nearbyHosts.isEmpty {
+                    nearbyHostsCard
+                }
                 PairingCard {
                     VStack(alignment: .leading, spacing: Space.md * interfaceScale) {
                         commandWell
@@ -390,15 +433,48 @@ struct MacPairingView: View {
     }
 
     private var footerRow: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.md * interfaceScale) {
-                trustCaption
-                Spacer(minLength: Space.sm * interfaceScale)
-                installGuideLink
+        VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.md * interfaceScale) {
+                    trustCaption
+                    Spacer(minLength: Space.sm * interfaceScale)
+                    installGuideLink
+                }
+                VStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
+                    trustCaption
+                    installGuideLink
+                }
             }
-            VStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
-                trustCaption
-                installGuideLink
+            if isFirstLaunchWelcome && AccountPluginRegistry.shared.isAvailable {
+                Button {
+                    commands.openSettings(pane: .account)
+                } label: {
+                    HStack(spacing: 4 * interfaceScale) {
+                        Image(systemName: "person.crop.circle")
+                            .interfaceFont(.caption)
+                        Text("mac.welcome.account_entry")
+                    }
+                    .interfaceFont(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            if !MacHostCommand.isSandboxed {
+                Button {
+                    if isSheet { dismiss() }
+                    commands.pairDeviceRequest += 1
+                } label: {
+                    HStack(spacing: 4 * interfaceScale) {
+                        Image(systemName: "qrcode")
+                            .interfaceFont(.caption)
+                        Text("mac.pair_device.entry")
+                    }
+                    .interfaceFont(.caption.weight(.medium))
+                    .foregroundStyle(Palette.accent)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
         .interfacePadding(.horizontal, Space.xs)
@@ -429,6 +505,114 @@ struct MacPairingView: View {
     }
 
     private var pairedHostIDs: Set<String> { Set(appModel.hosts.map(\.hostID)) }
+
+    private var nearbyHosts: [NearbyHostDiscovery.DiscoveredEndpoint] {
+        discovery.hosts.filter { !pairedHostIDs.contains($0.hostID) }
+    }
+
+    private var nearbyHostsCard: some View {
+        PairingCard {
+            VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
+                HStack(spacing: Space.xs * interfaceScale) {
+                    Text("hosts.nearby")
+                        .interfaceFont(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if discovery.isScanning {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Spacer()
+                    Button {
+                        Task { await discovery.refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .interfaceFont(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(discovery.isScanning)
+                }
+
+                ForEach(nearbyHosts) { endpoint in
+                    VStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                if selectedNearbyHost?.hostID == endpoint.hostID {
+                                    selectedNearbyHost = nil
+                                } else {
+                                    selectedNearbyHost = endpoint
+                                    nearbyCode = ""
+                                    errorMessage = nil
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: Space.sm * interfaceScale) {
+                                Image(systemName: "desktopcomputer")
+                                    .interfaceFont(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 28 * interfaceScale, height: 28 * interfaceScale)
+                                    .background(PairingSurface.well, in: RoundedRectangle(cornerRadius: 7 * interfaceScale, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(verbatim: endpoint.hostName)
+                                        .interfaceFont(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text(verbatim: endpoint.preferredAddress)
+                                        .interfaceFont(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: selectedNearbyHost?.hostID == endpoint.hostID ? "chevron.up" : "plus.circle.fill")
+                                    .foregroundStyle(Palette.accent)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if selectedNearbyHost?.hostID == endpoint.hostID {
+                            HStack(spacing: Space.sm * interfaceScale) {
+                                TextField("hosts.nearby.code_placeholder", text: $nearbyCode)
+                                    .textFieldStyle(.roundedBorder)
+                                    .interfaceFont(.body.monospaced())
+                                    .autocorrectionDisabled()
+                                    .onSubmit { pairNearby(endpoint) }
+                                    .disabled(isPairing)
+                                Button("mac.pairing.pair") {
+                                    pairNearby(endpoint)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Palette.accent)
+                                .disabled(isPairing || nearbyCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                            .padding(.top, 4 * interfaceScale)
+                        }
+                    }
+                }
+            }
+            .interfacePadding(Space.md)
+        }
+    }
+
+    private func pairNearby(_ endpoint: NearbyHostDiscovery.DiscoveredEndpoint) {
+        let code = nearbyCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty, !isPairing else { return }
+        isPairing = true
+        errorMessage = nil
+        Task {
+            defer { isPairing = false }
+            do {
+                let payload = try endpoint.makePairingPayload(pairingCode: code)
+                _ = try await appModel.completePairing(payload, deviceName: UIDeviceName.current)
+                nearbyCode = ""
+                selectedNearbyHost = nil
+                if isSheet { dismiss() }
+            } catch is CancellationError {
+                if isSheet { dismiss() }
+            } catch {
+                errorMessage = ConnectionFailureMessage.text(for: error)
+            }
+        }
+    }
 
     private func copyCommand() {
         NSPasteboard.general.clearContents()

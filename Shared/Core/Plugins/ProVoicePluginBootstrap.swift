@@ -13,17 +13,24 @@ enum ProVoicePluginBootstrap {
 }
 
 #if canImport(CorralVoicePlugin)
+private struct RegistryBackedVoiceCredentials: CorralVoiceCredentialsProvider {
+    @MainActor var isSignedIn: Bool { AccountPluginRegistry.shared.plugin.isSignedIn }
+    @MainActor var isEntitled: Bool { AccountPluginRegistry.shared.plugin.isEntitled }
+    @MainActor func validAccessToken(forceRefresh: Bool) async -> String? {
+        await AccountPluginRegistry.shared.plugin.validAccessToken(forceRefresh: forceRefresh)
+    }
+}
+
 @MainActor
 private final class CorralVoicePluginAdapter: VoiceInputPlugin {
-    let id = "com.x0c.corral.voice-pro"
+    let id = "com.caozc.corral.voice-pro"
     let name = "voice"
-    let version = "0.1.0"
+    let version = "0.2.0"
     let isAvailable = true
-    private let account = CorralVoiceAccountManager.shared
     private let settings = CorralVoiceSettingsStore.shared
     private lazy var controller = CorralVoiceController(
         settings: settings,
-        entitlementProvider: account
+        credentialsProvider: RegistryBackedVoiceCredentials()
     )
 
     var isUserEnabled: Bool {
@@ -32,18 +39,15 @@ private final class CorralVoicePluginAdapter: VoiceInputPlugin {
     }
 
     var isEntitled: Bool {
-        account.accountState.isEntitled
+        AccountPluginRegistry.shared.plugin.isEntitled
     }
 
     var statusSummary: String {
-        switch account.accountState {
-        case .signedInPro:
-            return String(localized: "voice.plugin.status_pro")
-        case .signedInFree:
-            return String(localized: "voice.plugin.status_upgrade")
-        case .signedOut:
-            return String(localized: "voice.plugin.status_sign_in")
-        }
+        settings.statusSummary(for: nil)
+    }
+
+    func statusSummary(for locale: Locale) -> String {
+        settings.statusSummary(for: locale)
     }
 
     var snapshot: VoiceInputSnapshot {
@@ -72,29 +76,30 @@ private final class CorralVoicePluginAdapter: VoiceInputPlugin {
         controller.cancel()
     }
 
+    func warmUp() {
+        controller.warmUp()
+    }
+
     func makeSettingsSheet() -> AnyView {
-        AnyView(
-            CorralVoiceSettingsView(
-                store: settings,
-                account: account
-            )
-        )
+        AnyView(CorralVoiceSettingsView(store: settings))
     }
 
     private static func mapSnapshot(_ raw: CorralVoiceSnapshot) -> VoiceInputSnapshot {
-        let phase: VoiceInputPhase = switch raw.phase {
-        case .idle: .idle
-        case .connecting: .connecting
-        case .listening: .listening
-        case .finishing: .finishing
-        case .error(let msg): .error(msg)
+        // A failed capture is never a commit. Release both terminal and chat
+        // owners without replacing the last visible draft or leaking diagnostics.
+        let phase: VoiceInputPhase
+        switch raw.phase {
+        case .error: return VoiceInputSnapshot()
+        case .idle: phase = .idle
+        case .connecting: phase = .connecting
+        case .listening: phase = .listening
+        case .finishing: phase = .finishing
         }
         return VoiceInputSnapshot(
             phase: phase,
             rmsLevel: raw.rmsLevel,
             committedText: raw.committedText,
-            interimText: raw.interimText,
-            errorMessage: raw.errorMessage
+            interimText: raw.interimText
         )
     }
 }

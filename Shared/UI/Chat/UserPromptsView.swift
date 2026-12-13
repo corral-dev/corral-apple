@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Large sheet of real user prompts for the open session (Your prompts on mobile).
 struct UserPromptsView: View {
@@ -6,8 +11,13 @@ struct UserPromptsView: View {
     let prompts: [RichMessage]
     /// The tapped row's terminal jump status, shown in place of its time.
     var status: TerminalPromptRowStatus? = nil
+    /// Whether the session allows composing new input (false for read-only pairings).
+    var canInsertIntoComposer = true
     /// Returns whether the sheet stays open (a terminal prompt is being located).
     var onSelect: ((RichMessage) -> Bool)?
+    var onCopy: ((RichMessage) -> Void)? = nil
+    var onInsertIntoComposer: ((RichMessage) -> Void)? = nil
+    var onCopyAll: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sessionTextScale) private var sessionTextScale
     private static let listBottomID = "corral-user-prompts-list-bottom"
@@ -33,6 +43,7 @@ struct UserPromptsView: View {
                                             promptCard(index: index, prompt: prompt)
                                         }
                                         .buttonStyle(PressableButtonStyle())
+                                        .contextMenu { promptRowContextMenu(for: prompt) }
                                         .accessibilityHint(Text("session.detail.user_prompts.jump_hint"))
                                     }
                                 }
@@ -91,7 +102,7 @@ struct UserPromptsView: View {
                         .foregroundStyle(.tertiary)
                         .monospacedDigit()
                 }
-                Text(prompt.text ?? "")
+                Text(promptDisplayText(prompt))
                     .sessionFont(.bubbleBody)
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.leading)
@@ -119,8 +130,83 @@ struct UserPromptsView: View {
         .accessibilityLabel(promptAccessibilityLabel(index: index, prompt: prompt))
     }
 
+    private var hasCopyablePrompts: Bool {
+        !UserPromptActions.copyAllText(from: prompts).isEmpty
+    }
+
+    @ViewBuilder
+    private func promptRowContextMenu(for prompt: RichMessage) -> some View {
+        let promptText = UserPromptActions.copyableText(for: prompt)
+        Button {
+            performCopy(prompt)
+        } label: {
+            Label("prompts.menu.copy", systemImage: "doc.on.doc")
+        }
+        .disabled(promptText.isEmpty)
+
+        if let onInsertIntoComposer {
+            Button {
+                onInsertIntoComposer(prompt)
+                dismiss()
+            } label: {
+                Label("prompts.menu.insert_into_composer", systemImage: "square.and.pencil")
+            }
+            .disabled(!canInsertIntoComposer || promptText.isEmpty)
+        }
+
+        Button {
+            if onSelect?(prompt) != true { dismiss() }
+        } label: {
+            Label("prompts.menu.jump", systemImage: "arrow.turn.down.right")
+        }
+
+        Divider()
+
+        Button {
+            performCopyAll()
+        } label: {
+            Label("prompts.menu.copy_all", systemImage: "list.bullet.clipboard")
+        }
+        .disabled(!hasCopyablePrompts)
+    }
+
+    private func performCopy(_ prompt: RichMessage) {
+        if let onCopy {
+            onCopy(prompt)
+            return
+        }
+        copyTextToPasteboard(UserPromptActions.copyableText(for: prompt))
+    }
+
+    private func performCopyAll() {
+        if let onCopyAll {
+            onCopyAll()
+            return
+        }
+        copyTextToPasteboard(UserPromptActions.copyAllText(from: prompts))
+    }
+
+    private func copyTextToPasteboard(_ text: String) {
+        guard !text.isEmpty else { return }
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
+
+    private func promptDisplayText(_ prompt: RichMessage) -> String {
+        let body = (prompt.chatBodyText ?? prompt.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !body.isEmpty { return body }
+        if HostPasteAttachment.hasAttachments(in: prompt.text) || prompt.hasLocalImages {
+            return String(localized: "chat.image.attachment_label")
+        }
+        return ""
+    }
+
     private func promptAccessibilityLabel(index: Int, prompt: RichMessage) -> Text {
-        let body = prompt.text ?? ""
+        let body = promptDisplayText(prompt)
         if let stamp = timeLabel(for: prompt) {
             return Text("\(index + 1). \(stamp). \(body)")
         }

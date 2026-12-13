@@ -29,6 +29,11 @@ struct ProjectTerminalScreen: View {
         NavigationStack {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .mobileTerminalVoiceOverlay(
+                    stream: stream,
+                    isShell: true,
+                    allowsInput: isReady && !SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
+                )
                 .background(activeBackgroundRGB.swiftUIColor)
                 .modifier(TerminalScrollEdgeChrome(hidden: true))
                 .modifier(TerminalNavigationBarChrome(

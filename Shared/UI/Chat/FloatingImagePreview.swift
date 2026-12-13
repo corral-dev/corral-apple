@@ -69,6 +69,7 @@ struct FloatingImagePage {
     let title: String
     let initialImage: UIImage?
     let fileURL: URL?
+    let animatedData: Data?
     let loadFull: (@MainActor () async -> FloatingImagePreviewItem.LoadedPayload?)?
 
     init(
@@ -76,12 +77,14 @@ struct FloatingImagePage {
         title: String,
         initialImage: UIImage? = nil,
         fileURL: URL? = nil,
+        animatedData: Data? = nil,
         loadFull: (@MainActor () async -> FloatingImagePreviewItem.LoadedPayload?)? = nil
     ) {
         self.key = key
         self.title = title
         self.initialImage = initialImage
         self.fileURL = fileURL
+        self.animatedData = animatedData
         self.loadFull = loadFull
     }
 }
@@ -91,6 +94,13 @@ struct FloatingImagePreviewItem: Identifiable {
     struct LoadedPayload: Sendable {
         let image: UIImage?
         let fileURL: URL?
+        let animatedData: Data?
+
+        init(image: UIImage?, fileURL: URL?, animatedData: Data? = nil) {
+            self.image = image
+            self.fileURL = fileURL
+            self.animatedData = animatedData
+        }
     }
 
     let id: UUID
@@ -345,7 +355,7 @@ private final class FloatingImagePageCell: UICollectionViewCell, UIScrollViewDel
     static let reuseIdentifier = "FloatingImagePageCell"
 
     let scrollView = UIScrollView()
-    let imageView = UIImageView()
+    let imageView = AnimatedGIFUIImageView()
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     private lazy var unavailableStack = makeUnavailableStack()
     private let unavailableLabel = UILabel()
@@ -416,6 +426,7 @@ private final class FloatingImagePageCell: UICollectionViewCell, UIScrollViewDel
     override func prepareForReuse() {
         super.prepareForReuse()
         currentImage = nil
+        imageView.clearAnimatedData()
         imageView.image = nil
         imageView.layer.cornerRadius = 0
         scrollView.zoomScale = 1.0
@@ -437,10 +448,10 @@ private final class FloatingImagePageCell: UICollectionViewCell, UIScrollViewDel
         scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
     }
 
-    func configure(title: String, image: UIImage?, isLoading: Bool, isFailed: Bool) {
+    func configure(title: String, image: UIImage?, animatedData: Data? = nil, isLoading: Bool, isFailed: Bool) {
         imageView.accessibilityLabel = title
         unavailableLabel.text = String(format: String(localized: "chat.image.unavailable %@"), title)
-        applyImage(image, resetZoom: true)
+        applyImage(image, animatedData: animatedData, resetZoom: true)
         if image == nil && isLoading {
             loadingIndicator.startAnimating()
         } else {
@@ -449,10 +460,10 @@ private final class FloatingImagePageCell: UICollectionViewCell, UIScrollViewDel
         unavailableStack.isHidden = !(image == nil && isFailed)
     }
 
-    func updateImage(_ image: UIImage?, isLoading: Bool, isFailed: Bool) {
+    func updateImage(_ image: UIImage?, animatedData: Data? = nil, isLoading: Bool, isFailed: Bool) {
         if let image {
             let keepZoom = currentImage != nil && !isAtMinimumZoom
-            applyImage(image, resetZoom: !keepZoom)
+            applyImage(image, animatedData: animatedData, resetZoom: !keepZoom)
         } else if !isLoading {
             loadingIndicator.stopAnimating()
             if currentImage == nil && isFailed {
@@ -506,9 +517,14 @@ private final class FloatingImagePageCell: UICollectionViewCell, UIScrollViewDel
         updateScrollViewContentInset()
     }
 
-    private func applyImage(_ image: UIImage?, resetZoom: Bool) {
+    private func applyImage(_ image: UIImage?, animatedData: Data? = nil, resetZoom: Bool) {
         currentImage = image
-        imageView.image = image
+        if let animatedData {
+            imageView.setAnimatedData(animatedData, fallback: image, maxPixelSize: 1600)
+        } else {
+            imageView.clearAnimatedData()
+            imageView.image = image
+        }
         if image != nil {
             loadingIndicator.stopAnimating()
             unavailableStack.isHidden = true
@@ -576,6 +592,7 @@ final class FloatingImagePreviewController: UIViewController, UICollectionViewDa
     private struct PageState {
         var image: UIImage?
         var fileURL: URL?
+        var animatedData: Data?
         var isLoading = false
         var isFailed = false
         var didFinishLoad = false
@@ -616,7 +633,7 @@ final class FloatingImagePreviewController: UIViewController, UICollectionViewDa
         self.onDidDismiss = onDidDismiss
         super.init(nibName: nil, bundle: nil)
         for (index, page) in item.pages.enumerated() {
-            pageStates[index] = PageState(image: page.initialImage, fileURL: page.fileURL)
+            pageStates[index] = PageState(image: page.initialImage, fileURL: page.fileURL, animatedData: page.animatedData)
         }
         modalPresentationStyle = .overFullScreen
         modalPresentationCapturesStatusBarAppearance = true
@@ -749,6 +766,7 @@ final class FloatingImagePreviewController: UIViewController, UICollectionViewDa
         cell.configure(
             title: page.title,
             image: state.image,
+            animatedData: state.animatedData,
             isLoading: state.isLoading,
             isFailed: state.isFailed
         )
@@ -1035,27 +1053,40 @@ final class FloatingImagePreviewController: UIViewController, UICollectionViewDa
         guard !state.didFinishLoad else { return }
         let page = item.pages[index]
 
-        if state.image == nil, let fileURL = state.fileURL, page.loadFull == nil {
+        if (state.image == nil || state.animatedData == nil), let fileURL = state.fileURL, page.loadFull == nil {
             guard !state.isFailed else { return }
             state.isLoading = true
             pageStates[index] = state
             loadTasks[index] = Task { [weak self] in
-                let decoded = await Task.detached(priority: .userInitiated) {
-                    FloatingImagePreviewItem.decodeImage(from: fileURL)
+                let (decoded, animatedData) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Data?) in
+                    let anim: Data? = if AnimatedImageData.isAnimated(at: fileURL), let raw = try? Data(contentsOf: fileURL) {
+                        raw
+                    } else {
+                        nil
+                    }
+                    return (FloatingImagePreviewItem.decodeImage(from: fileURL), anim)
                 }.value
                 guard let self, !Task.isCancelled else { return }
                 self.loadTasks[index] = nil
                 var updated = self.pageStates[index] ?? PageState()
                 updated.isLoading = false
                 updated.didFinishLoad = true
+                if let animatedData {
+                    updated.animatedData = animatedData
+                }
                 if let decoded {
                     updated.image = decoded
                     updated.isFailed = false
-                } else {
+                } else if updated.image == nil {
                     updated.isFailed = true
                 }
                 self.pageStates[index] = updated
-                self.visibleCell(at: index)?.updateImage(decoded, isLoading: false, isFailed: updated.isFailed)
+                self.visibleCell(at: index)?.updateImage(
+                    updated.image,
+                    animatedData: updated.animatedData,
+                    isLoading: false,
+                    isFailed: updated.isFailed
+                )
                 if index == self.currentIndex {
                     self.shareButton?.isEnabled = self.canShareCurrentPage
                 }
@@ -1076,6 +1107,9 @@ final class FloatingImagePreviewController: UIViewController, UICollectionViewDa
             if let fileURL = payload?.fileURL {
                 updated.fileURL = fileURL
             }
+            if let animatedData = payload?.animatedData {
+                updated.animatedData = animatedData
+            }
             if let fullImage = payload?.image {
                 updated.image = fullImage
                 updated.isFailed = false
@@ -1083,7 +1117,12 @@ final class FloatingImagePreviewController: UIViewController, UICollectionViewDa
                 updated.isFailed = true
             }
             self.pageStates[index] = updated
-            self.visibleCell(at: index)?.updateImage(updated.image, isLoading: false, isFailed: updated.isFailed)
+            self.visibleCell(at: index)?.updateImage(
+                updated.image,
+                animatedData: updated.animatedData,
+                isLoading: false,
+                isFailed: updated.isFailed
+            )
             if index == self.currentIndex {
                 self.shareButton?.isEnabled = self.canShareCurrentPage
             }

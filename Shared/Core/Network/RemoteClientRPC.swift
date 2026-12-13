@@ -174,11 +174,15 @@ import Foundation
     }
 
     func pair(code: String, name: String, platform: String = "ios") async throws -> [String: Any] {
-        let data = try await call(WireProtocol.mPair, params: [
+        var params: [String: Any] = [
             "code": code,
             "name": name,
             "platform": platform,
-        ]) as? [String: Any]
+        ]
+        if let pqKey = devicePQPublicKeyBase64, !pqKey.isEmpty {
+            params["pq_public_key"] = pqKey
+        }
+        let data = try await call(WireProtocol.mPair, params: params) as? [String: Any]
         return data ?? [:]
     }
 

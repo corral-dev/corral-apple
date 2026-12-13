@@ -12,6 +12,11 @@ import AppKit
 /// `MacMessageTextAttachment` so mouse presses pass straight to text selection.
 @MainActor protocol MacMessageMediaAttachment: MacMessageTextAttachment {
     func open()
+    func makeContextMenu() -> NSMenu?
+}
+
+extension MacMessageMediaAttachment {
+    func makeContextMenu() -> NSMenu? { nil }
 }
 
 extension ChatCodeHeaderAttachment: MacMessageMediaAttachment {}
@@ -93,6 +98,17 @@ enum MacChatScrollGeometryProbe {
 /// layout engine and no cross-message `.containerBreak` / synthetic paragraph break.
 @MainActor
 final class MacSingleTextEngine {
+    struct TrailingCopyAnchor: Equatable {
+        let lastLineUsedMaxX: CGFloat
+        let lastLineMidY: CGFloat
+        let forcesCornerOverlay: Bool
+    }
+
+    private struct LayoutMetrics {
+        let size: CGSize
+        let trailingCopy: TrailingCopyAnchor
+    }
+
     private struct SizeKey: Hashable {
         let widthBits: UInt64
         let hugWidth: Bool
@@ -103,12 +119,16 @@ final class MacSingleTextEngine {
     let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
     private(set) var text = NSAttributedString()
     private var defaultFont = NSFont.systemFont(ofSize: 14)
-    private var sizes: [SizeKey: CGSize] = [:]
+    private var metricsCache: [SizeKey: LayoutMetrics] = [:]
     private var keys: [SizeKey] = []
 
     init() {
         container.lineFragmentPadding = 0
         container.widthTracksTextView = false
+        // Deterministic synchronous layout: every measurement, resize and draw
+        // path already calls `ensureLayout(for:)`, so AppKit's idle background
+        // layout timer only adds async layout races on tall messages.
+        layout.backgroundLayoutEnabled = false
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
     }
@@ -118,8 +138,17 @@ final class MacSingleTextEngine {
         text = next
         defaultFont = font
         storage.setAttributedString(next)
-        sizes.removeAll(keepingCapacity: true)
+        metricsCache.removeAll(keepingCapacity: true)
         keys.removeAll(keepingCapacity: true)
+        (container.textView as? MacDirectMessageTextView)?.syncAnimatedAttachmentOverlays()
+    }
+
+    func size(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> CGSize {
+        layoutMetrics(forProposalWidth: width, font: font, hugWidth: hugWidth).size
+    }
+
+    func trailingCopyAnchor(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> TrailingCopyAnchor {
+        layoutMetrics(forProposalWidth: width, font: font, hugWidth: hugWidth).trailingCopy
     }
 
     /// Measures and lays out this block directly on its drawing container.
@@ -127,11 +156,11 @@ final class MacSingleTextEngine {
     /// `fittedWidth` so `NSTextTable`/attachments match the exact width the
     /// mounted `NSTextView` receives. Full-width assistant blocks skip the
     /// second pass because their drawing width is always `proposalWidth`.
-    func size(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> CGSize {
+    private func layoutMetrics(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> LayoutMetrics {
         let effectiveFont = font ?? defaultFont
         if let font, font != defaultFont {
             defaultFont = font
-            sizes.removeAll(keepingCapacity: true)
+            metricsCache.removeAll(keepingCapacity: true)
             keys.removeAll(keepingCapacity: true)
         }
         let key = SizeKey(widthBits: Double(width).bitPattern, hugWidth: hugWidth)
@@ -145,10 +174,10 @@ final class MacSingleTextEngine {
         } else {
             nil
         }
-        if let cached = sizes[key] {
+        if let cached = metricsCache[key] {
             if mountedWidth == nil,
-               abs(container.size.width - cached.width) > 0.01 || container.size.height != CGFloat.greatestFiniteMagnitude {
-                container.size = NSSize(width: cached.width, height: CGFloat.greatestFiniteMagnitude)
+               abs(container.size.width - cached.size.width) > 0.01 || container.size.height != CGFloat.greatestFiniteMagnitude {
+                container.size = NSSize(width: cached.size.width, height: CGFloat.greatestFiniteMagnitude)
                 layout.ensureLayout(for: container)
                 container.textView?.needsDisplay = true
             }
@@ -172,20 +201,123 @@ final class MacSingleTextEngine {
         }
         let finalUsed = layout.usedRect(for: container)
         let height = finalUsed.maxY > 0 ? finalUsed.maxY : layout.defaultLineHeight(for: effectiveFont)
-        let result = CGSize(
+        let roundedHeight = ceil(height)
+        let resultSize = CGSize(
             width: targetWidth,
-            height: ceil(height)
+            height: roundedHeight
         )
-        sizes[key] = result
+        let trailingAnchor = computeTrailingCopyAnchor(
+            effectiveFont: effectiveFont,
+            containerWidth: targetWidth,
+            contentHeight: roundedHeight
+        )
+        let metrics = LayoutMetrics(size: resultSize, trailingCopy: trailingAnchor)
+        metricsCache[key] = metrics
         if keys.count > 12 {
-            sizes.removeValue(forKey: keys.removeFirst())
+            metricsCache.removeValue(forKey: keys.removeFirst())
         }
         if let mountedWidth,
            abs(container.size.width - mountedWidth) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
             container.size = NSSize(width: mountedWidth, height: CGFloat.greatestFiniteMagnitude)
             layout.ensureLayout(for: container)
         }
-        return result
+        return metrics
+    }
+
+    private func computeTrailingCopyAnchor(
+        effectiveFont: NSFont,
+        containerWidth: CGFloat,
+        contentHeight: CGFloat
+    ) -> TrailingCopyAnchor {
+        let defaultLineH = max(layout.defaultLineHeight(for: effectiveFont), 1)
+        let glyphs = layout.glyphRange(for: container)
+        guard glyphs.length > 0, storage.length > 0 else {
+            return TrailingCopyAnchor(
+                lastLineUsedMaxX: 0,
+                lastLineMidY: min(defaultLineH * 0.5, contentHeight * 0.5),
+                forcesCornerOverlay: false
+            )
+        }
+
+        var targetGlyph = NSMaxRange(glyphs) - 1
+        let nsString = storage.string as NSString
+        while targetGlyph > glyphs.location {
+            let ch = layout.characterIndexForGlyph(at: targetGlyph)
+            guard ch < nsString.length else { break }
+            let cu = nsString.character(at: ch)
+            guard cu == 0x0A || cu == 0x0D else { break }
+            var fragRange = NSRange(location: 0, length: 0)
+            let used = layout.lineFragmentUsedRect(forGlyphAt: targetGlyph, effectiveRange: &fragRange)
+            if fragRange.length == 1 && used.width <= 1 && fragRange.location > glyphs.location {
+                targetGlyph = fragRange.location - 1
+            } else {
+                break
+            }
+        }
+
+        let tailChar = min(layout.characterIndexForGlyph(at: targetGlyph), storage.length - 1)
+        let paragraph = storage.attribute(.paragraphStyle, at: tailChar, effectiveRange: nil) as? NSParagraphStyle
+        let isCodeBlock = storage.attribute(.chatCodeBlock, at: tailChar, effectiveRange: nil) != nil
+        let isThematicBreak = storage.attribute(.chatThematicBreak, at: tailChar, effectiveRange: nil) != nil
+        let isAlertCard = (storage.attribute(.chatBlockQuote, at: tailChar, effectiveRange: nil) as? ChatBlockQuoteDecoration)?.alertKind != nil
+        let isTable = !(paragraph?.textBlocks.isEmpty ?? true)
+        if isCodeBlock || isThematicBreak || isAlertCard || isTable {
+            return TrailingCopyAnchor(
+                lastLineUsedMaxX: containerWidth,
+                lastLineMidY: max(0, contentHeight - defaultLineH * 0.5),
+                forcesCornerOverlay: true
+            )
+        }
+
+        var lineGlyphs = NSRange(location: 0, length: 0)
+        let lineRect = layout.lineFragmentRect(forGlyphAt: targetGlyph, effectiveRange: &lineGlyphs)
+        let usedRect = layout.lineFragmentUsedRect(forGlyphAt: targetGlyph, effectiveRange: nil)
+
+        var visibleMaxX = usedRect.maxX
+        var didSkipTrailingSpace = false
+        if lineGlyphs.length > 0 {
+            var scan = NSMaxRange(lineGlyphs) - 1
+            while scan >= lineGlyphs.location {
+                let props = layout.propertyForGlyph(at: scan)
+                if props.contains(.controlCharacter) || props.contains(.null) {
+                    if scan == lineGlyphs.location { break }
+                    scan -= 1
+                    continue
+                }
+                let ch = layout.characterIndexForGlyph(at: scan)
+                if ch < nsString.length {
+                    let cu = nsString.character(at: ch)
+                    if (cu == 0x20 || cu == 0x09), storage.attribute(.attachment, at: ch, effectiveRange: nil) == nil {
+                        didSkipTrailingSpace = true
+                        if scan == lineGlyphs.location { break }
+                        scan -= 1
+                        continue
+                    }
+                }
+                if didSkipTrailingSpace {
+                    let glyphBox = layout.boundingRect(forGlyphRange: NSRange(location: scan, length: 1), in: container)
+                    if glyphBox.width > 0 {
+                        visibleMaxX = min(usedRect.maxX, max(glyphBox.maxX, usedRect.minX))
+                    }
+                }
+                break
+            }
+        }
+
+        let midY: CGFloat
+        if usedRect.height > defaultLineH * 1.8 {
+            midY = max(usedRect.minY + defaultLineH * 0.5, usedRect.maxY - defaultLineH * 0.5)
+        } else {
+            let lineFont = (storage.attribute(.font, at: tailChar, effectiveRange: nil) as? NSFont) ?? effectiveFont
+            let baselineY = lineRect.minY + layout.location(forGlyphAt: targetGlyph).y
+            midY = baselineY - (lineFont.ascender + lineFont.descender) * 0.5
+        }
+
+        return TrailingCopyAnchor(
+            lastLineUsedMaxX: max(0, visibleMaxX),
+            lastLineMidY: midY,
+            forcesCornerOverlay: false
+        )
     }
 
     /// True horizontal extent of laid-out lines and `NSTextTableBlock` boxes.
@@ -242,6 +374,7 @@ final class MacDirectMessageTextView: NSTextView {
     weak var document: MacConversationTextDocument?
     var messageID: Int?
     var configuredStaticAttributesForUser: Bool?
+    private var animatedAttachmentOverlays: [String: PassthroughAnimatedNSImageView] = [:]
 
     /// Keep 8-bit sRGB backing storage on wide-color displays without enabling
     /// `drawsAsynchronously` or `.onSetNeedsDisplay`: background-thread display
@@ -251,6 +384,7 @@ final class MacDirectMessageTextView: NSTextView {
     private func configureBackingFormat() {
         if let layer, layer.contentsFormat != .RGBA8Uint {
             layer.contentsFormat = .RGBA8Uint
+            needsDisplay = true
         }
     }
 
@@ -258,6 +392,70 @@ final class MacDirectMessageTextView: NSTextView {
         super.viewDidMoveToWindow()
         if window != nil {
             configureBackingFormat()
+            // Re-mounting a reused layer-backed NSTextView into a new cell with
+            // identical frame and container width can otherwise keep an empty
+            // backing store until another invalidation arrives.
+            needsDisplay = true
+        }
+        syncAnimatedAttachmentOverlays()
+    }
+
+    override func layout() {
+        super.layout()
+        syncAnimatedAttachmentOverlays()
+    }
+
+    /// Mounts non-interactive `PassthroughAnimatedNSImageView` overlays over any
+    /// animated `ChatImageAttachment` runs (TextKit 1 draws only frame 0).
+    /// Clicks, hover cursors, right-click menus, and drag-selection pass straight through.
+    func syncAnimatedAttachmentOverlays() {
+        guard let storage = textStorage, storage.length > 0,
+              let layout = layoutManager, let container = textContainer else {
+            if !animatedAttachmentOverlays.isEmpty {
+                animatedAttachmentOverlays.values.forEach { $0.removeFromSuperview() }
+                animatedAttachmentOverlays.removeAll()
+            }
+            return
+        }
+        var animatedRuns: [(key: String, range: NSRange, attachment: ChatImageAttachment, data: Data)] = []
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if let attachment = value as? ChatImageAttachment, let data = attachment.animatedData {
+                animatedRuns.append(("\(range.location)|\(attachment.ref)", range, attachment, data))
+            }
+        }
+        if animatedRuns.isEmpty {
+            if !animatedAttachmentOverlays.isEmpty {
+                animatedAttachmentOverlays.values.forEach { $0.removeFromSuperview() }
+                animatedAttachmentOverlays.removeAll()
+            }
+            return
+        }
+        layout.ensureLayout(for: container)
+        var activeKeys = Set<String>()
+        for entry in animatedRuns {
+            activeKeys.insert(entry.key)
+            let glyphRange = layout.glyphRange(forCharacterRange: entry.range, actualCharacterRange: nil)
+            guard glyphRange.length > 0 else { continue }
+            var rect = layout.boundingRect(forGlyphRange: glyphRange, in: container)
+            rect.origin.x += textContainerOrigin.x
+            rect.origin.y += textContainerOrigin.y
+            guard rect.width > 1, rect.height > 1 else { continue }
+            let overlay: PassthroughAnimatedNSImageView
+            if let existing = animatedAttachmentOverlays[entry.key] {
+                overlay = existing
+            } else {
+                overlay = PassthroughAnimatedNSImageView(frame: rect)
+                addSubview(overlay)
+                animatedAttachmentOverlays[entry.key] = overlay
+            }
+            if overlay.frame != rect {
+                overlay.frame = rect
+            }
+            overlay.setAnimatedData(entry.data, fallback: entry.attachment.image)
+        }
+        for (key, view) in animatedAttachmentOverlays where !activeKeys.contains(key) {
+            view.removeFromSuperview()
+            animatedAttachmentOverlays.removeValue(forKey: key)
         }
     }
 
@@ -272,8 +470,30 @@ final class MacDirectMessageTextView: NSTextView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        if let mediaMenu = mediaContextMenu(at: event) {
+            return mediaMenu
+        }
         guard isText(at: event) else { return paneSessionContextMenu() }
         return super.menu(for: event)
+    }
+
+    private func mediaContextMenu(at event: NSEvent) -> NSMenu? {
+        guard let storage = textStorage, let layout = layoutManager, let container = textContainer else {
+            return nil
+        }
+        let local = convert(event.locationInWindow, from: nil)
+        let point = NSPoint(x: local.x - textContainerOrigin.x, y: local.y - textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for: point, in: container)
+        let glyphRange = layout.glyphRange(for: container)
+        guard NSLocationInRange(glyph, glyphRange) else { return nil }
+        let charIndex = layout.characterIndexForGlyph(at: glyph)
+        guard charIndex < storage.length,
+              let media = storage.attribute(.attachment, at: charIndex, effectiveRange: nil) as? any MacMessageMediaAttachment else {
+            return nil
+        }
+        let glyphRect = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        guard glyphRect.contains(point) else { return nil }
+        return media.makeContextMenu()
     }
 
     /// TextKit returns the nearest glyph even in empty line/padding space;
@@ -301,30 +521,63 @@ final class MacDirectMessageTextView: NSTextView {
     /// A plain press-and-drag selects across the conversation's independent
     /// message blocks. Word/paragraph clicks, modified clicks and links keep
     /// native handling.
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard let storage = textStorage, let layout = layoutManager, let container = textContainer else {
+            return
+        }
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard value is any MacMessageMediaAttachment else { return }
+            let glyphRange = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphRange.length > 0 else { return }
+            var rect = layout.boundingRect(forGlyphRange: glyphRange, in: container)
+            rect.origin.x += textContainerOrigin.x
+            rect.origin.y += textContainerOrigin.y
+            if !rect.isEmpty {
+                addCursorRect(rect, cursor: .pointingHand)
+            }
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if mediaAttachment(at: event) != nil {
+            NSCursor.pointingHand.set()
+            return
+        }
+        super.mouseMoved(with: event)
+    }
+
+    private func mediaAttachment(at event: NSEvent) -> (any MacMessageMediaAttachment)? {
+        guard let storage = textStorage, let layout = layoutManager, let container = textContainer else {
+            return nil
+        }
+        let local = convert(event.locationInWindow, from: nil)
+        let point = NSPoint(x: local.x - textContainerOrigin.x, y: local.y - textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for: point, in: container)
+        let glyphRange = layout.glyphRange(for: container)
+        guard NSLocationInRange(glyph, glyphRange) else { return nil }
+        let charIndex = layout.characterIndexForGlyph(at: glyph)
+        guard charIndex < storage.length,
+              let media = storage.attribute(.attachment, at: charIndex, effectiveRange: nil) as? any MacMessageMediaAttachment else {
+            return nil
+        }
+        let hitRect = (media is ChatCodeHeaderAttachment)
+            ? layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            : layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        return hitRect.contains(point) ? media : nil
+    }
+
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 1, let storage = textStorage, let layout = layoutManager, let container = textContainer {
-            let local = convert(event.locationInWindow, from: nil)
-            let point = NSPoint(x: local.x - textContainerOrigin.x, y: local.y - textContainerOrigin.y)
-            let glyph = layout.glyphIndex(for: point, in: container)
-            let glyphRange = layout.glyphRange(for: container)
-            if NSLocationInRange(glyph, glyphRange) {
-                let charIndex = layout.characterIndexForGlyph(at: glyph)
-                if charIndex < storage.length,
-                   let media = storage.attribute(.attachment, at: charIndex, effectiveRange: nil) as? any MacMessageMediaAttachment {
-                    let lineRect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                    if lineRect.contains(point) {
-                        media.open()
-                        if media is ChatCodeHeaderAttachment {
-                            needsDisplay = true
-                            Task { @MainActor [weak self] in
-                                try? await Task.sleep(for: .seconds(1.55))
-                                self?.needsDisplay = true
-                            }
-                        }
-                        return
-                    }
+        if event.clickCount >= 1, let media = mediaAttachment(at: event) {
+            media.open()
+            if media is ChatCodeHeaderAttachment {
+                needsDisplay = true
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(1.55))
+                    self?.needsDisplay = true
                 }
             }
+            return
         }
         guard event.clickCount == 1,
               event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
@@ -340,10 +593,15 @@ final class MacDirectMessageTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if let container = textContainer, bounds.width > 1,
-           abs(container.size.width - bounds.width) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
-            container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
-            layoutManager?.ensureLayout(for: container)
+        if let container = textContainer, let layout = layoutManager {
+            if bounds.width > 1,
+               abs(container.size.width - bounds.width) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
+                container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
+                layout.ensureLayout(for: container)
+            } else if let storage = textStorage, storage.length > 0,
+                      layout.firstUnlaidCharacterIndex() < storage.length {
+                layout.ensureLayout(for: container)
+            }
         }
         // When another block in the same conversation holds firstResponder during
         // a cross-message selection, paint the active selection highlight color
@@ -448,11 +706,59 @@ final class MacDirectMessageTextView: NSTextView {
 /// its reusable text view, which can outlive that mount lifetime.
 final class MacMessageTextMount: NSView {
     private(set) var textView: NSTextView?
+    /// Recovery closure bound by `MacSelectableTextView` so a pooled `RowCell`
+    /// whose `Equatable` SwiftUI body skips `updateNSView` still re-attaches
+    /// its shared `NSTextView` when moved back into a visible window after
+    /// another cell (e.g. a native retry cell) borrowed it.
+    var onNeedsAttachment: (() -> NSTextView?)?
 
     override var isFlipped: Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        healAttachmentIfNeeded()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        healAttachmentIfNeeded()
+    }
+
+    func healAttachmentIfNeeded() {
+        guard window != nil, !isHiddenOrHasHiddenAncestor else { return }
+        if let current = textView, current.superview === self {
+            if current.isHidden { current.isHidden = false }
+            syncTextViewGeometry(current)
+            current.needsDisplay = true
+            return
+        }
+        guard let recovered = onNeedsAttachment?() else { return }
+        attach(recovered)
+    }
+
     func attach(_ view: NSTextView) {
-        guard textView !== view || view.superview !== self else { return }
+        if view.isHidden { view.isHidden = false }
+        if let container = view.textContainer, container.textView !== view {
+            container.textView = view
+        }
+        if textView === view && view.superview === self {
+            syncTextViewGeometry(view)
+            view.needsDisplay = true
+            return
+        }
+        // An offscreen or hidden mount (e.g. a recycled RowCell in NSTableView's
+        // reuse pool or a dormant pane receiving an @Observable update) must never
+        // rip a shared NSTextView out of a live visible mount on screen. If this
+        // mount later becomes visible, viewDidMoveToWindow/viewDidUnhide/layout
+        // will attach it via `healAttachmentIfNeeded()`.
+        let selfIsVisible = window != nil && !isHiddenOrHasHiddenAncestor
+        if !selfIsVisible,
+           let previous = view.superview as? MacMessageTextMount,
+           previous !== self,
+           previous.window != nil,
+           !previous.isHiddenOrHasHiddenAncestor {
+            return
+        }
         if let previous = view.superview as? MacMessageTextMount {
             previous.textView = nil
         }
@@ -461,6 +767,7 @@ final class MacMessageTextMount: NSView {
         textView = view
         view.autoresizingMask = []
         addSubview(view)
+        syncTextViewGeometry(view)
         view.needsDisplay = true
         needsLayout = true
     }
@@ -473,23 +780,37 @@ final class MacMessageTextMount: NSView {
         view.removeFromSuperview()
     }
 
-    override func layout() {
-        super.layout()
-        guard let view = textView, view.superview === self,
-              bounds.width > 0, bounds.height > 0 else { return }
+    private func syncTextViewGeometry(_ view: NSTextView) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if view.isHidden { view.isHidden = false }
         // Sync the drawing container's width with the realized mount bounds;
         // `widthTracksTextView` is false so speculative zero-sized placements
         // can never collapse the container.
-        if let container = view.textContainer,
-           abs(container.size.width - bounds.width) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
-            container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
-            view.layoutManager?.ensureLayout(for: container)
-            view.needsDisplay = true
+        if let container = view.textContainer {
+            if container.textView !== view {
+                container.textView = view
+            }
+            if abs(container.size.width - bounds.width) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
+                container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
+                view.layoutManager?.ensureLayout(for: container)
+                view.needsDisplay = true
+            } else if let layout = view.layoutManager, let storage = view.textStorage,
+                      storage.length > 0, layout.firstUnlaidCharacterIndex() < storage.length {
+                layout.ensureLayout(for: container)
+                view.needsDisplay = true
+            }
         }
         if view.frame != bounds {
             view.frame = bounds
             view.needsDisplay = true
         }
+    }
+
+    override func layout() {
+        super.layout()
+        healAttachmentIfNeeded()
+        guard let view = textView, view.superview === self else { return }
+        syncTextViewGeometry(view)
     }
 }
 
@@ -552,6 +873,7 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
     /// The conversation table's measured row heights (owned and typed by the
     /// table), kept with the document so a rebuilt table reuses them.
     var tableRowHeights: AnyObject?
+    private(set) var layoutRevision: UInt64 = 0
 
     /// Only changed messages are rendered. Blocks for unloaded SwiftUI rows
     /// stay owned here, so lazy realization keeps exact single-source geometry
@@ -571,6 +893,7 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
         #else
         guard self.identity != identity || self.sources != sources || self.style != style else { return }
         #endif
+        layoutRevision &+= 1
         let sameConversation = self.identity == identity
         if !sameConversation {
             selection = nil
@@ -608,6 +931,19 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
     /// Single-authority measurement directly on the block's own drawing container.
     func size(for id: Int, proposalWidth: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> CGSize? {
         byID[id]?.engine.size(forProposalWidth: proposalWidth, font: font ?? style?.font, hugWidth: hugWidth)
+    }
+
+    func trailingCopyAnchor(
+        for id: Int,
+        proposalWidth: CGFloat,
+        font: NSFont? = nil,
+        hugWidth: Bool = true
+    ) -> MacSingleTextEngine.TrailingCopyAnchor? {
+        byID[id]?.engine.trailingCopyAnchor(
+            forProposalWidth: proposalWidth,
+            font: font ?? style?.font,
+            hugWidth: hugWidth
+        )
     }
 
     func container(for id: Int) -> NSTextContainer? { byID[id]?.engine.container }
@@ -665,6 +1001,24 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
             }
             view.delegate = nil
             view.document = nil
+        }
+    }
+
+    /// Purges cached TextKit glyph/layout storage on older detached blocks when a
+    /// pane goes dormant, preserving measured `sizes` so warm switches stay instant
+    /// without hoarding CoreText glyph bitmaps across long 200-turn histories.
+    func compactDormantGlyphCaches(keepingRecentBlocks recentLimit: Int = 24) {
+        guard !hasSelection, blocks.count > recentLimit else { return }
+        let upper = blocks.count - recentLimit
+        for idx in 0..<upper {
+            let block = blocks[idx]
+            guard block.view == nil else { continue }
+            let len = block.engine.storage.length
+            guard len > 0 else { continue }
+            block.engine.layout.invalidateLayout(
+                forCharacterRange: NSRange(location: 0, length: len),
+                actualCharacterRange: nil
+            )
         }
     }
 

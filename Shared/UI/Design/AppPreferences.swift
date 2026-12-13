@@ -6,6 +6,7 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
     case system
     case english = "en"
     case simplifiedChinese = "zh-Hans"
+    case japanese = "ja"
 
     static let storageKey = "corral.appLanguage"
     static let `default` = AppLanguage.system
@@ -17,6 +18,7 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         case .system: "settings.language.system"
         case .english: "settings.language.english"
         case .simplifiedChinese: "settings.language.simplified_chinese"
+        case .japanese: "settings.language.japanese"
         }
     }
 
@@ -27,6 +29,7 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         case .system: nil
         case .english: Locale(identifier: "en")
         case .simplifiedChinese: Locale(identifier: "zh-Hans")
+        case .japanese: Locale(identifier: "ja")
         }
     }
 
@@ -37,6 +40,7 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         case .system: nil
         case .english: ["en"]
         case .simplifiedChinese: ["zh-Hans"]
+        case .japanese: ["ja"]
         }
     }
 

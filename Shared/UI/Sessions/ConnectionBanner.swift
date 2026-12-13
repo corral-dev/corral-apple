@@ -1,16 +1,17 @@
 import SwiftUI
 
 /// Session-list connection status: one caption line in the first group header
-/// (status dot + text; host name lives in the nav title).
+/// or compact machine switcher footer (status dot + concise status text).
 struct ConnectionBanner: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let state: AppModel.ConnectionState
     var transport: ConnectionTransport?
+    var compact: Bool = false
+    var isLocalHost: Bool = false
 
     var body: some View {
-        HStack(spacing: Space.sm * interfaceScale) {
-            // Same status vocabulary as the session rows: one small colored dot.
+        HStack(spacing: (compact ? 5 : Space.sm) * interfaceScale) {
             Circle()
                 .fill(dotColor)
                 .interfaceFrame(width: TouchTarget.attentionDot, height: TouchTarget.attentionDot)
@@ -19,10 +20,13 @@ struct ConnectionBanner: View {
             statusText
                 .interfaceFont(Typography.connection)
                 .foregroundStyle(Color.secondary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(compact || !dynamicTypeSize.isAccessibilitySize ? 1 : nil)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: !compact)
 
-            Spacer(minLength: 0)
+            if !compact {
+                Spacer(minLength: 0)
+            }
             if showsProgress {
                 ProgressView()
                     .interfaceControlSize(.small)
@@ -32,7 +36,27 @@ struct ConnectionBanner: View {
     }
 
     private var statusText: Text {
-        if case let .failed(message) = state { return Text(message) }
+        if case let .failed(message) = state {
+            if compact {
+                let kind = ConnectionFailureText.classify(
+                    errorMessage: message,
+                    isLocalHost: isLocalHost,
+                    keychainFailedCopy: String(localized: "connection.keychain_failed"),
+                    pairingRequiredCopy: String(localized: "error.pairing_required")
+                )
+                switch kind {
+                case .keychainBlocked:
+                    return Text("connection.compact.keychain")
+                case .pairingRequired:
+                    return Text("connection.compact.pairing")
+                case .localServiceStopped:
+                    return Text("connection.compact.service_stopped")
+                case .hostUnreachable:
+                    return Text("connection.failed")
+                }
+            }
+            return Text(message)
+        }
         return Text(statusLabel)
     }
 

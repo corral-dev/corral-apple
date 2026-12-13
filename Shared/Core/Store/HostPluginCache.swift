@@ -5,7 +5,7 @@ enum HostPluginCache {
     /// Test-only directory override; production uses `<appDirectory>/host-plugins`.
     nonisolated(unsafe) static var directoryOverride: URL?
 
-    private static let io = DispatchQueue(label: "com.x0c.corral.host-plugins", qos: .utility)
+    private static let io = DispatchQueue(label: "com.caozc.corral.host-plugins", qos: .utility)
     private static let memoryCache = OSAllocatedUnfairLock<[String: CachedHostPlugins]>(initialState: [:])
 
     static func load(hostID: String) -> CachedHostPlugins? {

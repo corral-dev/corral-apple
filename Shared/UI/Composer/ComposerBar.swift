@@ -61,6 +61,7 @@ struct ComposerBar: View {
     var isSwitchingModel = false
     var onSelectModel: ((String) -> Void)? = nil
     var onSelectEffort: ((String) -> Void)? = nil
+    var onSelectModelAndEffort: ((String?, String?) -> Void)? = nil
     /// Whether the connected host accepts `input.file` so oversized plain-text pastes can auto-collapse.
     var canCollapseLargePaste = false
     /// Completion popup keyboard routing (when `/` or `@` menu is visible).
@@ -87,8 +88,16 @@ struct ComposerBar: View {
     @State private var isDictatingHere = false
     @State private var dictationPrefix = ""
     @State private var dictationSnapshot = VoiceInputSnapshot()
-    @State private var dictationError: String?
+    @State private var dictationSessionToken: UInt64 = 0
+    @State private var voiceStopBaselineText: String?
     @State private var showVoiceSetupSheet = false
+    @State private var pendingVoiceSubmit: PendingVoiceSubmit?
+
+    private enum PendingVoiceSubmit {
+        case send
+        case followUp
+    }
+    @State private var showModelPicker = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.composerRecedes) private var recedes
 
@@ -98,6 +107,9 @@ struct ComposerBar: View {
         "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff"
     ]
     private static let sendVisual: CGFloat = 32
+    /// Recording capsule width: seven meter bars with even inner padding at the send height.
+    private static let voiceRecordingWidth: CGFloat = 58
+    static let maxInputLines = 10
     private var cardShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: Radius.composer * interfaceScale, style: .continuous)
     }
@@ -111,11 +123,11 @@ struct ComposerBar: View {
             text: text,
             attachmentCount: totalAttachmentCount,
             isBusy: isBusy
-        )
+        ) || (isDictatingHere && !isBusy)
     }
 
     private var showsStop: Bool {
-        onStop != nil && ComposerSendPolicy.showsStop(
+        !isDictatingHere && onStop != nil && ComposerSendPolicy.showsStop(
             text: text,
             attachmentCount: totalAttachmentCount,
             isRunning: true
@@ -247,12 +259,6 @@ struct ComposerBar: View {
                     .foregroundStyle(Palette.danger)
             }
 
-            if let dictationError {
-                Text(verbatim: dictationError)
-                    .interfaceFont(.caption)
-                    .foregroundStyle(Palette.danger)
-            }
-
             textField
                 .interfaceFrame(maxWidth: .infinity, alignment: .topLeading)
                 .contentShape(Rectangle())
@@ -297,6 +303,7 @@ struct ComposerBar: View {
             textColor: NSColor(Palette.inkPrimary),
             accessibilityLabel: String(localized: "composer.placeholder"),
             focusTrigger: macFocusTrigger,
+            maxLines: Self.maxInputLines,
             onSubmit: {
                 if hasActiveCompletions, onAcceptCompletion?() == true { return }
                 sendDraft()
@@ -316,7 +323,11 @@ struct ComposerBar: View {
                 return onAcceptCompletion?() == true
             },
             onEscape: {
-                if hasActiveCompletions { onDismissCompletion?() }
+                if hasActiveCompletions {
+                    onDismissCompletion?()
+                } else if isDictatingHere {
+                    cancelVoiceDictation()
+                }
             }
         )
         .accessibilityIdentifier("composer.input")
@@ -325,7 +336,7 @@ struct ComposerBar: View {
         TextField("composer.placeholder", text: $text, axis: .vertical)
             .sessionFont(.bubbleBody)
             .textFieldStyle(.plain)
-            .lineLimit(1 ... 6)
+            .lineLimit(1 ... Self.maxInputLines)
             .focused($focused)
             .submitLabel(.send)
             .onSubmit {
@@ -403,8 +414,8 @@ struct ComposerBar: View {
             .modifier(ComposerHitTarget(visual: Self.sendVisual))
             .disabled(!canAttachMore)
 
-            if let modelParts {
-                modelControl(parts: modelParts)
+            if let resolvedModelParts {
+                modelControl(parts: resolvedModelParts)
             }
 
             Spacer(minLength: 0)
@@ -426,10 +437,34 @@ struct ComposerBar: View {
         currentEffortRaw ?? modelCatalog?.currentEffort
     }
 
+    private var resolvedModelParts: ComposerModelParts? {
+        if let modelParts { return modelParts }
+        if let fallback = ComposerModelFormatter.parts(
+            model: effectiveModelKey,
+            reasoningLevel: effectiveEffortKey
+        ) {
+            return fallback
+        }
+        if canOpenModelMenu {
+            return ComposerModelParts(
+                model: String(localized: "composer.model_section"),
+                effort: nil
+            )
+        }
+        return nil
+    }
+
     private var canOpenModelMenu: Bool {
-        guard let catalog = modelCatalog, onSelectModel != nil || onSelectEffort != nil else { return false }
-        let hasModels = catalog.canSwitchModel && catalog.models.count > 1 && onSelectModel != nil
-        let hasEfforts = catalog.canSwitchEffort && catalog.effortsForModel(effectiveModelKey).count > 1 && onSelectEffort != nil
+        guard let catalog = modelCatalog,
+              onSelectModelAndEffort != nil || onSelectModel != nil || onSelectEffort != nil else {
+            return false
+        }
+        let hasModels = catalog.canSwitchModel && catalog.models.count > 1
+            && (onSelectModelAndEffort != nil || onSelectModel != nil)
+        let hasEfforts = catalog.canSwitchEffort
+            && (catalog.effortsForModel(effectiveModelKey).count > 1
+                || catalog.models.contains(where: { $0.efforts.count > 1 }))
+            && (onSelectModelAndEffort != nil || onSelectEffort != nil)
         return hasModels || hasEfforts
     }
 
@@ -473,61 +508,33 @@ struct ComposerBar: View {
         .contentShape(Rectangle())
 
         if canOpenModelMenu, let catalog = modelCatalog {
-            let efforts = catalog.effortsForModel(effectiveModelKey)
-            let duplicateNames: Set<String> = {
-                var seen: Set<String> = []
-                var dups: Set<String> = []
-                for opt in catalog.models {
-                    let key = ComposerModelFormatter.shortenModel(opt.label).lowercased()
-                    if !seen.insert(key).inserted { dups.insert(key) }
-                }
-                return dups
-            }()
-            Menu {
-                if catalog.canSwitchModel && catalog.models.count > 1, let onSelectModel {
-                    Section("composer.model_section") {
-                        ForEach(catalog.models) { option in
-                            let selected = isCurrentModel(option)
-                            let title = menuTitle(for: option, duplicateNames: duplicateNames)
-                            Button {
-                                guard !selected else { return }
-                                onSelectModel(option.id)
-                            } label: {
-                                if selected {
-                                    Label(title, systemImage: "checkmark")
-                                } else {
-                                    Text(verbatim: title)
-                                }
-                            }
-                        }
-                    }
-                }
-                if catalog.canSwitchEffort && efforts.count > 1, let onSelectEffort {
-                    Section("composer.effort_section") {
-                        ForEach(efforts, id: \.self) { level in
-                            let selected = effectiveEffortKey?.lowercased() == level.lowercased()
-                            let title = ComposerModelFormatter.formatEffort(level) ?? level
-                            Button {
-                                guard !selected else { return }
-                                onSelectEffort(level)
-                            } label: {
-                                if selected {
-                                    Label(title, systemImage: "checkmark")
-                                } else {
-                                    Text(verbatim: title)
-                                }
-                            }
-                        }
-                    }
-                }
+            Button {
+                showModelPicker.toggle()
             } label: {
                 label
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
             .disabled(isBusy || isSwitchingModel)
             .opacity(isSwitchingModel ? 0.55 : 1)
             .accessibilityIdentifier("composer.model_label")
+            .popover(isPresented: $showModelPicker, arrowEdge: .top) {
+                ComposerModelPickerPopover(
+                    catalog: catalog,
+                    currentModelRaw: effectiveModelKey,
+                    currentEffortRaw: effectiveEffortKey,
+                    onApply: { model, effort in
+                        if let onSelectModelAndEffort {
+                            onSelectModelAndEffort(model, effort)
+                        } else if let model {
+                            onSelectModel?(model)
+                        } else if let effort {
+                            onSelectEffort?(effort)
+                        }
+                    },
+                    onDismiss: { showModelPicker = false }
+                )
+                .presentationCompactAdaptation(.popover)
+            }
         } else {
             label
                 .accessibilityIdentifier("composer.model_label")
@@ -539,45 +546,54 @@ struct ComposerBar: View {
     }
 
     private var voiceButton: some View {
-        let active = isDictatingHere
-        let label: LocalizedStringKey = active ? "voice.input.stop" : "voice.input.start"
+        let isRecording = isDictatingHere
+        let level = isRecording ? CGFloat(min(max(dictationSnapshot.rmsLevel, 0), 1)) : 0
+        let energy = isRecording ? CGFloat(pow(min(Double(level) * 2.8, 1.0), 0.48)) : 0
+        let label: LocalizedStringKey = isRecording ? "voice.input.stop" : "voice.input.start"
         return Button {
             toggleVoiceDictation()
         } label: {
             Group {
-                if active {
-                    VoiceInputMeter(level: dictationSnapshot.rmsLevel)
+                if isRecording {
+                    VoiceInputMeter(level: dictationSnapshot.rmsLevel, barCount: 7, maxBarHeight: 22)
+                        .transition(.opacity.combined(with: .scale(scale: 0.6)))
                 } else {
                     Image(systemName: "mic")
+                        .transition(.opacity.combined(with: .scale(scale: 0.6)))
                 }
             }
             .interfaceFont(.body.weight(.medium))
-            .foregroundStyle(active ? Palette.onAccent : Color.primary)
-            .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
+            .foregroundStyle(isRecording ? Palette.danger : Color.primary)
+            .interfaceFrame(width: isRecording ? Self.voiceRecordingWidth : Self.sendVisual, height: Self.sendVisual)
             .background {
-                Circle().fill(active ? Palette.danger : Color.clear)
+                // Soft tinted capsule: recording reads as red without a loud solid disc,
+                // and the level only deepens the tint inside the control's own bounds.
+                Capsule(style: .continuous)
+                    .fill(Palette.danger.opacity(isRecording ? 0.16 + 0.12 * energy : 0))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: energy)
             }
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isRecording)
         }
         .buttonStyle(PressableButtonStyle())
         .modifier(ComposerHitTarget(visual: Self.sendVisual))
-        .disabled(dictationSnapshot.phase == .finishing || (isBusy && !active))
+        .disabled(isBusy && !isRecording)
         .accessibilityIdentifier("composer.voice")
         .accessibilityLabel(Text(label))
         #if os(macOS)
         .help(Text(label))
+        #endif
         .onChange(of: VoiceInputPluginRegistry.shared.composerToggleRequest) { _, _ in
             guard !recedes else { return }
             toggleVoiceDictation()
         }
-        #endif
+        .task {
+            VoiceInputPluginRegistry.shared.plugin.warmUp()
+        }
         .sheet(isPresented: $showVoiceSetupSheet) {
-            VoiceInputPluginRegistry.shared.plugin.makeSettingsSheet()
+            AccountPluginRegistry.shared.plugin.makeUpgradeSheet()
         }
         .onDisappear {
-            if isDictatingHere {
-                VoiceInputPluginRegistry.shared.plugin.cancelDictation()
-                isDictatingHere = false
-            }
+            cancelVoiceDictation()
         }
     }
 
@@ -586,46 +602,112 @@ struct ComposerBar: View {
         guard registry.isEnabled else { return }
         let plugin = registry.plugin
         if isDictatingHere {
+            // Immediately restore the mic icon with zero spinner while letting any
+            // in-flight trailing words settle silently in the background.
+            pendingVoiceSubmit = nil
+            voiceStopBaselineText = text
+            isDictatingHere = false
+            dictationSnapshot = VoiceInputSnapshot()
             plugin.stopDictation()
             return
         }
-        dictationError = nil
+        pendingVoiceSubmit = nil
         guard plugin.isEntitled else {
             showVoiceSetupSheet = true
             return
         }
+        dictationSessionToken &+= 1
+        let token = dictationSessionToken
+        voiceStopBaselineText = nil
         dictationPrefix = text
         isDictatingHere = true
         dictationSnapshot = VoiceInputSnapshot(phase: .connecting)
         plugin.startDictation(
             contextSummary: nil,
             onChange: { snap in
+                guard dictationSessionToken == token else { return }
                 let previousText = dictationSnapshot.combinedText
+                guard isDictatingHere else {
+                    if !snap.isActive {
+                        pendingVoiceSubmit = nil
+                        voiceStopBaselineText = nil
+                    }
+                    return
+                }
                 dictationSnapshot = snap
-                isDictatingHere = snap.isActive
-                if case .error(let message) = snap.phase {
-                    dictationError = message
+                let stillRecording = snap.phase == .connecting || snap.phase == .listening
+                isDictatingHere = stillRecording
+                guard stillRecording else {
+                    if !snap.isActive {
+                        pendingVoiceSubmit = nil
+                    }
+                    return
                 }
                 if snap.combinedText != previousText {
                     text = mergedVoiceDraft(prefix: dictationPrefix, spoken: snap.combinedText)
                 }
             },
             onCommit: { finalText in
-                if !finalText.isEmpty || !dictationSnapshot.combinedText.isEmpty {
-                    text = mergedVoiceDraft(prefix: dictationPrefix, spoken: finalText)
-                }
+                guard dictationSessionToken == token else { return }
+                let baseline = voiceStopBaselineText
+                voiceStopBaselineText = nil
+                let wasStillRecording = isDictatingHere
                 isDictatingHere = false
                 dictationSnapshot = VoiceInputSnapshot()
+                if !finalText.isEmpty, wasStillRecording || baseline == nil || text == baseline {
+                    let merged = mergedVoiceDraft(prefix: dictationPrefix, spoken: finalText)
+                    // Never roll back already-displayed text to a strict shorter prefix on background commit.
+                    if wasStillRecording || baseline == nil || merged.count >= text.count || !text.hasPrefix(merged) {
+                        text = merged
+                    }
+                }
+                if let mode = pendingVoiceSubmit {
+                    pendingVoiceSubmit = nil
+                    performSubmit(mode)
+                }
             }
         )
+    }
+
+    private func cancelVoiceDictation() {
+        pendingVoiceSubmit = nil
+        voiceStopBaselineText = nil
+        dictationSessionToken &+= 1
+        let wasActive = isDictatingHere
+        isDictatingHere = false
+        dictationSnapshot = VoiceInputSnapshot()
+        if wasActive || VoiceInputPluginRegistry.shared.plugin.snapshot.isActive {
+            VoiceInputPluginRegistry.shared.plugin.cancelDictation()
+        }
     }
 
     private func mergedVoiceDraft(prefix: String, spoken: String) -> String {
         guard !spoken.isEmpty else { return prefix }
         let trimmedPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPrefix.isEmpty else { return spoken }
-        let needsSpace = !prefix.hasSuffix(" ") && !prefix.hasSuffix("\n")
+        guard !prefix.hasSuffix(" "), !prefix.hasSuffix("\n"),
+              let lastScalar = prefix.unicodeScalars.last,
+              let firstScalar = spoken.unicodeScalars.first else {
+            return prefix + spoken
+        }
+        let needsSpace = !Self.isCJKOrPunctuation(lastScalar) && !Self.isCJKOrPunctuation(firstScalar)
         return needsSpace ? "\(prefix) \(spoken)" : "\(prefix)\(spoken)"
+    }
+
+    private static func isCJKOrPunctuation(_ scalar: UnicodeScalar) -> Bool {
+        if CharacterSet.punctuationCharacters.contains(scalar) || CharacterSet.whitespacesAndNewlines.contains(scalar) {
+            return true
+        }
+        switch scalar.value {
+        case 0x3000...0x30FF, // CJK symbols, Hiragana, Katakana
+             0x3400...0x4DBF, // CJK Unified Ideographs Extension A
+             0x4E00...0x9FFF, // CJK Unified Ideographs
+             0xF900...0xFAFF, // CJK Compatibility Ideographs
+             0xFF00...0xFFEF: // Fullwidth forms
+            return true
+        default:
+            return false
+        }
     }
 
     /// Send, or stop while the assistant runs and nothing is drafted.
@@ -953,20 +1035,61 @@ struct ComposerBar: View {
     }
 
     private func sendDraft() {
-        if isDictatingHere {
-            VoiceInputPluginRegistry.shared.plugin.cancelDictation()
-            isDictatingHere = false
-        }
-        guard let taken = takeSubmittedDraft() else { return }
-        onSend(taken.text, taken.images, taken.files)
+        submitDraft(.send)
     }
 
     private func followUpDraft() {
+        submitDraft(.followUp)
+    }
+
+    private func submitDraft(_ mode: PendingVoiceSubmit) {
+        if isDictatingHere {
+            // If the composer already has text or attachments, send immediately (0ms)
+            // and retire dictation without letting cancel callbacks overwrite the draft.
+            if ComposerSendPolicy.canSend(
+                text: text,
+                attachmentCount: totalAttachmentCount,
+                isBusy: isBusy
+            ) {
+                pendingVoiceSubmit = nil
+                voiceStopBaselineText = nil
+                dictationSessionToken &+= 1
+                isDictatingHere = false
+                dictationSnapshot = VoiceInputSnapshot()
+                VoiceInputPluginRegistry.shared.plugin.cancelDictation()
+                performSubmit(mode)
+                return
+            }
+            // Composer is still empty (user tapped Send right after speaking before text arrived):
+            // restore mic icon immediately and auto-send as soon as the final transcript commits.
+            pendingVoiceSubmit = mode
+            voiceStopBaselineText = text
+            isDictatingHere = false
+            dictationSnapshot = VoiceInputSnapshot()
+            let plugin = VoiceInputPluginRegistry.shared.plugin
+            plugin.stopDictation()
+            if !plugin.snapshot.isActive, let pending = pendingVoiceSubmit {
+                pendingVoiceSubmit = nil
+                isDictatingHere = false
+                dictationSnapshot = VoiceInputSnapshot()
+                performSubmit(pending)
+            }
+            return
+        }
+        performSubmit(mode)
+    }
+
+    private func performSubmit(_ mode: PendingVoiceSubmit) {
         guard let taken = takeSubmittedDraft() else { return }
-        if let onFollowUp {
-            onFollowUp(taken.text, taken.images, taken.files)
-        } else {
+        switch mode {
+        case .send:
             onSend(taken.text, taken.images, taken.files)
+        case .followUp:
+            if let onFollowUp {
+                onFollowUp(taken.text, taken.images, taken.files)
+            } else {
+                onSend(taken.text, taken.images, taken.files)
+            }
         }
     }
 

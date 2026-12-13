@@ -58,6 +58,7 @@ struct MacSessionHoverDigest: Equatable {
         session: SessionSummary,
         recentMessages: [RichMessage],
         userPrompts: [RichMessage],
+        localMessages: [RichMessage] = [],
         model: String? = nil,
         reasoningLevel: String? = nil
     ) -> MacSessionHoverDigest {
@@ -65,12 +66,21 @@ struct MacSessionHoverDigest: Equatable {
             model: model,
             reasoningLevel: reasoningLevel
         )
-        // Map user message seq → 1-based ordinal from the full prompt list.
+        // Reconcile host messages with unconfirmed local optimistic/queued turns
+        // through the single shared reconciler so newly sent prompts appear
+        // immediately and converge without duplication once flushed to disk.
+        let mergedMessages = ConversationMessageMerge.combining(recentMessages, with: localMessages)
+        let mergedPrompts = ConversationMessagePolicy.userPrompts(
+            loaded: mergedMessages,
+            session: userPrompts
+        )
+
+        // Map user message seq (both positive host seqs and negative local seqs) → 1-based ordinal.
         var promptOrderBySeq: [Int: Int] = [:]
-        for (idx, prompt) in userPrompts.enumerated() {
+        for (idx, prompt) in mergedPrompts.enumerated() {
             promptOrderBySeq[prompt.seq] = idx + 1
         }
-        let totalPrompts = userPrompts.isEmpty ? nil : userPrompts.count
+        let totalPrompts = mergedPrompts.isEmpty ? nil : mergedPrompts.count
 
         // Collect recent meaningful text entries (skip empty tool-only assistant messages).
         struct RawTurn {
@@ -81,7 +91,7 @@ struct MacSessionHoverDigest: Equatable {
         }
 
         var turns: [RawTurn] = []
-        for msg in recentMessages where msg.seq > 0 {
+        for msg in mergedMessages where msg.seq != 0 {
             let role = msg.role.lowercased()
             guard role == "user" || role == "assistant" else { continue }
             let isUser = (role == "user")
@@ -116,19 +126,27 @@ struct MacSessionHoverDigest: Equatable {
 
         // Defense-in-depth for older hosts or tool-heavy caches where `recentMessages`
         // only captured trailing assistant prose after many tool calls: splice in the
-        // latest human prompt from `session.userPrompts` at its chronological position
+        // latest human prompt from `mergedPrompts` at its chronological position
         // so the card still shows the recent turn instead of pairing #1 with the last reply.
         if !turns.isEmpty,
-           userPrompts.count >= 2,
-           let latestPrompt = userPrompts.last,
-           latestPrompt.seq != userPrompts.first?.seq,
+           mergedPrompts.count >= 2,
+           let latestPrompt = mergedPrompts.last,
+           latestPrompt.seq != mergedPrompts.first?.seq,
            !turns.contains(where: { $0.isUser && $0.seq == latestPrompt.seq }) {
             let latestText = HoverExcerptFormatter.clean(
                 latestPrompt.chatBodyText ?? latestPrompt.text ?? "",
                 maxChars: 520
             )
             if !latestText.isEmpty {
-                let insertIdx = turns.firstIndex(where: { $0.seq > latestPrompt.seq }) ?? turns.count
+                let insertIdx: Int
+                if latestPrompt.seq > 0 {
+                    insertIdx = turns.firstIndex(where: { $0.seq > 0 && $0.seq > latestPrompt.seq }) ?? turns.count
+                } else if let anchorSeq = latestPrompt.localAfterSeq, anchorSeq > 0,
+                          let lastAnchorIdx = turns.lastIndex(where: { $0.seq > 0 && $0.seq <= anchorSeq }) {
+                    insertIdx = lastAnchorIdx + 1
+                } else {
+                    insertIdx = turns.count
+                }
                 turns.insert(
                     RawTurn(
                         seq: latestPrompt.seq,
@@ -144,7 +162,7 @@ struct MacSessionHoverDigest: Equatable {
         // If recentMessages yielded nothing, fall back to SessionSummary fields.
         guard !turns.isEmpty else {
             let fallback = Self.fallback(from: session)
-            let firstPromptText = userPrompts.first.flatMap {
+            let firstPromptText = mergedPrompts.first.flatMap {
                 HoverExcerptFormatter.clean($0.chatBodyText ?? $0.text ?? "", maxChars: 360)
             }
             if let first = firstPromptText, !first.isEmpty,
@@ -169,9 +187,9 @@ struct MacSessionHoverDigest: Equatable {
         // Take the last 4 entries (roughly 2 recent Q&A rounds) so the card stays scannable.
         let tailSlice = Array(turns.suffix(4))
 
-        // Determine the opening prompt (#1) from `session.userPrompts`, or from `turns`
+        // Determine the opening prompt (#1) from `mergedPrompts`, or from `turns`
         // when we already have the start of the conversation.
-        let firstPromptMsg = userPrompts.first
+        let firstPromptMsg = mergedPrompts.first
         let firstPromptSeq = firstPromptMsg?.seq
         let firstPromptText: String? = {
             if let first = firstPromptMsg {
@@ -506,6 +524,11 @@ final class MacSessionHoverPreviewController: NSResponder {
 
     private struct CachedDigest {
         let mtime: Double
+        let localSignature: String
+        let recentMessages: [RichMessage]
+        let userPrompts: [RichMessage]
+        let model: String?
+        let reasoningLevel: String?
         let digest: MacSessionHoverDigest
     }
 
@@ -803,9 +826,51 @@ final class MacSessionHoverPreviewController: NSResponder {
 
     // MARK: - Digest Cache & Speculative Fetch
 
+    private func localPendingMessages(for key: String) -> [RichMessage] {
+        guard let hostID = hostIDProvider?(), !hostID.isEmpty,
+              let tail = ConversationTailCache.load(hostID: hostID, sessionKey: key) else {
+            return []
+        }
+        return tail.messages.filter { $0.seq < 0 }
+    }
+
+    private static func localSignature(for messages: [RichMessage]) -> String {
+        guard !messages.isEmpty else { return "" }
+        return messages
+            .map { "\($0.seq)|\($0.delivery.rawValue)|\($0.localAfterSeq ?? 0)|\($0.text ?? "")" }
+            .joined(separator: "\u{1E}")
+    }
+
     private func resolvedDigest(for item: MacSessionHoverItem) -> MacSessionHoverDigest {
+        let locals = localPendingMessages(for: item.key)
+        let localSig = Self.localSignature(for: locals)
+
         if let cached = digestCache[item.key] {
-            return cached.digest
+            if cached.localSignature == localSig {
+                return cached.digest
+            }
+            // Offline-first frame-0 projection: a new local prompt was staged while
+            // the host hasn't flushed it yet — recompute immediately over the cached
+            // host transcript without waiting for another RPC round-trip.
+            let updated = MacSessionHoverDigest.build(
+                session: item.session,
+                recentMessages: cached.recentMessages,
+                userPrompts: cached.userPrompts,
+                localMessages: locals,
+                model: cached.model,
+                reasoningLevel: cached.reasoningLevel
+            )
+            cacheDigest(
+                updated,
+                for: item.key,
+                mtime: cached.mtime,
+                localSignature: localSig,
+                recentMessages: cached.recentMessages,
+                userPrompts: cached.userPrompts,
+                model: cached.model,
+                reasoningLevel: cached.reasoningLevel
+            )
+            return updated
         }
         if let hostID = hostIDProvider?(),
            let tail = ConversationTailCache.load(hostID: hostID, sessionKey: item.key),
@@ -820,8 +885,25 @@ final class MacSessionHoverPreviewController: NSResponder {
         return MacSessionHoverDigest.fallback(from: item.session)
     }
 
-    private func cacheDigest(_ digest: MacSessionHoverDigest, for key: String, mtime: Double) {
-        digestCache[key] = CachedDigest(mtime: mtime, digest: digest)
+    private func cacheDigest(
+        _ digest: MacSessionHoverDigest,
+        for key: String,
+        mtime: Double,
+        localSignature: String,
+        recentMessages: [RichMessage],
+        userPrompts: [RichMessage],
+        model: String?,
+        reasoningLevel: String?
+    ) {
+        digestCache[key] = CachedDigest(
+            mtime: mtime,
+            localSignature: localSignature,
+            recentMessages: recentMessages,
+            userPrompts: userPrompts,
+            model: model,
+            reasoningLevel: reasoningLevel,
+            digest: digest
+        )
         digestCacheOrder.removeAll { $0 == key }
         digestCacheOrder.append(key)
         while digestCacheOrder.count > Self.maxCachedDigests {
@@ -831,7 +913,11 @@ final class MacSessionHoverPreviewController: NSResponder {
     }
 
     private func prefetchDigestIfNeeded(for item: MacSessionHoverItem, anchorView: HoverAnchorView) {
-        if let cached = digestCache[item.key], cached.mtime == item.session.mtime {
+        let initialLocals = localPendingMessages(for: item.key)
+        let initialLocalSig = Self.localSignature(for: initialLocals)
+        if let cached = digestCache[item.key],
+           cached.mtime == item.session.mtime,
+           cached.localSignature == initialLocalSig {
             return
         }
         guard let client = clientProvider?(), client.isUsable else { return }
@@ -862,16 +948,28 @@ final class MacSessionHoverPreviewController: NSResponder {
 
             let recent = msgResult?.messages ?? []
             let prompts = promptResult?.prompts ?? []
-            guard !recent.isEmpty || !prompts.isEmpty else { return }
+            let latestLocals = self.localPendingMessages(for: key)
+            let latestLocalSig = Self.localSignature(for: latestLocals)
+            guard !recent.isEmpty || !prompts.isEmpty || !latestLocals.isEmpty else { return }
 
             let built = MacSessionHoverDigest.build(
                 session: item.session,
                 recentMessages: recent,
                 userPrompts: prompts,
+                localMessages: latestLocals,
                 model: msgResult?.model,
                 reasoningLevel: msgResult?.reasoningLevel
             )
-            self.cacheDigest(built, for: key, mtime: mtime)
+            self.cacheDigest(
+                built,
+                for: key,
+                mtime: mtime,
+                localSignature: latestLocalSig,
+                recentMessages: recent,
+                userPrompts: prompts,
+                model: msgResult?.model,
+                reasoningLevel: msgResult?.reasoningLevel
+            )
 
             if self.panel?.isVisible == true,
                self.currentItem?.key == key,
@@ -1239,6 +1337,9 @@ final class HoverAnchorView: NSView {
     }
 
     func update(item: MacSessionHoverItem, controller: MacSessionHoverPreviewController) {
+        if self.item == item, self.controller === controller {
+            return
+        }
         self.item = item
         self.controller = controller
         controller.register(anchor: self)

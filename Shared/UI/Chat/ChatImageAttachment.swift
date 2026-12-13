@@ -21,15 +21,24 @@ nonisolated final class ChatImageAttachment: NSTextAttachment, ChatSourceAttachm
     let alt: String
     let naturalSize: CGSize
     let isPlaceholder: Bool
+    let animatedData: Data?
     private let openAction: @MainActor () -> Void
+    #if os(macOS)
+    private var contextMenuProvider: (@MainActor () -> NSMenu?)?
+    #endif
 
     @MainActor init(
         ref: String, alt: String, image: PlatformImage?,
+        animatedData: Data? = nil,
         displayScale: CGFloat, open: @escaping @MainActor () -> Void
     ) {
         self.ref = ref
         self.alt = alt
+        self.animatedData = animatedData
         self.openAction = open
+        #if os(macOS)
+        self.contextMenuProvider = nil
+        #endif
         let placeholder = image == nil
         isPlaceholder = placeholder
         let source = image ?? Self.placeholderImage()
@@ -43,6 +52,19 @@ nonisolated final class ChatImageAttachment: NSTextAttachment, ChatSourceAttachm
         bounds = Self.bounds(for: naturalSize, available: 320)
     }
     required init?(coder: NSCoder) { return nil }
+
+    #if os(macOS)
+    @MainActor convenience init(
+        ref: String, alt: String, image: PlatformImage?,
+        animatedData: Data? = nil,
+        displayScale: CGFloat,
+        open: @escaping @MainActor () -> Void,
+        contextMenu: (@MainActor () -> NSMenu?)?
+    ) {
+        self.init(ref: ref, alt: alt, image: image, animatedData: animatedData, displayScale: displayScale, open: open)
+        self.contextMenuProvider = contextMenu
+    }
+    #endif
 
     /// Copy output: the visible alt text already precedes the attachment, so
     /// drop the object-replacement character instead of duplicating it.
@@ -132,6 +154,8 @@ nonisolated enum ChatTextPresentation {
         if let left = lhs as? ChatImageAttachment, let right = rhs as? ChatImageAttachment {
             return left.ref == right.ref && left.alt == right.alt && left.naturalSize == right.naturalSize
                 && left.isPlaceholder == right.isPlaceholder
+                && (left.animatedData?.count == right.animatedData?.count)
+                && ((left.animatedData != nil) == (right.animatedData != nil))
         }
         if let left = lhs as? ChatDiagramAttachment, let right = rhs as? ChatDiagramAttachment {
             return left.original == right.original && left.selectionLength == right.selectionLength
@@ -143,5 +167,6 @@ nonisolated enum ChatTextPresentation {
 #if os(macOS)
 extension ChatImageAttachment: MacMessageMediaAttachment {
     var selectionLength: Int { 1 }
+    func makeContextMenu() -> NSMenu? { contextMenuProvider?() }
 }
 #endif

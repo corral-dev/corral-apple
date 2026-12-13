@@ -44,6 +44,7 @@ struct MacConversationRenderKey: Equatable {
     var document: ObjectIdentifier?
     var imageLoader: ObjectIdentifier? = nil
     var mediaAvailable: Bool = false
+    var mediaGeneration: Int = 0
 }
 
 /// Row heights measured for one conversation document. The document outlives
@@ -91,6 +92,7 @@ struct MacConversationTable: NSViewRepresentable {
     var insets: EdgeInsets = EdgeInsets()
     var insetBridge: MacConversationInsetBridge? = nil
     var prepSettled: Bool = false
+    var documentRevision: UInt64 = 0
     var scrollToLatestRequest: Int
     @Binding var scrollToMessageID: String?
     /// Nil when no older pages exist. Returns whether older rows arrived.
@@ -153,8 +155,37 @@ struct MacConversationTable: NSViewRepresentable {
 
     final class ConversationScrollView: NSScrollView {
         weak var coordinator: Coordinator?
+        private var hoverTrackingArea: NSTrackingArea?
 
         override func menu(for event: NSEvent) -> NSMenu? { paneSessionContextMenu() }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let existing = hoverTrackingArea { removeTrackingArea(existing) }
+            let area = NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            hoverTrackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            super.mouseEntered(with: event)
+            coordinator?.pointerDidMove()
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            super.mouseMoved(with: event)
+            coordinator?.pointerDidMove()
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            super.mouseExited(with: event)
+            coordinator?.pointerDidExit()
+        }
 
         /// Wheel and trackpad scrolling belong to the reader. Discrete mouse
         /// wheels have no phase, so each event counts as one reading step.
@@ -184,11 +215,22 @@ struct MacConversationTable: NSViewRepresentable {
             #if DEBUG
             Coordinator.w1NoteLayoutPass((Double(DispatchTime.now().uptimeNanoseconds - w1Start) / 1_000_000))
             #endif
+            coordinator?.tableDidLayout()
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             coordinator?.tableDidMoveToWindow()
+        }
+
+        override func viewDidHide() {
+            super.viewDidHide()
+            coordinator?.pointerDidExit()
+        }
+
+        override func viewDidUnhide() {
+            super.viewDidUnhide()
+            coordinator?.tableDidUnhide()
         }
     }
 
@@ -200,6 +242,7 @@ struct MacConversationTable: NSViewRepresentable {
         let bubbleFrame: NSRect
         let textFrame: NSRect
         let copyFrame: NSRect
+        let copyUsesOverlayPill: Bool
         let hasBubble: Bool
         let cornerRadius: CGFloat
         let tailRadius: CGFloat
@@ -238,12 +281,16 @@ struct MacConversationTable: NSViewRepresentable {
             let hasCopy = descriptor.copySource.map { !$0.allSatisfy(\.isWhitespace) } ?? false
             let copySize = TouchTarget.iconVisual * s
             let copyGap = Space.sm * s
-            let copyReserved = hasCopy ? (copySize + copyGap) : 0
+            // User bubbles keep their open-left copy slot inside their existing Space.xxl
+            // leading indent; assistant messages reclaim the full right-hand gutter.
+            let copyReserved = (descriptor.isUser && hasCopy) ? (copySize + copyGap) : 0
 
             let hasBubble = descriptor.isUser || ChatLayout.assistantUsesBubble
             let hPad = hasBubble ? Space.base * s : 0
             let vPad = hasBubble ? (Space.md * s) : (Space.xs * s)
-            let userLead = descriptor.isUser ? max(0, Space.xxl - TouchTarget.iconVisual - Space.sm) * s : 0
+            let userLead = descriptor.isUser
+                ? (hasCopy ? max(0, Space.xxl - TouchTarget.iconVisual - Space.sm) : Space.xxl) * s
+                : 0
             let maxTextW = max(1, colW - userLead - copyReserved - 2 * hPad)
 
             let bodyFont = Typography.sessionUIFont(.bubbleBody, scale: sessionTextScale * s)
@@ -258,6 +305,7 @@ struct MacConversationTable: NSViewRepresentable {
             let bubbleFrame: NSRect
             let textFrame: NSRect
             let copyFrame: NSRect
+            let copyUsesOverlayPill: Bool
             if descriptor.isUser {
                 let textW = min(maxTextW, textSize.width)
                 let bubbleW = textW + 2 * hPad
@@ -268,6 +316,7 @@ struct MacConversationTable: NSViewRepresentable {
                 copyFrame = hasCopy
                     ? NSRect(x: bubbleX - copyGap - copySize, y: bubbleFrame.maxY - copySize, width: copySize, height: copySize)
                     : .zero
+                copyUsesOverlayPill = false
             } else {
                 let textW = maxTextW
                 let bubbleW = textW + 2 * hPad
@@ -275,9 +324,35 @@ struct MacConversationTable: NSViewRepresentable {
                 let bubbleX = colX
                 bubbleFrame = NSRect(x: bubbleX, y: contentTop, width: bubbleW, height: bubbleH)
                 textFrame = NSRect(x: bubbleX + hPad, y: contentTop + vPad, width: textW, height: textSize.height)
-                copyFrame = hasCopy
-                    ? NSRect(x: bubbleFrame.maxX + copyGap, y: bubbleFrame.maxY - copySize, width: copySize, height: copySize)
-                    : .zero
+                if hasCopy {
+                    let inlineGap: CGFloat = 2 * s
+                    let anchor = document.trailingCopyAnchor(
+                        for: descriptor.seq,
+                        proposalWidth: maxTextW,
+                        font: bodyFont,
+                        hugWidth: false
+                    )
+                    if let anchor, !anchor.forcesCornerOverlay,
+                       ceil(anchor.lastLineUsedMaxX) + inlineGap + copySize <= textW + 0.5 {
+                        let rawX = textFrame.minX + ceil(anchor.lastLineUsedMaxX) + inlineGap
+                        let rawY = textFrame.minY + anchor.lastLineMidY - copySize * 0.5
+                        let clampedY = min(
+                            max(rawY, bubbleFrame.minY),
+                            max(bubbleFrame.minY, bubbleFrame.maxY - copySize)
+                        )
+                        copyFrame = NSRect(x: round(rawX), y: round(clampedY), width: copySize, height: copySize)
+                        copyUsesOverlayPill = false
+                    } else {
+                        let inset = ((anchor?.forcesCornerOverlay == true) ? Space.xs : 2) * s
+                        let pillX = max(bubbleFrame.minX, bubbleFrame.maxX - copySize - inset)
+                        let pillY = max(bubbleFrame.minY, bubbleFrame.maxY - copySize - inset)
+                        copyFrame = NSRect(x: round(pillX), y: round(pillY), width: copySize, height: copySize)
+                        copyUsesOverlayPill = true
+                    }
+                } else {
+                    copyFrame = .zero
+                    copyUsesOverlayPill = false
+                }
             }
 
             return Self(
@@ -285,6 +360,7 @@ struct MacConversationTable: NSViewRepresentable {
                 bubbleFrame: bubbleFrame,
                 textFrame: textFrame,
                 copyFrame: copyFrame,
+                copyUsesOverlayPill: copyUsesOverlayPill,
                 hasBubble: hasBubble,
                 cornerRadius: Radius.bubble * s,
                 tailRadius: (descriptor.isUser ? Radius.bubbleTail : Radius.bubble) * s,
@@ -351,10 +427,53 @@ struct MacConversationTable: NSViewRepresentable {
             field.isHidden = true
             return field
         }()
+        private final class CopyActionButton: NSButton {
+            var usesOverlayPill = false {
+                didSet {
+                    if oldValue != usesOverlayPill { needsDisplay = true }
+                }
+            }
+
+            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+            override func hitTest(_ point: NSPoint) -> NSView? {
+                guard isEnabled, !isHidden, alphaValue > 0.01 else { return nil }
+                return super.hitTest(point)
+            }
+
+            private static let pillFill = NSColor(name: nil) { appearance in
+                let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                return isDark
+                    ? NSColor(srgbRed: 0.165, green: 0.180, blue: 0.212, alpha: 0.94)
+                    : NSColor(srgbRed: 0.953, green: 0.965, blue: 0.961, alpha: 0.94)
+            }
+
+            private static let pillBorder = NSColor(name: nil) { appearance in
+                let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                return isDark
+                    ? NSColor(srgbRed: 0.882, green: 0.894, blue: 0.918, alpha: 0.16)
+                    : NSColor(srgbRed: 0.086, green: 0.125, blue: 0.110, alpha: 0.12)
+            }
+
+            override func draw(_ dirtyRect: NSRect) {
+                if usesOverlayPill, bounds.width > 1, bounds.height > 1 {
+                    let pillRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+                    let radius = min(pillRect.width, pillRect.height) * 0.5
+                    let path = NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius)
+                    Self.pillFill.setFill()
+                    path.fill()
+                    Self.pillBorder.setStroke()
+                    path.lineWidth = 0.5
+                    path.stroke()
+                }
+                super.draw(dirtyRect)
+            }
+        }
+
         private let bubbleBackdrop = BubbleBackdropView()
         private let textMount = MacMessageTextMount()
-        private let copyButton: NSButton = {
-            let button = NSButton()
+        private let copyButton: CopyActionButton = {
+            let button = CopyActionButton()
             button.isBordered = false
             button.bezelStyle = .inline
             button.imagePosition = .imageOnly
@@ -371,10 +490,11 @@ struct MacConversationTable: NSViewRepresentable {
         private var sessionTextScale: CGFloat = 1
         private var colorScheme: ColorScheme = .light
         private weak var document: MacConversationTextDocument?
+        private(set) var rowID: String?
+        var onDidCopy: ((MacMessageRowCell) -> Void)?
         private var hovering = false
         private var copied = false
         private var copiedResetTask: Task<Void, Never>?
-        private var trackingArea: NSTrackingArea?
         private var lastPreparedKey: String?
         private var lastCopyAppearanceKey: (Bool, UInt64, String)?
         private struct GeometryCacheKey: Equatable {
@@ -385,6 +505,7 @@ struct MacConversationTable: NSViewRepresentable {
             let sessionTextScale: CGFloat
             let colorScheme: ColorScheme
             let documentID: ObjectIdentifier
+            let textIdentity: ObjectIdentifier?
         }
         private var cachedGeometry: (key: GeometryCacheKey, value: NativeMessageGeometry)?
 
@@ -435,39 +556,73 @@ struct MacConversationTable: NSViewRepresentable {
             }
         }
 
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let existing = trackingArea { removeTrackingArea(existing) }
-            let area = NSTrackingArea(
-                rect: .zero,
-                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                owner: self,
-                userInfo: nil
-            )
-            addTrackingArea(area)
-            trackingArea = area
-        }
-
-        override func mouseEntered(with event: NSEvent) {
-            hovering = true
-            updateCopyVisibility(animated: true)
-        }
-
-        override func mouseExited(with event: NSEvent) {
+        override func prepareForReuse() {
+            super.prepareForReuse()
+            textMount.onNeedsAttachment = nil
+            textMount.releaseTextView()
+            rowID = nil
+            descriptor = nil
+            document = nil
+            lastPreparedKey = nil
             hovering = false
-            updateCopyVisibility(animated: true)
+            copied = false
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+            cachedGeometry = nil
+            copyButton.layer?.removeAllAnimations()
+            copyButton.alphaValue = 0
+            copyButton.isEnabled = false
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            ensureTextViewAttached()
+        }
+
+        override func viewDidUnhide() {
+            super.viewDidUnhide()
+            ensureTextViewAttached()
+        }
+
+        /// Self-heals a live native message cell if its shared `NSTextView` was
+        /// detached by another mount or replaced by a document update.
+        func ensureTextViewAttached() {
+            guard window != nil, !isHiddenOrHasHiddenAncestor,
+                  let descriptor, let document,
+                  let textView = document.textView(for: descriptor.seq) else { return }
+            if textMount.textView !== textView || textView.superview !== textMount {
+                configureTextView(textView, isUser: descriptor.isUser)
+                textMount.attach(textView)
+                needsLayout = true
+            } else if textView.isHidden {
+                textView.isHidden = false
+                textView.needsDisplay = true
+            }
+        }
+
+        func matchesNativeBinding(seq: Int, document: MacConversationTextDocument) -> Bool {
+            descriptor?.seq == seq
+                && self.document === document
+                && textMount.textView != nil
+                && textMount.textView === document.textView(for: seq)
+                && textMount.textView?.superview === textMount
         }
 
         func configure(
+            rowID: String,
             descriptor: MacNativeMessageDescriptor,
             isFirst: Bool,
+            isHovered: Bool,
             interfaceScale: CGFloat,
             sessionTextScale: CGFloat,
             colorScheme: ColorScheme,
             document: MacConversationTextDocument,
+            mediaAvailable: Bool,
+            mediaGeneration: Int,
             onPrepareMedia: ((Int, String) -> Void)?
         ) {
             let previousSeq = self.descriptor?.seq
+            self.rowID = rowID
             self.descriptor = descriptor
             self.isFirst = isFirst
             self.interfaceScale = interfaceScale
@@ -479,13 +634,9 @@ struct MacConversationTable: NSViewRepresentable {
                 copied = false
                 copiedResetTask?.cancel()
                 copiedResetTask = nil
-                if let window {
-                    let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-                    hovering = bounds.contains(point)
-                } else {
-                    hovering = false
-                }
+                cachedGeometry = nil
             }
+            hovering = isHovered
 
             if let label = descriptor.separatorLabel {
                 if separatorLabel.stringValue != label { separatorLabel.stringValue = label }
@@ -496,13 +647,19 @@ struct MacConversationTable: NSViewRepresentable {
                 separatorLabel.isHidden = true
             }
 
+            textMount.onNeedsAttachment = { [weak self] in
+                guard let self, let descriptor = self.descriptor, let document = self.document,
+                      let tv = document.textView(for: descriptor.seq) else { return nil }
+                self.configureTextView(tv, isUser: descriptor.isUser)
+                return tv
+            }
             if let textView = document.textView(for: descriptor.seq) {
                 configureTextView(textView, isUser: descriptor.isUser)
                 textMount.attach(textView)
             }
 
             if !descriptor.isStreaming, let source = descriptor.copySource, !source.isEmpty, let onPrepareMedia {
-                let key = "\(descriptor.seq)|\(colorScheme)|\(source.count)|\(source.hashValue)"
+                let key = "\(descriptor.seq)|\(colorScheme)|\(mediaAvailable)|\(mediaGeneration)|\(source.count)|\(source.hashValue)"
                 if lastPreparedKey != key {
                     lastPreparedKey = key
                     onPrepareMedia(descriptor.seq, source)
@@ -550,9 +707,8 @@ struct MacConversationTable: NSViewRepresentable {
             }
         }
 
-        override func layout() {
-            super.layout()
-            guard let descriptor, let document, bounds.width > 1 else { return }
+        private func resolvedGeometry() -> NativeMessageGeometry? {
+            guard let descriptor, let document, bounds.width > 1 else { return nil }
             let geoKey = GeometryCacheKey(
                 cellWidth: bounds.width,
                 descriptor: descriptor,
@@ -560,23 +716,75 @@ struct MacConversationTable: NSViewRepresentable {
                 interfaceScale: interfaceScale,
                 sessionTextScale: sessionTextScale,
                 colorScheme: colorScheme,
-                documentID: ObjectIdentifier(document)
+                documentID: ObjectIdentifier(document),
+                textIdentity: document.text(for: descriptor.seq).map(ObjectIdentifier.init)
             )
-            let geometry: NativeMessageGeometry
             if let cached = cachedGeometry, cached.key == geoKey {
-                geometry = cached.value
-            } else {
-                let computed = NativeMessageGeometry.compute(
-                    cellWidth: bounds.width,
-                    descriptor: descriptor,
-                    isFirst: isFirst,
-                    interfaceScale: interfaceScale,
-                    sessionTextScale: sessionTextScale,
-                    document: document
-                )
-                cachedGeometry = (geoKey, computed)
-                geometry = computed
+                return cached.value
             }
+            let computed = NativeMessageGeometry.compute(
+                cellWidth: bounds.width,
+                descriptor: descriptor,
+                isFirst: isFirst,
+                interfaceScale: interfaceScale,
+                sessionTextScale: sessionTextScale,
+                document: document
+            )
+            cachedGeometry = (geoKey, computed)
+            return computed
+        }
+
+        func containsHoverPoint(_ point: NSPoint) -> Bool {
+            guard let geometry = resolvedGeometry(), !geometry.copyFrame.isEmpty else { return false }
+            let pad = Space.sm * max(interfaceScale, 0.5)
+            let band = geometry.bubbleFrame.union(geometry.copyFrame).insetBy(dx: -pad, dy: -2)
+            return band.contains(point)
+        }
+
+        func setHovered(_ isHovered: Bool, animated: Bool) {
+            guard hovering != isHovered else { return }
+            hovering = isHovered
+            updateCopyVisibility(animated: animated)
+        }
+
+        func forceUnhoverIfNeeded() {
+            guard hovering else { return }
+            hovering = false
+            updateCopyVisibility(animated: false)
+        }
+
+        func resetCopied() {
+            guard copied else { return }
+            copied = false
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+            updateCopyAppearance()
+            updateCopyVisibility(animated: false)
+        }
+
+        #if DEBUG
+        var isCopyVisibleForTesting: Bool {
+            !copyButton.isHidden && copyButton.alphaValue > 0.001
+        }
+        var isHoveredForTesting: Bool { hovering }
+        var isCopiedForTesting: Bool { copied }
+        var copyUsesOverlayPillForTesting: Bool { copyButton.usesOverlayPill }
+        var copyFrameForTesting: NSRect { copyButton.frame }
+        var textFrameForTesting: NSRect { textMount.frame }
+        func hitTestCopyButtonForTesting(cellPoint: NSPoint) -> NSView? {
+            copyButton.hitTest(cellPoint)
+        }
+        var hoverBandForTesting: NSRect? {
+            guard let geometry = resolvedGeometry(), !geometry.copyFrame.isEmpty else { return nil }
+            let pad = Space.sm * max(interfaceScale, 0.5)
+            return geometry.bubbleFrame.union(geometry.copyFrame).insetBy(dx: -pad, dy: -2)
+        }
+        #endif
+
+        override func layout() {
+            super.layout()
+            guard let descriptor, let geometry = resolvedGeometry() else { return }
+            ensureTextViewAttached()
             if !separatorLabel.isHidden {
                 if separatorLabel.font != geometry.separatorFont {
                     separatorLabel.font = geometry.separatorFont
@@ -602,6 +810,7 @@ struct MacConversationTable: NSViewRepresentable {
 
             let hasCopy = !geometry.copyFrame.isEmpty
             copyButton.isHidden = !hasCopy
+            copyButton.usesOverlayPill = geometry.copyUsesOverlayPill
             if hasCopy, copyButton.frame != geometry.copyFrame {
                 copyButton.frame = geometry.copyFrame
             }
@@ -610,6 +819,7 @@ struct MacConversationTable: NSViewRepresentable {
         @objc private func copyClicked() {
             guard let source = descriptor?.copySource, !source.allSatisfy(\.isWhitespace) else { return }
             PlatformPasteboard.copy(source)
+            onDidCopy?(self)
             copied = true
             updateCopyAppearance()
             updateCopyVisibility(animated: true)
@@ -671,14 +881,25 @@ struct MacConversationTable: NSViewRepresentable {
             let hasCopy = descriptor?.copySource.map { !$0.allSatisfy(\.isWhitespace) } ?? false
             let visible = hasCopy && (hovering || copied || (descriptor?.copyAlwaysVisible == true))
             let targetAlpha: CGFloat = visible ? 1 : 0
-            copyButton.isEnabled = visible
-            if animated {
+            if copyButton.isEnabled != visible {
+                copyButton.isEnabled = visible
+            }
+            if animated && visible {
+                guard copyButton.alphaValue != targetAlpha else { return }
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.14
+                    ctx.duration = 0.12
                     copyButton.animator().alphaValue = targetAlpha
                 }
             } else {
-                copyButton.alphaValue = targetAlpha
+                copyButton.layer?.removeAllAnimations()
+                if copyButton.alphaValue != targetAlpha {
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0
+                        ctx.allowsImplicitAnimation = false
+                        copyButton.animator().alphaValue = targetAlpha
+                        copyButton.alphaValue = targetAlpha
+                    }
+                }
             }
         }
     }
@@ -712,16 +933,64 @@ struct MacConversationTable: NSViewRepresentable {
         }
         #endif
 
+        override func prepareForReuse() {
+            super.prepareForReuse()
+            rowID = nil
+            releaseTextMounts()
+            // Drop stale SwiftUI subscriptions/tasks while keeping the hosting
+            // view alive in `Coordinator.cells` for macOS 27 hover hit-testing.
+            hosting.rootView = AnyView(EmptyView())
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            healTextMounts()
+        }
+
+        override func viewDidUnhide() {
+            super.viewDidUnhide()
+            healTextMounts()
+        }
+
         func show(_ root: AnyView, id: String) {
             rowID = id
             hosting.rootView = root
+            healTextMounts()
+        }
+
+        func releaseTextMounts() {
+            func visit(_ view: NSView) {
+                if let mount = view as? MacMessageTextMount {
+                    mount.releaseTextView()
+                    return
+                }
+                for subview in view.subviews { visit(subview) }
+            }
+            visit(hosting)
+        }
+
+        func healTextMounts() {
+            guard window != nil, !isHiddenOrHasHiddenAncestor else { return }
+            func visit(_ view: NSView) {
+                if let mount = view as? MacMessageTextMount {
+                    mount.healAttachmentIfNeeded()
+                    return
+                }
+                for subview in view.subviews { visit(subview) }
+            }
+            visit(hosting)
         }
     }
 
     /// Rows contain no scrollable SwiftUI content: wheel and trackpad
     /// scrolling over a row always belongs to the conversation.
     final class RowHostingView: NSHostingView<AnyView> {
-        override func menu(for event: NSEvent) -> NSMenu? { paneSessionContextMenu() }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            if let menu = super.menu(for: event), !menu.items.isEmpty {
+                return menu
+            }
+            return paneSessionContextMenu()
+        }
 
         #if DEBUG
         override func layout() {
@@ -749,6 +1018,7 @@ struct MacConversationTable: NSViewRepresentable {
             var value: MacConversationRowValue
             var mediaRevision: Int = 0
             var nativeMessage: MacNativeMessageDescriptor? = nil
+            var nativeTextIdentity: ObjectIdentifier?
             var isFirst: Bool
             var render: MacConversationRenderKey
         }
@@ -784,6 +1054,7 @@ struct MacConversationTable: NSViewRepresentable {
         private var lastLatestRequest: Int?
 
         private var heights = MacConversationRowHeights()
+        private var appliedDocumentRevision: UInt64?
         private var cells: [RowCell] = []
         private let measurer = NSHostingController(rootView: AnyView(EmptyView()))
         /// Effective content width the current row heights were measured for.
@@ -794,6 +1065,7 @@ struct MacConversationTable: NSViewRepresentable {
         private var fittedClipWidth: CGFloat = 0
         private static let rowHorizontalPadding = Space.base
         private var needsRemeasure = false
+        private var needsReloadRealized = false
         /// Offscreen rows still measured at an older width, drained in bounded
         /// batches once a resize stops. Measuring every row on every width step
         /// blocked the main thread for 136 ms per 4 pt at 120 messages and 479 ms
@@ -848,6 +1120,16 @@ struct MacConversationTable: NSViewRepresentable {
         private var pinScheduled = false
         private var appliedPrepSettled = false
         private var pendingLiveCorrections: Set<String> = []
+        private let hoverState = MacConversationHoverState()
+        private(set) var hoveredRowID: String?
+        private weak var activeCopiedCell: MacMessageRowCell?
+        private var activeHoverMonitor: Any?
+        private weak var observedWindow: NSWindow?
+        private var windowObservers: [NSObjectProtocol] = []
+        private var inTableLayout = false
+        #if DEBUG
+        var debugSimulatedWindowPoint: NSPoint?
+        #endif
 
         override init() {
             super.init()
@@ -888,6 +1170,9 @@ struct MacConversationTable: NSViewRepresentable {
         }
 
         func detach() {
+            clearHoveredRow()
+            removeWindowObservers()
+            removeActiveHoverMonitor()
             reflowTask?.cancel()
             reflowTask = nil
             reflowBacklog.removeAll()
@@ -967,7 +1252,31 @@ struct MacConversationTable: NSViewRepresentable {
             let settledNow = prepSettled && !appliedPrepSettled
             if !prepSettled { appliedPrepSettled = false }
             let old = rows
-            guard renderChanged || old != newRows || settledNow else { return false }
+            // A retained pane can receive the same rows after TextKit preparation.
+            // Its fallback measurements no longer describe the mounted text.
+            let documentChanged = environment.macConversationTextDocument?.layoutRevision != appliedDocumentRevision
+            appliedDocumentRevision = environment.macConversationTextDocument?.layoutRevision
+            guard renderChanged || old != newRows || settledNow || documentChanged else { return false }
+            let oldHadLoadError = old.contains {
+                if case .loadError = $0.value { return true }
+                return false
+            }
+            let newHasLoadError = newRows.contains {
+                if case .loadError = $0.value { return true }
+                return false
+            }
+            let oldTimelineIDs = old.compactMap { row -> String? in
+                if case .timeline = row.value { return row.id }
+                return nil
+            }
+            let newTimelineIDs = newRows.compactMap { row -> String? in
+                if case .timeline = row.value { return row.id }
+                return nil
+            }
+            if (oldHadLoadError && !newHasLoadError) || oldTimelineIDs != newTimelineIDs {
+                autoLoadHeld = false
+                lastHistoryLoadRows = nil
+            }
             let anchor = (canMeasure && !followsLatest) ? currentAnchor() : nil
             let oldIDs = old.map(\.id)
             let newIDs = newRows.map(\.id)
@@ -982,13 +1291,7 @@ struct MacConversationTable: NSViewRepresentable {
                 reflowTask = nil
                 reflowGeneration &+= 1
             }
-            if settledNow && followsLatest && canMeasure {
-                appliedPrepSettled = true
-                // Pre-populated `heights.measured` makes a single `reloadData()`
-                // O(N) dictionary lookups (<1 ms), clearing AppKit's offscreen
-                // `insertRows` height estimates so scrollbar geometry is exact.
-                withoutAnimation { table.reloadData() }
-            } else if oldIDs == newIDs {
+            if oldIDs == newIDs {
                 if renderChanged {
                     // Pure style/text-scale change, no structural edit:
                     // measuring every row synchronously costs ~270 ms at 120
@@ -1007,31 +1310,58 @@ struct MacConversationTable: NSViewRepresentable {
                     }
                     // The table also keeps prepared rows outside the viewport;
                     // every realized row must show its current content.
-                    var realized = IndexSet()
-                    table.enumerateAvailableRowViews { _, row in realized.insert(row) }
-                    withoutAnimation {
-                        table.noteHeightOfRows(withIndexesChanged: changed)
-                        let stale = realized.intersection(changed)
-                        if !stale.isEmpty {
-                            table.reloadData(forRowIndexes: stale, columnIndexes: IndexSet(integer: 0))
+                    if !canMeasure {
+                        needsRemeasure = true
+                        needsReloadRealized = true
+                    } else {
+                        var realized = IndexSet()
+                        table.enumerateAvailableRowViews { _, row in realized.insert(row) }
+                        let stale = staleRealizedRows(in: realized, changed: changed)
+                        withoutAnimation {
+                            // Settle AppKit's offscreen insertion estimates, but also
+                            // replace visible fallback cells whose native text is ready.
+                            let refresh = settledNow && followsLatest && canMeasure
+                                ? IndexSet(integersIn: newRows.indices) : changed
+                            if !refresh.isEmpty {
+                                table.noteHeightOfRows(withIndexesChanged: refresh)
+                            }
+                            if !stale.isEmpty {
+                                table.reloadData(forRowIndexes: stale, columnIndexes: IndexSet(integer: 0))
+                            }
                         }
                     }
                 }
-            } else if !applyIncrementalStructuralDiff(table: table, old: old, oldIDs: oldIDs,
-                                                      newRows: newRows, newIDs: newIDs,
-                                                      renderChanged: renderChanged) {
-                // Initial load, wholesale replacement, or hidden/unmeasured table.
+            } else if applyIncrementalStructuralDiff(table: table, old: old, oldIDs: oldIDs,
+                                                     newRows: newRows, newIDs: newIDs,
+                                                     renderChanged: renderChanged) {
+                if settledNow && followsLatest && canMeasure {
+                    appliedPrepSettled = true
+                }
+            } else {
+                // Initial load, prepends/middle structural edits (which trigger
+                // macOS 13+ NSTableView offscreen row-height estimation and
+                // strand realized NSTableRowViews if applied via insertRows),
+                // wholesale replacement, or hidden/unmeasured tables.
                 if !canMeasure { needsRemeasure = true }
                 withoutAnimation { table.reloadData() }
             }
             if prepSettled { appliedPrepSettled = true }
             restore(anchor)
+            syncHoveredRow(animated: false)
             return true
         }
 
-        /// Apply contiguous prepend/append/removal via native `NSTableView`
-        /// updates so already-realized visible `RowCell`s keep their SwiftUI
-        /// hosting graphs intact instead of rebuilding every visible row.
+        /// Apply tail-only contiguous append/removal via native `NSTableView`
+        /// updates so streaming replies, new messages and footer toggles never
+        /// rebuild realized visible cells.
+        ///
+        /// Prepends and middle edits (`suffix > 0`) intentionally return `false`
+        /// so the caller uses `reloadData()`: on macOS 13–27, `insertRows(at:)`
+        /// above realized rows estimates offscreen heights from the rolling
+        /// average instead of calling `heightOfRow` and leaves realized
+        /// `NSTableRowView`s stranded thousands of points away from
+        /// `table.rect(ofRow:)` (causing blank viewports and bottom clipping
+        /// behind the composer bar).
         private func applyIncrementalStructuralDiff(
             table: ConversationTableView,
             old: [MacConversationRow],
@@ -1048,54 +1378,34 @@ struct MacConversationTable: NSViewRepresentable {
             while prefix < minCount, oldIDs[prefix] == newIDs[prefix] {
                 prefix += 1
             }
-            var suffix = 0
-            let maxSuffix = minCount - prefix
-            while suffix < maxSuffix,
-                  oldIDs[oldIDs.count - 1 - suffix] == newIDs[newIDs.count - 1 - suffix] {
-                suffix += 1
-            }
-            if newRows.count > old.count, prefix + suffix == old.count {
-                let added = newRows.count - old.count
-                let inserted = IndexSet(integersIn: prefix..<(prefix + added))
+            if newRows.count > old.count, prefix == old.count {
+                let inserted = IndexSet(integersIn: old.count..<newRows.count)
                 var changedPreserved = IndexSet()
                 for i in 0..<prefix {
                     if newRows[i] != old[i]
                         || heights.measured[newRows[i].id]?.key.content != contentKey(for: newRows[i], isFirst: i == 0) {
                         changedPreserved.insert(i)
-                    }
-                }
-                for offset in 0..<suffix {
-                    let oldIdx = old.count - suffix + offset
-                    let newIdx = newRows.count - suffix + offset
-                    let firstChanged = (oldIdx == 0) != (newIdx == 0)
-                    if firstChanged || newRows[newIdx] != old[oldIdx]
-                        || heights.measured[newRows[newIdx].id]?.key.content != contentKey(for: newRows[newIdx], isFirst: newIdx == 0) {
-                        changedPreserved.insert(newIdx)
                     }
                 }
                 withoutAnimation {
                     table.beginUpdates()
                     table.insertRows(at: inserted, withAnimation: [])
                     table.endUpdates()
-                    for idx in inserted {
-                        _ = tableView(table, heightOfRow: idx)
-                    }
                     let toMeasure = inserted.union(changedPreserved)
+                    var realized = IndexSet()
+                    table.enumerateAvailableRowViews { _, row in realized.insert(row) }
                     if !toMeasure.isEmpty {
-                        var realized = IndexSet()
-                        table.enumerateAvailableRowViews { _, row in realized.insert(row) }
                         table.noteHeightOfRows(withIndexesChanged: toMeasure)
-                        let stale = realized.intersection(changedPreserved)
-                        if !stale.isEmpty {
-                            table.reloadData(forRowIndexes: stale, columnIndexes: IndexSet(integer: 0))
-                        }
+                    }
+                    let stale = staleRealizedRows(in: realized, changed: changedPreserved)
+                    if !stale.isEmpty {
+                        table.reloadData(forRowIndexes: stale, columnIndexes: IndexSet(integer: 0))
                     }
                 }
                 return true
             }
-            if newRows.count < old.count, prefix + suffix == newRows.count {
-                let removedCount = old.count - newRows.count
-                let removed = IndexSet(integersIn: prefix..<(prefix + removedCount))
+            if newRows.count < old.count, prefix == newRows.count {
+                let removed = IndexSet(integersIn: newRows.count..<old.count)
                 var changedPreserved = IndexSet()
                 for i in 0..<prefix {
                     if newRows[i] != old[i]
@@ -1103,27 +1413,18 @@ struct MacConversationTable: NSViewRepresentable {
                         changedPreserved.insert(i)
                     }
                 }
-                for offset in 0..<suffix {
-                    let oldIdx = old.count - suffix + offset
-                    let newIdx = newRows.count - suffix + offset
-                    let firstChanged = (oldIdx == 0) != (newIdx == 0)
-                    if firstChanged || newRows[newIdx] != old[oldIdx]
-                        || heights.measured[newRows[newIdx].id]?.key.content != contentKey(for: newRows[newIdx], isFirst: newIdx == 0) {
-                        changedPreserved.insert(newIdx)
-                    }
-                }
                 withoutAnimation {
                     table.beginUpdates()
                     table.removeRows(at: removed, withAnimation: [])
                     table.endUpdates()
+                    var realized = IndexSet()
+                    table.enumerateAvailableRowViews { _, row in realized.insert(row) }
                     if !changedPreserved.isEmpty {
-                        var realized = IndexSet()
-                        table.enumerateAvailableRowViews { _, row in realized.insert(row) }
                         table.noteHeightOfRows(withIndexesChanged: changedPreserved)
-                        let stale = realized.intersection(changedPreserved)
-                        if !stale.isEmpty {
-                            table.reloadData(forRowIndexes: stale, columnIndexes: IndexSet(integer: 0))
-                        }
+                    }
+                    let stale = staleRealizedRows(in: realized, changed: changedPreserved)
+                    if !stale.isEmpty {
+                        table.reloadData(forRowIndexes: stale, columnIndexes: IndexSet(integer: 0))
                     }
                 }
                 return true
@@ -1220,6 +1521,7 @@ struct MacConversationTable: NSViewRepresentable {
         }
 
         func tableWillLayout() {
+            inTableLayout = true
             guard let table, let scroll, table.window != nil, !table.isHiddenOrHasHiddenAncestor, !measuringViewport else {
                 return
             }
@@ -1235,7 +1537,7 @@ struct MacConversationTable: NSViewRepresentable {
             guard canMeasure else { return }
             defer { scheduleHistoryCheck() }
             let width = measurementWidth
-            guard needsRemeasure || abs(width - measuredWidth) > 0.25 else {
+            guard needsRemeasure || needsReloadRealized || abs(width - measuredWidth) > 0.25 else {
                 // Scrolling before the settle sweep can expose previously
                 // offscreen rows. Bring them current before native tiling.
                 if !reflowBacklog.isEmpty {
@@ -1247,22 +1549,98 @@ struct MacConversationTable: NSViewRepresentable {
             // Opening a conversation must never use estimated heights. Once
             // mounted, only rows that can be seen need measuring on each step.
             let firstPass = measuredWidth <= 1
+            let shouldReloadRealized = needsReloadRealized
             needsRemeasure = false
+            needsReloadRealized = false
             measuredWidth = width
-            guard !firstPass else {
+            if firstPass {
                 reflowBacklog.removeAll()
                 reflowGeneration &+= 1
                 reflowTask?.cancel()
                 reflowTask = nil
                 measureAllRows()
-                return
+            } else {
+                reflowViewportFirst()
             }
-            reflowViewportFirst()
+            if shouldReloadRealized {
+                var realized = IndexSet()
+                table.enumerateAvailableRowViews { _, row in realized.insert(row) }
+                if !realized.isEmpty {
+                    withoutAnimation {
+                        table.reloadData(forRowIndexes: realized, columnIndexes: IndexSet(integer: 0))
+                    }
+                }
+            }
+        }
+
+        func tableDidLayout() {
+            inTableLayout = false
+            if !measuringViewport {
+                syncHoveredRow(animated: false)
+            }
         }
 
         func tableDidMoveToWindow() {
+            updateWindowObserversIfNeeded()
+            if table?.window == nil {
+                clearHoveredRow()
+            }
             guard canMeasure else { return }
+            healRealizedNativeCells()
             table?.needsLayout = true
+        }
+
+        func tableDidUnhide() {
+            guard canMeasure else { return }
+            healRealizedNativeCells()
+            if needsRemeasure || needsReloadRealized {
+                table?.needsLayout = true
+            }
+        }
+
+        private func shouldUseNativeCell(for item: MacConversationRow) -> Bool {
+            guard let descriptor = item.nativeMessage,
+                  renderKey != nil,
+                  let document = environment.macConversationTextDocument else { return false }
+            return document.container(for: descriptor.seq) != nil
+        }
+
+        private func staleRealizedRows(in realized: IndexSet, changed: IndexSet) -> IndexSet {
+            guard let table else { return [] }
+            let document = environment.macConversationTextDocument
+            var stale = realized.intersection(changed)
+            for row in realized where rows.indices.contains(row) && !stale.contains(row) {
+                let item = rows[row]
+                let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false)
+                if shouldUseNativeCell(for: item), let descriptor = item.nativeMessage, let document {
+                    if let nativeCell = cell as? MacMessageRowCell {
+                        nativeCell.ensureTextViewAttached()
+                        if nativeCell.rowID != item.id || !nativeCell.matchesNativeBinding(seq: descriptor.seq, document: document) {
+                            stale.insert(row)
+                        }
+                    } else {
+                        stale.insert(row)
+                    }
+                } else if cell is MacMessageRowCell {
+                    stale.insert(row)
+                } else if let fallbackCell = cell as? RowCell {
+                    fallbackCell.healTextMounts()
+                }
+            }
+            return stale
+        }
+
+        private func healRealizedNativeCells() {
+            guard let table else { return }
+            table.enumerateAvailableRowViews { rowView, _ in
+                guard rowView.numberOfColumns > 0 else { return }
+                let cell = rowView.view(atColumn: 0)
+                if let native = cell as? MacMessageRowCell {
+                    native.ensureTextViewAttached()
+                } else if let fallback = cell as? RowCell {
+                    fallback.healTextMounts()
+                }
+            }
         }
 
         private func measureAllRows() {
@@ -1346,10 +1724,21 @@ struct MacConversationTable: NSViewRepresentable {
         /// realized rows outside it to be measured here.
         private func reflowRenderChange() {
             guard let table else { return }
+            guard canMeasure else {
+                // Hidden/dormant pane: defer remeasure and cell reload until
+                // reveal so layout is never suppressed by a hidden host view.
+                needsRemeasure = true
+                needsReloadRealized = true
+                reflowBacklog.removeAll()
+                reflowTask?.cancel()
+                reflowTask = nil
+                reflowGeneration &+= 1
+                return
+            }
             // Interface zoom moves the readable cap even if the native column
             // stays the same width. Use that new width for the deferred sweep.
-            if canMeasure, measuredWidth > 1 { measuredWidth = measurementWidth }
-            guard reflowViewportFirst() else { return }
+            if measuredWidth > 1 { measuredWidth = measurementWidth }
+            _ = reflowViewportFirst()
             var realized = IndexSet()
             table.enumerateAvailableRowViews { _, row in realized.insert(row) }
             guard !realized.isEmpty else { return }
@@ -1411,12 +1800,25 @@ struct MacConversationTable: NSViewRepresentable {
         /// measured one when the row's own state changed (an image finished
         /// loading, a question was expanded); apply that as a content change.
         fileprivate func row(_ id: String, content: ContentKey?, reportedHeight height: CGFloat, width: CGFloat) {
-            // Reports from a cell still showing older content are not news.
+            // Reports from a cell still showing older message content are not news.
+            // Allow live height corrections even if `renderKey` metadata (e.g.
+            // media availability/generation) refreshed after the cell mounted, as
+            // long as the cell still displays this row's current value at this width.
             guard table != nil, abs(width - rowWidth) <= 0.5,
-                  let index = indexByID[id], let measured = heights.measured[id],
-                  measured.key.content == content, abs(measured.key.width - measurementWidth(for: width)) <= 0.5,
+                  let index = indexByID[id], rows.indices.contains(index),
+                  let content, rows[index].value == content.value,
+                  let measured = heights.measured[id],
+                  abs(measured.key.width - measurementWidth(for: width)) <= 0.5,
                   abs(measured.height - ceil(height)) > 0.5 else { return }
-            heights.measured[id]?.height = ceil(height)
+            let liveKey = contentKey(for: rows[index], isFirst: index == 0)
+            if let liveKey, measured.key.content != liveKey {
+                heights.measured[id] = Measured(
+                    key: HeightKey(content: liveKey, width: measured.key.width),
+                    height: ceil(height)
+                )
+            } else {
+                heights.measured[id]?.height = ceil(height)
+            }
             #if DEBUG
             MacConversationTableCounters.liveCorrections &+= 1
             #endif
@@ -1464,13 +1866,20 @@ struct MacConversationTable: NSViewRepresentable {
                     cell = MacMessageRowCell()
                 }
                 #endif
+                cell.onDidCopy = { [weak self] copiedCell in
+                    self?.noteCellDidCopy(copiedCell)
+                }
                 cell.configure(
+                    rowID: item.id,
                     descriptor: descriptor,
                     isFirst: row == 0,
+                    isHovered: hoveredRowID == item.id,
                     interfaceScale: renderKey.interfaceScale,
                     sessionTextScale: renderKey.sessionTextScale,
                     colorScheme: renderKey.colorScheme,
                     document: document,
+                    mediaAvailable: renderKey.mediaAvailable,
+                    mediaGeneration: renderKey.mediaGeneration,
                     onPrepareMedia: onPrepareMedia
                 )
                 #if DEBUG
@@ -1516,8 +1925,10 @@ struct MacConversationTable: NSViewRepresentable {
 
         private func contentKey(for row: MacConversationRow, isFirst: Bool) -> ContentKey? {
             guard let renderKey else { return nil }
+            let text = row.nativeMessage.flatMap { environment.macConversationTextDocument?.text(for: $0.seq) }
             return ContentKey(value: row.value, mediaRevision: row.mediaRevision,
-                              nativeMessage: row.nativeMessage, isFirst: isFirst,
+                              nativeMessage: row.nativeMessage, nativeTextIdentity: text.map(ObjectIdentifier.init),
+                              isFirst: isFirst,
                               render: renderKey)
         }
 
@@ -1532,7 +1943,11 @@ struct MacConversationTable: NSViewRepresentable {
                 .padding(.horizontal, Self.rowHorizontalPadding)
                 .environment(\.macRowMeasurement, measuring)
             guard !measuring else {
-                return AnyView(content.modifier(InheritedEnvironment(environment: environment)))
+                return AnyView(
+                    content
+                        .modifier(InheritedEnvironment(environment: environment, hoverState: nil))
+                        .id("\(row.id)|\(row.mediaRevision)")
+                )
             }
             let id = row.id
             return AnyView(
@@ -1542,7 +1957,7 @@ struct MacConversationTable: NSViewRepresentable {
                         self?.row(id, content: contentKey, reportedHeight: size.height, width: size.width)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .modifier(InheritedEnvironment(environment: environment))
+                    .modifier(InheritedEnvironment(environment: environment, hoverState: hoverState))
                     // A reused cell must realize this row's own views.
                     .id(id)
             )
@@ -1716,6 +2131,9 @@ struct MacConversationTable: NSViewRepresentable {
             Self.w1CloseBatch()
             #endif
             publishInspection()
+            if !measuringViewport {
+                syncHoveredRow(animated: false)
+            }
             guard !adjustingPosition, !measuringViewport else { return }
             if !reflowBacklog.isEmpty { table?.needsLayout = true }
             if isReaderScrolling {
@@ -1793,6 +2211,207 @@ struct MacConversationTable: NSViewRepresentable {
         private func jumpTarget(_ id: String, fallback: Int) -> CGFloat {
             guard let table else { return 0 }
             return table.rect(ofRow: indexByID[id] ?? fallback).minY
+        }
+
+        // MARK: Single-Row Message Hover
+
+        func pointerDidMove() {
+            syncHoveredRow(animated: true)
+        }
+
+        func pointerDidExit() {
+            clearHoveredRow()
+        }
+
+        func clearHoveredRow() {
+            applyHoveredRow(id: nil, fallbackSeq: nil, animated: false)
+        }
+
+        #if DEBUG
+        func simulatePointerForTesting(windowPoint: NSPoint?, animated: Bool = false) {
+            debugSimulatedWindowPoint = windowPoint
+            if windowPoint == nil {
+                clearHoveredRow()
+            } else {
+                syncHoveredRow(animated: animated)
+            }
+        }
+        #endif
+
+        private func noteCellDidCopy(_ cell: MacMessageRowCell) {
+            if let previous = activeCopiedCell, previous !== cell {
+                previous.resetCopied()
+            }
+            activeCopiedCell = cell
+        }
+
+        private func syncHoveredRow(animated: Bool) {
+            let resolved = resolveHoveredRow()
+            applyHoveredRow(id: resolved?.id, fallbackSeq: resolved?.fallbackSeq, animated: animated)
+        }
+
+        private func resolveHoveredRow() -> (id: String, fallbackSeq: Int?)? {
+            guard let scroll, let table, let window = table.window,
+                  window.isVisible, !table.isHiddenOrHasHiddenAncestor else {
+                return nil
+            }
+            let windowPoint: NSPoint
+            #if DEBUG
+            if let simulated = debugSimulatedWindowPoint {
+                windowPoint = simulated
+            } else {
+                guard NSApp.isActive, window.isKeyWindow, window.attachedSheet == nil else {
+                    return nil
+                }
+                windowPoint = window.mouseLocationOutsideOfEventStream
+                let screenPoint = window.convertPoint(toScreen: windowPoint)
+                if let children = window.childWindows {
+                    for child in children where child.isVisible && !child.ignoresMouseEvents && child.frame.contains(screenPoint) {
+                        return nil
+                    }
+                }
+            }
+            #else
+            guard NSApp.isActive, window.isKeyWindow, window.attachedSheet == nil else {
+                return nil
+            }
+            windowPoint = window.mouseLocationOutsideOfEventStream
+            let screenPoint = window.convertPoint(toScreen: windowPoint)
+            if let children = window.childWindows {
+                for child in children where child.isVisible && !child.ignoresMouseEvents && child.frame.contains(screenPoint) {
+                    return nil
+                }
+            }
+            #endif
+
+            let clip = scroll.contentView
+            let clipPoint = clip.convert(windowPoint, from: nil)
+            guard readingRect.contains(clipPoint) else { return nil }
+
+            if let contentView = window.contentView {
+                let hitPoint = contentView.superview?.convert(windowPoint, from: nil) ?? windowPoint
+                guard let hitView = contentView.hitTest(hitPoint),
+                      hitView === scroll || hitView.isDescendant(of: scroll) else {
+                    return nil
+                }
+            }
+
+            let tablePoint = table.convert(windowPoint, from: nil)
+            let rowIndex = table.row(at: tablePoint)
+            guard rows.indices.contains(rowIndex) else { return nil }
+            let item = rows[rowIndex]
+
+            if let native = item.nativeMessage {
+                guard let source = native.copySource, !source.allSatisfy(\.isWhitespace) else { return nil }
+                guard let cell = table.view(atColumn: 0, row: rowIndex, makeIfNecessary: false) as? MacMessageRowCell else {
+                    return nil
+                }
+                let cellPoint = cell.convert(windowPoint, from: nil)
+                guard cell.containsHoverPoint(cellPoint) else { return nil }
+                return (item.id, nil)
+            }
+
+            if case .timeline(.message(let message), _, _) = item.value,
+               let source = message.chatBodyText,
+               !source.allSatisfy(\.isWhitespace) {
+                return (item.id, message.seq)
+            }
+
+            return nil
+        }
+
+        private func applyHoveredRow(id newID: String?, fallbackSeq newFallbackSeq: Int?, animated: Bool) {
+            let oldID = hoveredRowID
+            hoveredRowID = newID
+
+            if let table {
+                if oldID != newID, let oldID, let oldIndex = indexByID[oldID],
+                   oldIndex < table.numberOfRows,
+                   let oldCell = table.view(atColumn: 0, row: oldIndex, makeIfNecessary: false) as? MacMessageRowCell {
+                    oldCell.setHovered(false, animated: false)
+                }
+                // Enforce the global single-row invariant across every realized cell in the pool.
+                table.enumerateAvailableRowViews { rowView, _ in
+                    guard rowView.numberOfColumns > 0,
+                          let cell = rowView.view(atColumn: 0) as? MacMessageRowCell else { return }
+                    if let newID, cell.rowID == newID {
+                        cell.setHovered(true, animated: animated)
+                    } else {
+                        cell.forceUnhoverIfNeeded()
+                    }
+                }
+                if let newID, let newIndex = indexByID[newID],
+                   newIndex < table.numberOfRows,
+                   let newCell = table.view(atColumn: 0, row: newIndex, makeIfNecessary: false) as? MacMessageRowCell {
+                    newCell.setHovered(true, animated: animated)
+                }
+            }
+
+            if hoverState.hoveredFallbackSeq != newFallbackSeq {
+                if inTableLayout {
+                    let target = newFallbackSeq
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.hoveredRowID == newID else { return }
+                        if self.hoverState.hoveredFallbackSeq != target {
+                            self.hoverState.hoveredFallbackSeq = target
+                        }
+                    }
+                } else {
+                    hoverState.hoveredFallbackSeq = newFallbackSeq
+                }
+            }
+
+            if newID != nil {
+                installActiveHoverMonitorIfNeeded()
+            } else {
+                removeActiveHoverMonitor()
+            }
+        }
+
+        private func updateWindowObserversIfNeeded() {
+            let currentWindow = table?.window
+            guard observedWindow !== currentWindow else { return }
+            removeWindowObservers()
+            observedWindow = currentWindow
+            guard let window = currentWindow else { return }
+            let center = NotificationCenter.default
+            windowObservers = [
+                center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.clearHoveredRow() }
+                },
+                center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.clearHoveredRow() }
+                },
+                center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.clearHoveredRow() }
+                },
+            ]
+        }
+
+        private func removeWindowObservers() {
+            windowObservers.forEach(NotificationCenter.default.removeObserver)
+            windowObservers = []
+            observedWindow = nil
+        }
+
+        private func installActiveHoverMonitorIfNeeded() {
+            #if DEBUG
+            if debugSimulatedWindowPoint != nil { return }
+            #endif
+            guard activeHoverMonitor == nil else { return }
+            activeHoverMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+                MainActor.assumeIsolated {
+                    self?.syncHoveredRow(animated: true)
+                }
+                return event
+            }
+        }
+
+        private func removeActiveHoverMonitor() {
+            if let monitor = activeHoverMonitor {
+                NSEvent.removeMonitor(monitor)
+                activeHoverMonitor = nil
+            }
         }
 
         // MARK: Helpers
@@ -1907,6 +2526,7 @@ struct MacConversationTable: NSViewRepresentable {
 /// (as the pane host does), never the whole environment of another graph.
 private struct InheritedEnvironment: ViewModifier {
     let environment: EnvironmentValues
+    let hoverState: MacConversationHoverState?
 
     func body(content: Content) -> some View {
         content
@@ -1923,6 +2543,7 @@ private struct InheritedEnvironment: ViewModifier {
             .environment(\.macConversationTextDocument, environment.macConversationTextDocument)
             .environment(\.chatImageLoader, environment.chatImageLoader)
             .environment(\.chatWorkingDirectory, environment.chatWorkingDirectory)
+            .environment(\.macConversationHoverState, hoverState)
     }
 }
 
@@ -1940,6 +2561,7 @@ struct MacConversationScroller: View {
     var onFollowChange: (Bool) -> Void = { _ in }
     var onPrepareMedia: ((Int, String) -> Void)? = nil
 
+    @Environment(\.macConversationDocumentRevision) private var documentRevision
     @State private var insetBridge = MacConversationInsetBridge()
     @State private var followsLatest = true
     @State private var latestBump = 0
@@ -1951,6 +2573,7 @@ struct MacConversationScroller: View {
             rowContent: rowContent,
             insetBridge: insetBridge,
             prepSettled: prepSettled,
+            documentRevision: documentRevision,
             scrollToLatestRequest: scrollToLatestRequest + latestBump,
             scrollToMessageID: $scrollToMessageID,
             onLoadEarlier: onLoadEarlier,

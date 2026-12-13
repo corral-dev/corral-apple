@@ -16,11 +16,11 @@ typealias MarkdownImage = UIImage
 // MARK: - Custom TextKit 1 Attributes
 
 extension NSAttributedString.Key {
-    nonisolated static let chatInlineCode = NSAttributedString.Key("com.x0c.corral.chatInlineCode")
-    nonisolated static let chatCodeBlock = NSAttributedString.Key("com.x0c.corral.chatCodeBlock")
-    nonisolated static let chatBlockQuote = NSAttributedString.Key("com.x0c.corral.chatBlockQuote")
-    nonisolated static let chatThematicBreak = NSAttributedString.Key("com.x0c.corral.chatThematicBreak")
-    nonisolated static let chatHeadingRule = NSAttributedString.Key("com.x0c.corral.chatHeadingRule")
+    nonisolated static let chatInlineCode = NSAttributedString.Key("com.caozc.corral.chatInlineCode")
+    nonisolated static let chatCodeBlock = NSAttributedString.Key("com.caozc.corral.chatCodeBlock")
+    nonisolated static let chatBlockQuote = NSAttributedString.Key("com.caozc.corral.chatBlockQuote")
+    nonisolated static let chatThematicBreak = NSAttributedString.Key("com.caozc.corral.chatThematicBreak")
+    nonisolated static let chatHeadingRule = NSAttributedString.Key("com.caozc.corral.chatHeadingRule")
 }
 
 nonisolated enum ChatAlertKind: String, Sendable, Equatable {

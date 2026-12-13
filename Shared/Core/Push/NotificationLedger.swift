@@ -3,11 +3,19 @@ import CryptoKit
 
 /// Stable local request identities; APNs and desktop delivery have separate ledgers.
 nonisolated enum SessionNotificationKind: String, Codable, Sendable {
-    case waiting, completed, aborted, transient
+    case waiting
+    case completed
+    case aborted
+    case transient
+    case quotaRecovered = "quota_recovered"
 
     @MainActor func identity(hostID: String, session: SessionSummary) -> String? {
-        guard ActiveRuntimeVisibility.isListVisible(session) else { return nil }
-        if self == .completed && session.completionID.isEmpty { return nil }
+        if self != .quotaRecovered {
+            guard ActiveRuntimeVisibility.isListVisible(session) else { return nil }
+        }
+        if (self == .completed || self == .quotaRecovered) && session.completionID.isEmpty {
+            return nil
+        }
         let anchor = self == .waiting || session.completionID.isEmpty
             ? String(session.mtime) : session.completionID
         guard !hostID.isEmpty, !session.key.isEmpty, !anchor.isEmpty else { return nil }

@@ -369,7 +369,8 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
 
     var body: some View {
         measuredTimeline
-        .onChange(of: onPullToLoadEarlier == nil) { _, _ in
+        .onChange(of: onPullToLoadEarlier == nil) { _, isNil in
+            if !isNil { autoLoadHeld = false }
             loadEarlierIfReading()
         }
         .onChange(of: scrollToLatestRequest) { _, _ in
@@ -382,12 +383,14 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
             }
         }
         .onChange(of: latestID) { _, _ in
+            autoLoadHeld = false
             // Later arrivals while still following stay pinned; history reading
             // (followsLatest == false) never steals position here. Load-earlier
             // prepends keep the same latestID so they never trigger this.
             if followsLatest {
                 showLatest()
             }
+            loadEarlierIfReading()
         }
         #if os(macOS)
         .onChange(of: contentHeight) { _, newHeight in

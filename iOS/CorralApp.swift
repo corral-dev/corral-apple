@@ -17,6 +17,8 @@ struct CorralApp: App {
     #endif
 
     init() {
+        LegacyDefaultsMigration.migrateIfNeeded()
+        ProAccountPluginBootstrap.registerIfAvailable()
         ProVoicePluginBootstrap.registerIfAvailable()
         // Release rebuildable image/text caches on a memory warning; history,
         // drafts, reading position and terminal state stay untouched.

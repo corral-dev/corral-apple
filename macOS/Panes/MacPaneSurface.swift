@@ -142,9 +142,11 @@ final class MacPaneSurfaceCache {
 
     func existingEntry(for key: String) -> Entry? { entries[key] }
 
-    /// A pane renamed to its canonical session key keeps its native host.
+    /// A pane renamed to its canonical session key keeps its native host and promotes its store.
     func rename(_ old: String, to new: String) {
         guard entries[new] == nil, let entry = entries.removeValue(forKey: old) else { return }
+        entry.store?.promoteSessionKey(to: new)
+        entry.configuration = nil
         entries[new] = entry
     }
 
@@ -171,6 +173,7 @@ final class MacPaneSurfaceCache {
             DispatchQueue.main.async { [weak entry] in
                 guard let entry, !entry.lifetime.isPresented, entry.view.isHidden else { return }
                 entry.document?.releaseDetachedViews()
+                entry.document?.compactDormantGlyphCaches(keepingRecentBlocks: 24)
             }
         } else {
             entry.view.removeFromSuperview()
@@ -250,7 +253,14 @@ class MacPaneHostingView: NSHostingView<AnyView>, MacSessionContextMenuProviding
     func makeSessionContextMenu() -> NSMenu? { sessionContextMenu?() }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        paneSessionContextMenu() ?? super.menu(for: event)
+        if let menu = super.menu(for: event), !menu.items.isEmpty {
+            menu.allowsContextMenuPlugIns = false
+            if #available(macOS 15.2, *) {
+                menu.automaticallyInsertsWritingToolsItems = false
+            }
+            return menu
+        }
+        return paneSessionContextMenu()
     }
 
     override func layout() {
@@ -297,7 +307,9 @@ struct MacPaneSurface: NSViewRepresentable {
     /// final pane width instead of (0, 0).
     var estimatedSize: CGSize = .zero
     struct Configuration: Equatable {
-        let session: SessionSummary
+        let sessionKey: String
+        let sessionRuntime: String?
+        let sessionCwd: String
         let client: ObjectIdentifier?
         let metadata: ObjectIdentifier?
         let workflowFeed: ObjectIdentifier?
@@ -433,7 +445,8 @@ struct MacPaneSurface: NSViewRepresentable {
         }
         guard isPresented else { return }
         let configuration = Configuration(
-            session: session, client: appModel.clientIdentity,
+            sessionKey: session.key, sessionRuntime: session.runtime, sessionCwd: session.cwd,
+            client: appModel.clientIdentity,
             metadata: metadataStore.map(ObjectIdentifier.init),
             workflowFeed: workflowFeed.map(ObjectIdentifier.init), sessionFeed: sessionFeed.map(ObjectIdentifier.init),
             allowsClose: allowsClose, autoFocusComposer: autoFocusComposer,
@@ -442,11 +455,13 @@ struct MacPaneSurface: NSViewRepresentable {
             font: font, controlSize: controlSize, dynamicTypeSize: dynamicTypeSize, reduceMotion: reduceMotion)
         guard entry.configuration != configuration else { return }
         entry.configuration = configuration
-        let menuSession = session
+        let fallbackSession = session
+        let sessionKey = session.key
         let menuLocale = locale
-        entry.view.sessionContextMenu = { [weak appModel, weak workspace] in
+        entry.view.sessionContextMenu = { [weak appModel, weak workspace, weak metadataStore] in
             guard let appModel, let workspace else { return nil }
-            return NSHostingMenu(rootView: MacSessionMenuItems(session: menuSession)
+            let current = metadataStore?.session(for: sessionKey) ?? fallbackSession
+            return NSHostingMenu(rootView: MacSessionMenuItems(session: current)
                 .environment(appModel)
                 .environment(workspace)
                 .environment(\.locale, menuLocale))

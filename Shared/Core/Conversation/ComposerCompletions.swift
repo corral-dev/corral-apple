@@ -180,11 +180,14 @@ nonisolated enum ComposerModelFormatter {
     /// Structured parts so UI can style model and reasoning effort cleanly without dropping effort on iPhone.
     static func parts(model: String?, reasoningLevel: String?) -> ComposerModelParts? {
         var cleanedModel = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var cleanedEffort = formatEffort(reasoningLevel)
-        if cleanedEffort == nil, let split = splitTrailingEffort(cleanedModel) {
-            cleanedModel = split.model
-            cleanedEffort = split.effort
+        var embeddedEffort: String?
+        // Always strip an effort embedded in the model string (`Gemini 4 Neon Medium`,
+        // `claude-opus-5-5-high`); the explicit reasoning level wins when both exist.
+        if let split = splitEmbeddedEffort(cleanedModel, lenient: false) {
+            cleanedModel = split.base
+            embeddedEffort = split.effort
         }
+        let cleanedEffort = formatEffort(reasoningLevel) ?? formatEffort(embeddedEffort)
         guard !cleanedModel.isEmpty else {
             if let cleanedEffort {
                 return ComposerModelParts(model: cleanedEffort, effort: nil)
@@ -198,16 +201,53 @@ nonisolated enum ComposerModelFormatter {
         return ComposerModelParts(model: shortModel, effort: nil)
     }
 
-    private static func splitTrailingEffort(_ raw: String) -> (model: String, effort: String)? {
-        guard raw.hasSuffix(")"), let open = raw.lastIndex(of: "(") else { return nil }
-        let inside = String(raw[raw.index(after: open)..<raw.index(before: raw.endIndex)])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = inside.lowercased()
-        guard ["low", "medium", "high", "xhigh", "max", "minimal", "ultra"].contains(lower),
-              let formatted = formatEffort(lower) else { return nil }
-        let prefix = String(raw[..<open]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prefix.isEmpty else { return nil }
-        return (prefix, formatted)
+    /// Canonical lowercase effort key for a raw token, or nil when it is not an effort.
+    static func normalizedEffortKey(_ raw: String) -> String? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "off", "none": return "off"
+        case "minimal", "min": return "minimal"
+        case "low": return "low"
+        case "medium", "med": return "medium"
+        case "high": return "high"
+        case "xhigh", "extra_high", "extra-high": return "xhigh"
+        case "max": return "max"
+        case "ultra": return "ultra"
+        default: return nil
+        }
+    }
+
+    /// Efforts that never end a real model name, so they are safe to split after a
+    /// space, hyphen or dot without a catalog (`gpt-5.1-codex-max` keeps its `max`).
+    private static let unambiguousEffortKeys: Set<String> = ["minimal", "low", "medium", "high", "xhigh"]
+
+    /// Splits an effort suffix embedded in a raw model string into `(base, effortKey)`:
+    /// `model:effort`, `Model (Effort)`, `Model Effort`, `model-effort` and `model.effort`.
+    /// `lenient` accepts every effort token after any separator; callers must then
+    /// confirm the base against a catalog.
+    static func splitEmbeddedEffort(_ value: String, lenient: Bool) -> (base: String, effort: String)? {
+        func accept(_ base: Substring, _ token: Substring, strictSeparator: Bool) -> (base: String, effort: String)? {
+            let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedBase.isEmpty, let key = normalizedEffortKey(String(token)) else { return nil }
+            if strictSeparator, !lenient, !unambiguousEffortKeys.contains(key) { return nil }
+            return (trimmedBase, key)
+        }
+        if let colon = value.lastIndex(of: ":"),
+           let split = accept(value[..<colon], value[value.index(after: colon)...], strictSeparator: false) {
+            return split
+        }
+        if value.hasSuffix(")"), let open = value.lastIndex(of: "("),
+           let split = accept(value[..<open], value[value.index(after: open)..<value.index(before: value.endIndex)], strictSeparator: false) {
+            return split
+        }
+        let lower = value.lowercased()
+        for suffix in ["-extra-high", "-extra_high", " extra high"] where lower.hasSuffix(suffix) {
+            if let split = accept(value.dropLast(suffix.count), "xhigh", strictSeparator: true) { return split }
+        }
+        if let separator = value.lastIndex(where: { $0 == " " || $0 == "-" || $0 == "." }),
+           let split = accept(value[..<separator], value[value.index(after: separator)...], strictSeparator: true) {
+            return split
+        }
+        return nil
     }
 
     /// Format model + reasoning effort identically on macOS and iPhone (never drops effort).
@@ -345,12 +385,25 @@ nonisolated struct SessionModelOption: Codable, Sendable, Equatable, Identifiabl
     let label: String
     let efforts: [String]
     let provider: String?
+    let defaultEffort: String?
 
-    init(id: String, label: String, efforts: [String] = [], provider: String? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case id, label, efforts, provider
+        case defaultEffort = "default_effort"
+    }
+
+    init(
+        id: String,
+        label: String,
+        efforts: [String] = [],
+        provider: String? = nil,
+        defaultEffort: String? = nil
+    ) {
         self.id = id
         self.label = label
         self.efforts = efforts
         self.provider = provider
+        self.defaultEffort = defaultEffort
     }
 
     init(from decoder: Decoder) throws {
@@ -360,6 +413,7 @@ nonisolated struct SessionModelOption: Codable, Sendable, Equatable, Identifiabl
         label = rawLabel.isEmpty ? id : rawLabel
         efforts = (try? container.decodeIfPresent([String].self, forKey: .efforts)) ?? []
         provider = container.decodeFlexibleOptionalString(forKey: .provider)
+        defaultEffort = container.decodeFlexibleOptionalString(forKey: .defaultEffort)
     }
 }
 
@@ -415,8 +469,11 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
         efforts = (try? container.decodeIfPresent([String].self, forKey: .efforts)) ?? []
     }
 
-    private func matchingModel(_ modelID: String?) -> SessionModelOption? {
-        guard let value = modelID?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+    private static func normalizeEffortToken(_ raw: String) -> String? {
+        ComposerModelFormatter.normalizedEffortKey(raw)
+    }
+
+    private func directMatch(_ value: String) -> SessionModelOption? {
         if let exact = models.first(where: { $0.id.caseInsensitiveCompare(value) == .orderedSame }) {
             return exact
         }
@@ -430,6 +487,53 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
         return matches.count == 1 ? matches[0] : nil
     }
 
+    /// Splits effort-suffixed raw model strings (e.g. `gemini-4-neon-medium`,
+    /// `Gemini 4 Neon (Medium)`, `Gemini 4 Neon Medium`, `provider/model:max`)
+    /// into `(baseModel, normalizedEffort)`; callers confirm the base in the catalog.
+    private static func splitEmbeddedEffort(_ value: String) -> (base: String, effort: String)? {
+        ComposerModelFormatter.splitEmbeddedEffort(value, lenient: true)
+    }
+
+    func matchingModelAndEffort(_ modelID: String?) -> (model: SessionModelOption, effort: String?)? {
+        guard let value = modelID?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+            return nil
+        }
+        if let exact = directMatch(value) {
+            return (exact, nil)
+        }
+        if let split = Self.splitEmbeddedEffort(value),
+           let baseMatch = directMatch(split.base) {
+            return (baseMatch, split.effort)
+        }
+        return nil
+    }
+
+    func matchingModel(_ modelID: String?) -> SessionModelOption? {
+        matchingModelAndEffort(modelID)?.model
+    }
+
+    /// Resolves the active catalog model and normalized reasoning effort from
+    /// raw session fields with fallback to the server-normalized catalog fields.
+    func resolvedSelection(model rawModel: String?, effort rawEffort: String?) -> (model: SessionModelOption?, effort: String?) {
+        let primary = matchingModelAndEffort(rawModel)
+        let fallback = primary == nil ? matchingModelAndEffort(currentModel) : nil
+        let matched = primary ?? fallback
+
+        let cleanEffort: (String?) -> String? = { raw in
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return Self.normalizeEffortToken(trimmed) ?? trimmed.lowercased()
+        }
+        let explicitEffort = cleanEffort(rawEffort)
+        let catalogEffort = cleanEffort(currentEffort)
+
+        let resolvedEffort = explicitEffort
+            ?? matched?.effort
+            ?? catalogEffort
+        return (matched?.model, resolvedEffort)
+    }
+
     func isCurrentModel(_ option: SessionModelOption, currentModel: String? = nil) -> Bool {
         matchingModel(currentModel ?? self.currentModel)?.id == option.id
     }
@@ -437,6 +541,10 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
     func effortsForModel(_ modelID: String?) -> [String] {
         if let matched = matchingModel(modelID) { return matched.efforts }
         return efforts
+    }
+
+    func defaultEffortForModel(_ modelID: String?) -> String? {
+        matchingModel(modelID)?.defaultEffort
     }
 
     func withSelection(model: String?, effort: String?) -> SessionModelsResponse {
@@ -453,10 +561,18 @@ nonisolated struct SessionSetModelResponse: Codable, Sendable, Equatable {
     let ok: Bool
     let model: String?
     let reasoningLevel: String?
+    let applied: String?
 
     enum CodingKeys: String, CodingKey {
-        case ok, model
+        case ok, model, applied
         case reasoningLevel = "reasoning_level"
+    }
+
+    init(ok: Bool, model: String? = nil, reasoningLevel: String? = nil, applied: String? = nil) {
+        self.ok = ok
+        self.model = model
+        self.reasoningLevel = reasoningLevel
+        self.applied = applied
     }
 
     init(from decoder: Decoder) throws {
@@ -464,5 +580,158 @@ nonisolated struct SessionSetModelResponse: Codable, Sendable, Equatable {
         ok = container.decodeFlexibleBool(forKey: .ok)
         model = container.decodeFlexibleOptionalString(forKey: .model)
         reasoningLevel = container.decodeFlexibleOptionalString(forKey: .reasoningLevel)
+        applied = container.decodeFlexibleOptionalString(forKey: .applied)
     }
+}
+
+nonisolated struct PendingModelSwitch: Codable, Sendable, Equatable {
+    let model: String?
+    let effort: String?
+    let revision: Int
+    let updatedAt: Double
+}
+
+/// Offline-first local store for per-(host, runtime) model catalogs and
+/// per-(host, session) desired model/effort switches.
+///
+/// Catalogs hydrate brand-new and reopened sessions on frame 0 (even across cold
+/// app launches or while offline). Pending switches survive disconnects, app
+/// restarts, and busy-session turns until the host confirms convergence.
+@MainActor
+final class ModelPreferenceStore {
+    static let shared = ModelPreferenceStore()
+
+    private let defaults: UserDefaults
+    private let catalogStorageKey: String
+    private let pendingStorageKey: String
+    private var catalogs: [String: SessionModelsResponse] = [:]
+    private var pendingSwitches: [String: PendingModelSwitch] = [:]
+    private var loadedCatalogs = false
+    private var loadedPending = false
+
+    init(
+        defaults: UserDefaults = .standard,
+        catalogStorageKey: String = "corral.model_catalog_cache.v1",
+        pendingStorageKey: String = "corral.pending_model_switches.v1"
+    ) {
+        self.defaults = defaults
+        self.catalogStorageKey = catalogStorageKey
+        self.pendingStorageKey = pendingStorageKey
+    }
+
+    private func catalogKey(hostID: String, runtime: String) -> String? {
+        let h = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rt = runtime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !h.isEmpty, !rt.isEmpty else { return nil }
+        return "\(h)::\(rt)"
+    }
+
+    private func sessionStorageKey(hostID: String, sessionKey: String) -> String? {
+        let h = hostID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty, !s.isEmpty else { return nil }
+        return "\(h)::\(s)"
+    }
+
+    private func ensureCatalogsLoaded() {
+        guard !loadedCatalogs else { return }
+        loadedCatalogs = true
+        guard let data = defaults.data(forKey: catalogStorageKey),
+              let decoded = try? JSONDecoder().decode([String: SessionModelsResponse].self, from: data) else {
+            return
+        }
+        catalogs = decoded
+    }
+
+    private func ensurePendingLoaded() {
+        guard !loadedPending else { return }
+        loadedPending = true
+        guard let data = defaults.data(forKey: pendingStorageKey),
+              let decoded = try? JSONDecoder().decode([String: PendingModelSwitch].self, from: data) else {
+            return
+        }
+        pendingSwitches = decoded
+    }
+
+    private func persistCatalogs() {
+        if let data = try? JSONEncoder().encode(catalogs) {
+            defaults.set(data, forKey: catalogStorageKey)
+        }
+    }
+
+    private func persistPending() {
+        if pendingSwitches.isEmpty {
+            defaults.removeObject(forKey: pendingStorageKey)
+        } else if let data = try? JSONEncoder().encode(pendingSwitches) {
+            defaults.set(data, forKey: pendingStorageKey)
+        }
+    }
+
+    func loadCatalog(hostID: String, runtime: String) -> SessionModelsResponse? {
+        ensureCatalogsLoaded()
+        guard let key = catalogKey(hostID: hostID, runtime: runtime) else { return nil }
+        return catalogs[key]
+    }
+
+    func saveCatalog(_ catalog: SessionModelsResponse, hostID: String, runtime: String) {
+        guard !catalog.models.isEmpty, let key = catalogKey(hostID: hostID, runtime: runtime) else { return }
+        ensureCatalogsLoaded()
+        guard catalogs[key] != catalog else { return }
+        catalogs[key] = catalog
+        persistCatalogs()
+    }
+
+    func pendingSwitch(hostID: String, sessionKey: String) -> PendingModelSwitch? {
+        ensurePendingLoaded()
+        guard let key = sessionStorageKey(hostID: hostID, sessionKey: sessionKey) else { return nil }
+        return pendingSwitches[key]
+    }
+
+    @discardableResult
+    func setPendingSwitch(
+        hostID: String,
+        sessionKey: String,
+        model: String?,
+        effort: String?
+    ) -> PendingModelSwitch? {
+        guard let key = sessionStorageKey(hostID: hostID, sessionKey: sessionKey) else { return nil }
+        ensurePendingLoaded()
+        let prev = pendingSwitches[key]
+        let nextModel = model?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? prev?.model
+        let nextEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? prev?.effort
+        let entry = PendingModelSwitch(
+            model: nextModel,
+            effort: nextEffort,
+            revision: (prev?.revision ?? 0) + 1,
+            updatedAt: Date().timeIntervalSince1970
+        )
+        pendingSwitches[key] = entry
+        persistPending()
+        return entry
+    }
+
+    func clearPendingSwitch(hostID: String, sessionKey: String, ifRevision expectedRevision: Int? = nil) {
+        guard let key = sessionStorageKey(hostID: hostID, sessionKey: sessionKey) else { return }
+        ensurePendingLoaded()
+        if let expectedRevision, pendingSwitches[key]?.revision != expectedRevision {
+            return
+        }
+        guard pendingSwitches.removeValue(forKey: key) != nil else { return }
+        persistPending()
+    }
+
+    #if DEBUG
+    func resetForTesting() {
+        catalogs.removeAll()
+        pendingSwitches.removeAll()
+        loadedCatalogs = true
+        loadedPending = true
+        defaults.removeObject(forKey: catalogStorageKey)
+        defaults.removeObject(forKey: pendingStorageKey)
+    }
+    #endif
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

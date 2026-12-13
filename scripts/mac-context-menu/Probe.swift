@@ -76,17 +76,23 @@ struct ContextMenuProbe {
         terminal.contextMenuCellSize = CGSize(width: 8, height: 10)
         terminal.feedFromHost(Data("Text中文🙂".utf8))
         host.addSubview(terminal)
-        for col in [0, 4, 5, 6, 7, 8, 9] {
-            let point = NSPoint(x: CGFloat(col) * 8 + 4, y: terminal.bounds.height - 5)
+        let glyphs = [0, 4, 5, 6, 7, 8, 9].map { NSPoint(x: CGFloat($0) * 8 + 4, y: terminal.bounds.height - 5) }
+        for point in glyphs {
             require(terminal.isText(at: point), "terminal English and both halves of wide glyphs are text")
+            require(terminal.menu(for: event(point, in: terminal))?.items.first?.title == "First pane",
+                    "unselected terminal text routes to its session")
+        }
+        let blankPoint = NSPoint(x: 500, y: 20)
+        terminal.selectAll(nil)
+        for point in glyphs + [blankPoint] {
             let menu = terminal.menu(for: event(point, in: terminal))
             require(menu?.items.map(\.action) == [#selector(terminal.copy(_:)), #selector(terminal.paste(_:)), #selector(terminal.selectAll(_:))],
-                    "terminal uses native Copy/Paste/Select All actions")
+                    "terminal selection uses native Copy/Paste/Select All actions")
         }
-        terminal.selectAll(nil)
-        let blank = event(NSPoint(x: 500, y: 20), in: terminal)
+        terminal.selectNone()
+        let blank = event(blankPoint, in: terminal)
         let terminalSessionMenu = terminal.menu(for: blank)
-        require(terminalSessionMenu?.items.first?.title == "First pane", "terminal blank ignores selection elsewhere")
+        require(terminalSessionMenu?.items.first?.title == "First pane", "clearing selection restores session actions")
         require(terminalSessionMenu?.allowsContextMenuPlugIns == false, "terminal blank suppresses context menu plugins")
         if #available(macOS 15.2, *) {
             require(terminalSessionMenu?.automaticallyInsertsWritingToolsItems == false, "terminal blank suppresses Writing Tools")

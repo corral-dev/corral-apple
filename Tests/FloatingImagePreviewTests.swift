@@ -1,6 +1,8 @@
 #if os(iOS)
+import ImageIO
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import Corral
 
@@ -232,6 +234,105 @@ final class FloatingImagePreviewTests: XCTestCase {
         controller.scrollViewDidScroll(collection)
         XCTAssertEqual(controller.currentIndex, 2)
         XCTAssertEqual(pageLabel.text, "3 / 3")
+    }
+
+    func testAnimatedGIFDetectionEncoderAndLoaderCache() throws {
+        let gifData = try XCTUnwrap(makeAnimatedGIF(frameCount: 2, delay: 0.12))
+        XCTAssertTrue(AnimatedImageData.isAnimated(gifData))
+
+        let staticGIF = try XCTUnwrap(makeAnimatedGIF(frameCount: 1, delay: 0.12))
+        XCTAssertFalse(AnimatedImageData.isAnimated(staticGIF))
+
+        let pngData = try XCTUnwrap(makeSolidImage(size: CGSize(width: 40, height: 30), color: .systemBlue).pngData())
+        XCTAssertFalse(AnimatedImageData.isAnimated(pngData))
+
+        let encodedGIF = try XCTUnwrap(ImageAttachmentEncoder.encode(gifData))
+        let roundTripped = try XCTUnwrap(Data(base64Encoded: encodedGIF.base64))
+        XCTAssertEqual(roundTripped, gifData)
+
+        let loader = ChatImageLoader(client: nil, hostID: "gif-host", sessionKey: "gif-session")
+        loader.seedDebugAnimatedPreview(gifData, seq: 7, ref: "assets/demo.gif")
+        XCTAssertEqual(loader.cachedAnimatedData(seq: 7, ref: "assets/demo.gif", tier: .low), gifData)
+
+        let rendered = loader.rendered(text: "Check ![demo](assets/demo.gif)", dark: false, seq: 7)
+        let ns = NSAttributedString(rendered)
+        var foundAnimated = false
+        ns.enumerateAttribute(.attachment, in: NSRange(location: 0, length: ns.length)) { value, _, _ in
+            if let attachment = value as? ChatImageAttachment, attachment.animatedData == gifData {
+                foundAnimated = true
+            }
+        }
+        XCTAssertTrue(foundAnimated)
+    }
+
+    func testFloatingPreviewPlaysAnimatedGIFInZoomableCell() async throws {
+        let gifData = try XCTUnwrap(makeAnimatedGIF(frameCount: 3, delay: 0.06))
+        let firstFrame = try XCTUnwrap(UIImage(data: gifData))
+
+        let item = FloatingImagePreviewItem(
+            pages: [
+                FloatingImagePage(
+                    key: "gif-1",
+                    title: "anim.gif",
+                    initialImage: firstFrame,
+                    animatedData: gifData
+                )
+            ],
+            initialIndex: 0
+        )
+        let controller = FloatingImagePreviewController(item: item) { _ in }
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousWindow?.makeKeyAndVisible()
+        }
+
+        controller.view.layoutIfNeeded()
+        let animatedView = try XCTUnwrap(findView(ofType: AnimatedGIFUIImageView.self, in: controller.view))
+        XCTAssertEqual(animatedView.frameCount, 3)
+        let frame0 = try XCTUnwrap(animatedView.image)
+        var sawDifferentFrame = false
+        for _ in 0..<25 {
+            try await Task.sleep(for: .milliseconds(30))
+            if animatedView.renderedFrameAdvanceCount > 0, animatedView.image !== frame0 {
+                sawDifferentFrame = true
+                break
+            }
+        }
+        XCTAssertGreaterThan(animatedView.renderedFrameAdvanceCount, 0)
+        XCTAssertTrue(sawDifferentFrame)
+    }
+
+    private func makeAnimatedGIF(frameCount: Int, delay: TimeInterval) -> Data? {
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            out, UTType.gif.identifier as CFString, frameCount, nil
+        ) else { return nil }
+        let gifProps: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+        ]
+        CGImageDestinationSetProperties(dest, gifProps as CFDictionary)
+        let frameProps: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [
+                kCGImagePropertyGIFDelayTime: delay,
+                kCGImagePropertyGIFUnclampedDelayTime: delay,
+            ]
+        ]
+        let colors: [UIColor] = [.systemRed, .systemBlue, .systemGreen]
+        for idx in 0..<frameCount {
+            let img = makeSolidImage(size: CGSize(width: 64, height: 48), color: colors[idx % colors.count])
+            guard let cg = img.cgImage else { return nil }
+            CGImageDestinationAddImage(dest, cg, frameProps as CFDictionary)
+        }
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     private func makeSolidImage(size: CGSize, color: UIColor) -> UIImage {

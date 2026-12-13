@@ -30,6 +30,7 @@ final class AppModel {
     /// 当前连接通路（局域网 / 中继），未连上时为 nil。
     private(set) var activeTransport: ConnectionTransport?
     private(set) var client: RemoteClient?
+    @ObservationIgnored private var autoRepairedLocalHostIDs: Set<String> = []
     /// Restart feedback shared by the iPhone and Mac session surfaces.
     let restarts = SessionRestartTracker()
     /// Follow-up prompt queue shared across active and background sessions.
@@ -215,6 +216,41 @@ final class AppModel {
         )
     }
 
+    /// Resolves an actionable connection fault for the given host once initial
+    /// connection / transient reconnect grace has failed.
+    func currentConnectionIssue(
+        for host: HostInfo,
+        isLocalHost: Bool = false,
+        feedLoadError: String? = nil,
+        feedIsLoading: Bool = false
+    ) -> (kind: ConnectionIssueKind, detailMessage: String)? {
+        if isConnected(to: host) { return nil }
+        let keychainCopy = String(localized: "connection.keychain_failed")
+        let pairingCopy = String(localized: "error.pairing_required")
+        if case let .failed(message) = connectionState {
+            let kind = ConnectionFailureText.classify(
+                errorMessage: message,
+                isLocalHost: isLocalHost,
+                keychainFailedCopy: keychainCopy,
+                pairingRequiredCopy: pairingCopy
+            )
+            return (kind, message)
+        }
+        if connectionState == .connecting || feedIsLoading {
+            return nil
+        }
+        if let feedLoadError, !feedLoadError.isEmpty {
+            let kind = ConnectionFailureText.classify(
+                errorMessage: feedLoadError,
+                isLocalHost: isLocalHost,
+                keychainFailedCopy: keychainCopy,
+                pairingRequiredCopy: pairingCopy
+            )
+            return (kind, feedLoadError)
+        }
+        return nil
+    }
+
     /// 连接当前选中的开发机。
     func connectSelectedHost() async {
         guard let host = selectedHost else {
@@ -259,14 +295,24 @@ final class AppModel {
 
     private func performConnect(to host: HostInfo) async {
         #if DEBUG
-        // Debug acceptance: render the production keychain recovery banner
-        // without touching the user's Keychain or pairing.
-        if ProcessInfo.processInfo.environment["CORRAL_INSPECTION_CONNECTION_ERROR"] == "keychain" {
+        // Debug acceptance: render connection recovery states without mutating Keychain or daemon.
+        if let simulated = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_CONNECTION_ERROR"] {
             disconnect(clearSelection: false)
             selectedHostID = host.hostID
-            connectionState = .failed(
-                ConnectionFailureMessage.text(for: HostKeychainError.keychainReadFailed(-25293))
-            )
+            switch simulated {
+            case "keychain":
+                connectionState = .failed(
+                    ConnectionFailureMessage.text(for: HostKeychainError.keychainReadFailed(-25293))
+                )
+            case "pairing":
+                connectionState = .failed(
+                    RemoteClient.ConnectionError.pairingRequired.localizedDescription
+                )
+            default:
+                connectionState = .failed(
+                    RemoteClient.ConnectionError.timeout.localizedDescription
+                )
+            }
             return
         }
         #endif
@@ -284,6 +330,13 @@ final class AppModel {
             if connectionState != .failed(message) { connectionState = .failed(message) }
             return
         }
+        #if os(macOS)
+        if HostStore.DevicePairingMigration.requiresPairing(host.hostID),
+           !MacLocalHostRecovery.shared.isSameMachine(host: host) {
+            connectionState = .failed(RemoteClient.ConnectionError.pairingRequired.localizedDescription)
+            return
+        }
+        #endif
         configureClientTheme(remote)
         client = remote
         remote.lastHelloName = UIDeviceName.current
@@ -383,6 +436,26 @@ final class AppModel {
                 )
                 return
             }
+            #if os(macOS)
+            // When connecting to This Mac fails (e.g. a newly minted `com.caozc.corral`
+            // device key is closed during WebSocket handshake with POSIX 57 / HTTP -1011,
+            // or the local `corral remote` daemon is stopped), self-heal once per launch
+            // via `corral remote pair --json` + in-process pairing.
+            if !MacHostCommand.isSandboxed,
+               !autoRepairedLocalHostIDs.contains(host.hostID),
+               await MacLocalHostRecovery.shared.resolveLocalCorralIfSameMachine(host: host) != nil {
+                autoRepairedLocalHostIDs.insert(host.hostID)
+                do {
+                    try await MacLocalHostRecovery.shared.repairLocalConnection(
+                        host: host,
+                        appModel: self
+                    )
+                    return
+                } catch {
+                    // Fall through to normal recovery presentation so the user gets guided recovery.
+                }
+            }
+            #endif
             remote.recoverConnection(after: error)
             syncConnectionPresentation()
         }
@@ -468,12 +541,15 @@ final class AppModel {
         }
         hostStore.addFromPairing(payload)
         // If the QR omitted r=, hello may still carry the host's configured relay.
+        let hello: HelloResponse
         do {
-            let hello = try await remote.hello(name: deviceName)
+            hello = try await remote.hello(name: deviceName)
             try Task.checkCancellation()
             guard client === remote else { throw CancellationError() }
-            connectedAccess = hello.access
-            connectedRuntimes = remote.hostRuntimes
+            Self.saveCachedCapabilities(remote.hostCapabilities, for: payload.hostID)
+            if let runtimes = remote.hostRuntimeCatalog {
+                Self.saveCachedRuntimes(runtimes, for: payload.hostID)
+            }
             applyHelloRelayIfNeeded(hello, hostID: payload.hostID)
             applyHelloLocalHintsIfNeeded(hello, hostID: payload.hostID)
             applyHelloHostNameIfNeeded(hello, hostID: payload.hostID)
@@ -488,9 +564,14 @@ final class AppModel {
         try Task.checkCancellation()
         guard client === remote else { throw CancellationError() }
         selectedHostID = payload.hostID
-        connectedHostID = payload.hostID
-        activeTransport = remote.activeTransport
-        connectionState = .connected
+        applyConnectionPresentation(
+            state: .connected,
+            transport: remote.activeTransport,
+            hostID: payload.hostID,
+            access: hello.access,
+            runtimes: remote.hostRuntimes,
+            capabilities: remote.hostCapabilities
+        )
         refreshHosts()
         beginWatchingClientState(remote, hostID: payload.hostID)
         Task { @MainActor [weak self, weak remote] in
@@ -766,7 +847,7 @@ final class AppModel {
                 self?.handlePathUpdate(path)
             }
         }
-        monitor.start(queue: DispatchQueue(label: "com.x0c.corral.path"))
+        monitor.start(queue: DispatchQueue(label: "com.caozc.corral.path"))
     }
 
     private func handlePathUpdate(_ path: NWPath) {

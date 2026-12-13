@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import ImageIO
 import SwiftUI
 
 /// Opt-in fixture inside the actual client; no history writes, pointer input,
@@ -21,6 +22,10 @@ enum MacChatMediaInspection {
         }
         if ProcessInfo.processInfo.arguments.contains("-CorralInspectMediaLive") {
             await inspectLive(model: model)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("-CorralInspectGifLightbox") {
+            inspectGifLightbox(model: model)
             return
         }
         let loader = ChatImageLoader(client: nil, hostID: "media-inspection", sessionKey: "fixture")
@@ -147,6 +152,123 @@ enum MacChatMediaInspection {
             try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
         }
         print("[chat-media] attachments=\(attachments.count) sourceCopy=\(report["sourceCopy"] ?? false)")
+    }
+
+    /// Opt-in fixture inside a real `MacPaneView` with collapsed `Your prompts`
+    /// floating bubble, an inline animated 2-frame GIF, and optional open lightbox
+    /// (`-CorralInspectGifLightboxOpen`) for visual & frame-delta acceptance.
+    private static func inspectGifLightbox(model: AppModel) {
+        guard let gifData = makeSampleAnimatedGIF() else { return }
+        let sessionKey = "gif-lightbox-inspection"
+        let session = SessionSummary(
+            key: sessionKey,
+            runtime: "pi",
+            sessionID: "gif-inspect",
+            title: "GIF & Lightbox Acceptance",
+            cwd: "/tmp/corral-gif-inspection",
+            mtime: Date().timeIntervalSince1970,
+            live: false
+        )
+        let workspace = MacWorkspace()
+        workspace.open(sessionKey, sessions: [session], takeKeys: false)
+        workspace.setMode(.chat, for: sessionKey)
+        workspace.setPromptsCardOpen(false, for: sessionKey)
+
+        let entry = workspace.paneSurfaces.entry(for: sessionKey)
+        let store = ConversationStore(sessionKey: sessionKey, client: nil, live: false, hostID: "gif-inspect")
+        let gifRef = "https://corral.invalid/demo-animation.gif"
+        let messages = [
+            RichMessage(seq: 1, role: "user", text: "First prompt for Your prompts card"),
+            RichMessage(seq: 2, role: "assistant", text: "Here is an animated GIF inline:\n\n![Animated Demo](\(gifRef))\n\nClick the image to inspect the lightbox."),
+            RichMessage(seq: 3, role: "user", text: "Second prompt so Your prompts floating icon stays visible"),
+        ]
+        if let encoded = try? JSONEncoder().encode(messages),
+           let list = try? JSONSerialization.jsonObject(with: encoded),
+           let payload = try? JSONSerialization.data(withJSONObject: [
+               "messages": list,
+               "oldest_seq": 1,
+               "newest_seq": 3,
+           ]),
+           let snapshot = try? JSONDecoder().decode(SessionMessagesResponse.self, from: payload) {
+            store.applySnapshot(snapshot)
+        }
+        entry.store = store
+
+        let loader = ChatImageLoader(client: nil, hostID: "gif-inspect", sessionKey: sessionKey)
+        loader.seedDebugAnimatedPreview(gifData, seq: 2, ref: gifRef)
+        entry.imageLoaderStorage = loader
+
+        if ProcessInfo.processInfo.arguments.contains("-CorralInspectGifLightboxOpen") {
+            let preview = loader.cachedImage(seq: 2, ref: gifRef, tier: .full)
+            loader.macLightbox = MacImageLightboxItem(
+                pages: [
+                    MacImageLightboxPage(
+                        key: "2|\(gifRef)",
+                        title: "demo-animation.gif",
+                        ref: gifRef,
+                        initialImage: preview,
+                        rawData: gifData
+                    )
+                ],
+                initialIndex: 0
+            )
+        }
+
+        let offlineModel = AppModel()
+        let dark = ProcessInfo.processInfo.arguments.contains("-CorralInspectMediaDark")
+        let root = NSHostingView(
+            rootView: MacPaneView(session: session, metadataStore: nil, allowsClose: false, retainedStore: store, retainedPaneWidth: 820)
+                .environment(offlineModel)
+                .environment(workspace)
+                .environment(\.colorScheme, dark ? .dark : .light)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 820, height: 680),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Corral GIF Lightbox Inspection"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = root
+        window.orderBack(nil)
+        self.window = window
+    }
+
+    private static func makeSampleAnimatedGIF() -> Data? {
+        let size = NSSize(width: 320, height: 200)
+        let colors: [(NSColor, CGFloat)] = [
+            (.systemRed, 60),
+            (.systemBlue, 200),
+        ]
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            out, "com.compuserve.gif" as CFString, colors.count, nil
+        ) else { return nil }
+        let gifProps: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+        ]
+        CGImageDestinationSetProperties(dest, gifProps as CFDictionary)
+        let frameProps: [CFString: Any] = [
+            kCGImagePropertyGIFDictionary: [
+                kCGImagePropertyGIFDelayTime: 0.35,
+                kCGImagePropertyGIFUnclampedDelayTime: 0.35,
+            ]
+        ]
+        for (bgColor, circleX) in colors {
+            let img = NSImage(size: size)
+            img.lockFocus()
+            bgColor.setFill()
+            NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: NSRect(x: circleX, y: 60, width: 80, height: 80)).fill()
+            img.unlockFocus()
+            guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+            CGImageDestinationAddImage(dest, cg, frameProps as CFDictionary)
+        }
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     /// One pending send on a real `ConversationStore`: its typed text plus the

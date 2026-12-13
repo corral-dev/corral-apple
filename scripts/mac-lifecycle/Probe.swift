@@ -3,12 +3,17 @@ import AppKit
 import Observation
 import os
 
+extension Duration {
+    var milliseconds: Double { Double(components.seconds) * 1_000 + Double(components.attoseconds) / 1e15 }
+}
+
 /// Transport double deliberately ignores cancellation, like an in-flight RPC.
 @MainActor
 final class RemoteClient {
     enum ConnectionError: Error {
         case notConnected
         case handshakeFailed(String)
+        case handshakeRejectedByPeer
         case sendFailed(String)
         case timeout
         case invalidResponse
@@ -16,7 +21,8 @@ final class RemoteClient {
     }
     var calls: [(String, [String: Any])] = []
     var terminalTraces: [TerminalDiagnosticContext] = []
-    func traceTerminal(_ context: TerminalDiagnosticContext, durationMs: Double?, error: (any Error)?) {
+    func traceTerminal(_ context: TerminalDiagnosticContext, durationMs: Double?, error: (any Error)?,
+                       stage: String? = nil) {
         terminalTraces.append(context)
     }
     struct Capabilities {
@@ -32,7 +38,7 @@ final class RemoteClient {
     func subscribe(channel: String) -> AsyncStream<RemoteEvent> {
         AsyncStream { subscriptions[channel] = $0 }
     }
-    func addReadyHandler(_ handler: @escaping @MainActor () -> Void) -> UUID {
+    func addReadyHandler(onEventGap: Bool = true, _ handler: @escaping @MainActor () -> Void) -> UUID {
         let id = UUID(); readyHandlers[id] = handler; return id
     }
     func removeReadyHandler(_ id: UUID) { readyHandlers[id] = nil }
@@ -69,17 +75,20 @@ enum WireProtocol {
     static let mRuntimesList = "runtimes.list", mSessionCopy = "session.copy", mSessionHandoff = "session.handoff"
     static let mSessionRestart = "session.restart", mSessionStop = "session.stop", mSessionResume = "session.resume"
     static let mSessionUserPrompts = "session.userPrompts"
+    static let mSessionLocateMessage = "session.locate_message"
     static let mSessionNew = "session.new", mSessionGet = "session.get", mSessionDelete = "session.delete"
     static let mSessionExport = "session.export"
     static let mTerminalAttach = "terminal.attach", mTerminalDetach = "terminal.detach"
     static let mTerminalResize = "terminal.resize", mTerminalInput = "terminal.input"
     static let mTerminalResync = "terminal.resync", mInputText = "input.text"
-    static let mTerminalLatest = "terminal.latest"
+    static let mTerminalLatest = "terminal.latest", mTerminalPrompt = "terminal.prompt"
     static let mTerminalTheme = "terminal.theme"
     static func terminalChannel(sessionKey: String) -> String { "term:" + sessionKey }
 }
 struct SessionSummary: Codable {
     var key: String
+    var runtime: String?
+    var attention: String?
     var cwd = ""
     var hosted = false
     var live = false
@@ -98,23 +107,48 @@ struct SessionSummary: Codable {
         live = try container.decodeIfPresent(Bool.self, forKey: .live) ?? false
     }
 }
+struct RichMessage {
+    let seq: Int
+    let role: String
+    let chatBodyText: String?
+    let timestamp: Double?
+}
 struct SessionUserPromptsResponse: Decodable {
     struct Prompt: Decodable { let seq: Int; let text: String? }
     let prompts: [Prompt]
     let generation: Int
 }
-enum ActiveRuntimeVisibility { static func isListVisible(_ session: SessionSummary) -> Bool { true } }
-struct RuntimeEntry: Decodable { var id: String; var name: String { id }; var isActive: Bool { true } }
+enum ActiveRuntimeVisibility {
+    static func isListVisible(_ session: SessionSummary) -> Bool { true }
+    static func isListVisible(runtime: String?, key: String, installedIDs: Set<String>?) -> Bool {
+        guard let runtime, let installedIDs else { return true }
+        return installedIDs.contains(runtime)
+    }
+}
+struct RuntimeEntry: Decodable {
+    var id: String
+    var name: String { id }
+    var isActive: Bool { true }
+    var isInstalled: Bool { true }
+}
 @MainActor final class FollowUpQueueStub {
     func migrate(hostID: String, from oldKey: String, to newKey: String) {}
     func clearSession(hostID: String, sessionKey: String) {}
 }
 @MainActor final class AppModel {
+    struct Host { let hostID: String }
+    var selectedHost: Host?
+    var connectedHostID: String?
     var client: RemoteClient?
     let restarts = SessionRestartTracker()
     let followUpQueue = FollowUpQueueStub()
 }
 @MainActor final class SessionListStore {
+    var installedRuntimes: [RuntimeEntry]?
+    var installedRuntimeIDs: Set<String>?
+    func isRuntimeVisible(_ session: SessionSummary) -> Bool {
+        ActiveRuntimeVisibility.isListVisible(runtime: session.runtime, key: session.key, installedIDs: installedRuntimeIDs)
+    }
     var sessions: [String: SessionSummary] = [:]
     var windowSessions: [SessionSummary] { Array(sessions.values) }
     var opened: Set<String> = []
@@ -133,7 +167,17 @@ struct RuntimeEntry: Decodable { var id: String; var name: String { id }; var is
     var listStore = SessionListStore()
     func refresh(showLoading: Bool) async {}
 }
+// Lifecycle fixtures have no mounted conversation views or disk-backed tails.
+enum ConversationTailCache { static func clearMemoryCache() {} }
+@MainActor final class ConversationStore {
+    let visibleMessages: [RichMessage] = []
+    init(sessionKey: String, client: RemoteClient?, live: Bool, attention: String?, hostID: String) {}
+    func bindMetadataStore(_ store: SessionListStore) {}
+}
 @MainActor final class MacPaneSurfaceCache {
+    struct Entry { let store: ConversationStore? }
+    var makeStore: ((SessionSummary, AppModel, SessionListStore?) -> ConversationStore)?
+    func existingEntry(for key: String) -> Entry? { nil }
     var renames: [(String, String)] = []
     func reset() {}
     func evict(_ key: String) {}
@@ -765,12 +809,7 @@ struct LifecycleProbe {
         check(workspace.paneKeys == [a.key, a2.key], "matching project path with trailing slash was rejected")
         workspace.addPane("shell:12345678", project: b.cwd)
         check(workspace.splitAgentProject == a.cwd, "focused terminal changed the split's agent project")
-        client.handler = { method, _ in
-            if method == WireProtocol.mSessionNew {
-                return ["session": ["key": "new", "cwd": "/tmp/project-a", "hosted": true]]
-            }
-            return [:]
-        }
+        feed.listStore.installedRuntimes = [RuntimeEntry(id: "claude")]
         var releaseCreation: CheckedContinuation<Void, Never>?
         client.handler = { method, _ in
             if method == WireProtocol.mSessionNew {
@@ -1061,16 +1100,17 @@ struct LifecycleProbe {
         check(same.value == 1 && workspace.paneFocusSerial == initial + 1,
               "reactivating the focused pane did not notify sidebar selection")
         check(workspace.focusedKey == "first", "reactivation changed the focused identity")
-        workspace.focusPane(at: 1)
+        workspace.focus("second")
+        workspace.requestKeyFocus("second")
         check(workspace.focusedKey == "second" && workspace.paneFocusSerial == initial + 2,
-              "pane shortcut did not reconcile sidebar selection")
+              "selecting a different pane did not reconcile sidebar selection")
         workspace.composerDidGainFocus("second")
         check(workspace.paneFocusSerial == initial + 3,
               "returning to the focused composer did not reconcile sidebar selection")
         workspace.restorePanes(["first", "second"])
         check(workspace.paneFocusSerial == initial + 3,
               "passive pane restoration synthesized explicit activation")
-        print("PASS pane activation: repeated focus, pane shortcut, composer and passive restoration")
+        print("PASS pane activation: repeated focus, pane selection, composer and passive restoration")
         shownPaneFocusRegressions()
     }
 

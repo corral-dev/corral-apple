@@ -13,7 +13,7 @@ source = (ROOT / "macOS/Panes/MacPaneReordering.swift").read_text()
 geometry = source[source.index("nonisolated struct MacPaneDragGeometry"):source.index("/// The header's leading strip")]
 workspace = (ROOT / "macOS/Workspace/MacWorkspace.swift").read_text()
 state = workspace[workspace.index("    struct PaneReorder: Equatable {"):workspace.index("    private(set) var paneReorder:")]
-methods = workspace[workspace.index("    var canReorderPanes: Bool"):workspace.index("    func focusPane(at index:")]
+methods = workspace[workspace.index("    var canReorderPanes: Bool"):workspace.index("    // MARK: - Split motion")]
 motion = workspace[workspace.index("    private func glide(from before:"):
                    workspace.index("    // MARK: - Keyboard focus follows")]
 motion = motion.replace("private func glide(", "private func productionGlide(", 1)

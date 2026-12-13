@@ -290,9 +290,17 @@ final class HostSessionFeed {
                           self.appModel?.connectedHostID == hostID else { break }
                     switch decoded {
                     case let .notification(summary, kind):
-                        guard self.listStore.isRuntimeVisible(summary) else { continue }
-                        client.warmRecentConversationTail([summary])
-                        await self.onNotification?(summary, kind)
+                        if kind == SessionNotificationKind.quotaRecovered.rawValue || summary.key.hasPrefix("quotas:") {
+                            await self.onNotification?(summary, kind)
+                        } else {
+                            guard self.listStore.isRuntimeVisible(summary) else { continue }
+                            // Apply the notification's authoritative SessionSummary immediately so the
+                            // sidebar/list red dot updates in the same frame without waiting for a full list push.
+                            self.listStore.applySessionEvent(summary)
+                            client.warmRecentConversationTail([summary])
+                            await self.onNotification?(summary, kind)
+                            await self.onListChanged?()
+                        }
                     case let .list(response):
                         self.applyListResponse(response, client: client)
                         self.loadError = nil
@@ -312,10 +320,15 @@ final class HostSessionFeed {
                 if event.data["kind"] as? String == "notification" {
                     if let payload = event.data["notification"] as? [String: Any],
                        let kind = event.data["notification_kind"] as? String,
-                       let summary = try? RemoteJSONDecoder.decode(SessionSummary.self, from: payload),
-                       self.listStore.isRuntimeVisible(summary) {
-                        client.warmRecentConversationTail([summary])
-                        await self.onNotification?(summary, kind)
+                       let summary = try? RemoteJSONDecoder.decode(SessionSummary.self, from: payload) {
+                        if kind == SessionNotificationKind.quotaRecovered.rawValue || summary.key.hasPrefix("quotas:") {
+                            await self.onNotification?(summary, kind)
+                        } else if self.listStore.isRuntimeVisible(summary) {
+                            self.listStore.applySessionEvent(summary)
+                            client.warmRecentConversationTail([summary])
+                            await self.onNotification?(summary, kind)
+                            await self.onListChanged?()
+                        }
                     }
                 } else if event.data["unchanged"] as? Bool == true || event.data["sessions"] != nil {
                     // A full list costs milliseconds to decode; do it off the main actor,

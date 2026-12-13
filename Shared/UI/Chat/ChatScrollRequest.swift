@@ -6,3 +6,10 @@ struct ChatScrollRequest: Hashable {
     let messageID: String
     let token = UUID()
 }
+
+/// One request to insert prompt text into a session's composer; the token makes
+/// repeated inserts of the same prompt fire again.
+struct ComposerInsertRequest: Hashable {
+    let text: String
+    let token = UUID()
+}

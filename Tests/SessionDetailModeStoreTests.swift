@@ -10,7 +10,7 @@ import XCTest
 @MainActor
 final class SessionDetailModeStoreTests: XCTestCase {
     private func makeDefaults() -> UserDefaults {
-        let suiteName = "com.x0c.corral.tests.detail-mode.\(UUID().uuidString)"
+        let suiteName = "com.caozc.corral.tests.detail-mode.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
         addTeardownBlock {

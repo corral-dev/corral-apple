@@ -106,14 +106,14 @@ nonisolated enum LaunchClock {
     }
 
     private let directory: URL?
-    private let writer = DispatchQueue(label: "com.x0c.corral.diagnostics", qos: .utility)
+    private let writer = DispatchQueue(label: "com.caozc.corral.diagnostics", qos: .utility)
     private let writerState = WriterState()
-    private let logger = Logger(subsystem: "com.x0c.corral", category: "client")
+    private let logger = Logger(subsystem: "com.caozc.corral", category: "client")
     private let clock = ContinuousClock()
 
     init(directory: URL? = nil) {
         // XCTest/SPM never writes to real user storage. Explicit temp destinations are testable.
-        self.directory = directory ?? (Bundle.main.bundleIdentifier == "com.x0c.corral"
+        self.directory = directory ?? (Bundle.main.bundleIdentifier == "com.caozc.corral"
             && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
             ? AppStorageLocation.appDirectory.appendingPathComponent("diagnostics", isDirectory: true) : nil)
     }
@@ -204,7 +204,7 @@ nonisolated enum LaunchClock {
                 }
             } catch {
                 // Telemetry must never change user operations or retry behavior.
-                Logger(subsystem: "com.x0c.corral", category: "client").error("Diagnostic persistence failed")
+                Logger(subsystem: "com.caozc.corral", category: "client").error("Diagnostic persistence failed")
             }
         }
     }

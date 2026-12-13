@@ -428,6 +428,115 @@ def _start_live_codex_tmux(home: Path, keys: list[str], paths: dict[str, Path], 
     return name
 
 
+
+
+def _seed_smartlist_demo(keys: list[str], corral_bin: str) -> None:
+    """Register the local smartlist plugin and seed fictional semantic domain groups."""
+    xdg_config = Path(os.environ["XDG_CONFIG_HOME"])
+    corral_cfg = xdg_config / "corral"
+    repo_root = Path(__file__).resolve().parents[3]
+    plugin_src = repo_root / "cli" / "plugins" / "smartlist"
+    entrypoint = plugin_src / ".venv" / "bin" / "corral-smartlist"
+    if not entrypoint.is_file():
+        return
+
+    plugins_dir = corral_cfg / "plugins"
+    plugins_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    index_path = plugins_dir / "index.json"
+    index_data = {
+        "schema_version": 1,
+        "generated_at": str(int(time.time())),
+        "commands": {"sl": "smartlist", "smartlist": "smartlist"},
+        "session_hide_prefixes": ["[corral-smartlist:"],
+        "remote_namespaces": {"smartlist.": "smartlist"},
+        "plugins": {
+            "smartlist": {
+                "version": "0.1.0",
+                "description": "LLM-powered active work-domain grouping and recent smart session list.",
+                "core_api": ">=1.0,<2.0",
+                "runtime": "python-venv",
+                "commands": ["smartlist", "sl"],
+                "entrypoint": str(entrypoint),
+                "rpc_args": ["--rpc-stdio"],
+                "describe_file": str(plugin_src / "describe.json"),
+                "skills_dir": str(plugin_src / "skills"),
+                "session_hide_prefixes": ["[corral-smartlist:"],
+                "remote_namespaces": ["smartlist."],
+                "external_dependencies": [],
+                "plugin_dir": str(plugin_src),
+                "enabled": True,
+                "source": {"path": str(plugin_src), "type": "local"},
+            }
+        },
+    }
+    index_path.write_text(json.dumps(index_data, indent=2), encoding="utf-8")
+    (plugins_dir / ".defaults-seeded.json").write_text(
+        json.dumps({"seeded": ["smartlist"]}), encoding="utf-8"
+    )
+
+    now = time.time()
+    group_specs = [
+        ("grp_auth_lock", "Auth & Session Lock", "Concurrent cookie refresh lock, review & auth docs", [0, 1, 7]),
+        ("grp_api_perf", "Public API & Performance", "Rate limiting, CSV export & dashboard query tuning", [2, 4, 5]),
+        ("grp_mobile_docs", "Mobile UI & Onboarding", "Dark mode fixes & getting-started guide", [3, 6]),
+    ]
+    groups = {}
+    assignments = {}
+    for gid, name, desc, idxs in group_specs:
+        valid_idxs = [i for i in idxs if i < len(keys)]
+        if not valid_idxs:
+            continue
+        latest_active = max(now - SESSIONS[i]["age"] for i in valid_idxs)
+        groups[gid] = {
+            "name": name,
+            "desc": desc,
+            "status": "active",
+            "parent_domain_id": None,
+            "parent_domain_name": None,
+            "locked_name": True,
+            "created_at": now - 3600.0,
+            "last_active_at": latest_active,
+            "split_checked_count": 0,
+            "split_cooldown_until": 0.0,
+            "last_split_at": 0.0,
+            "last_collapse_at": 0.0,
+            "split_children": [],
+        }
+        for i in valid_idxs:
+            assignments[keys[i]] = {
+                "group_id": gid,
+                "input_fp": f"demo-{i}",
+                "title_state": "stable",
+                "source": "llm",
+                "pinned": False,
+                "assigned_at": now - 60.0,
+            }
+
+    smart_dir = corral_cfg / "smartlist"
+    smart_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    state = {
+        "schema_version": 1,
+        "revision": 3,
+        "updated_at": now,
+        "last_consolidation_at": now,
+        "groups": groups,
+        "group_redirects": {},
+        "assignments": assignments,
+        "unassigned_since": {},
+        "unassigned_fp": {},
+        "unassigned_flushed_fp": {},
+        "split_streaks": {},
+        "failure_state": {
+            "reason": None,
+            "failed_at": 0.0,
+            "cooldown_until": 0.0,
+            "consecutive_failures": 0,
+        },
+        "source_signature": "",
+    }
+    (smart_dir / "groups.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
 def _corral_json(corral_bin: str, args: list[str], env: dict[str, str]) -> dict:
     proc = subprocess.run(
         [corral_bin, *args],
@@ -453,7 +562,8 @@ def main() -> int:
     live_tmux = _start_live_codex_tmux(home, keys, paths, tmux_root)
 
     corral_bin = _resolve_corral_bin()
-    env = {**os.environ, "TMUX_TMPDIR": tmux_root}
+    _seed_smartlist_demo(keys, corral_bin)
+    env = {**os.environ, "TMUX_TMPDIR": tmux_root, "CORRAL_BIN": corral_bin}
     _corral_json(corral_bin, ["remote", "rename", HOST_NAME, "--json"], env)
     _corral_json(corral_bin, ["remote", "on", "--no-relay", "--port", str(args.port), "--force", "--json"], env)
     pair_data = _corral_json(corral_bin, ["remote", "pair", "--json"], env)

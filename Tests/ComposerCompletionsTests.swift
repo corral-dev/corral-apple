@@ -51,6 +51,39 @@ final class ComposerCompletionsTests: XCTestCase {
         XCTAssertNil(ComposerModelFormatter.displayText(model: nil, reasoningLevel: nil))
     }
 
+    func testModelFormatterStripsEmbeddedEffortFromModelName() {
+        // Explicit reasoning level wins over an effort embedded in the model string.
+        XCTAssertEqual(
+            ComposerModelFormatter.displayText(model: "Gemini 4 Neon Medium", reasoningLevel: "high"),
+            "Gemini 4 Neon · High"
+        )
+        XCTAssertEqual(
+            ComposerModelFormatter.displayText(model: "Gemini 4 Neon (Medium)", reasoningLevel: "high"),
+            "Gemini 4 Neon · High"
+        )
+        XCTAssertEqual(
+            ComposerModelFormatter.displayText(model: "claude-opus-5-5-high", reasoningLevel: nil),
+            "Opus 5.5 · High"
+        )
+        XCTAssertEqual(
+            ComposerModelFormatter.displayText(model: "claude-opus-5-5.high", reasoningLevel: nil),
+            "Opus 5.5 · High"
+        )
+        XCTAssertEqual(
+            ComposerModelFormatter.displayText(model: "subswap-opencode-go/deepseek-v4.1-flash:max", reasoningLevel: nil),
+            "DeepSeek V4.1 Flash · Max"
+        )
+        // Ambiguous trailing tokens stay part of real model names without a catalog.
+        XCTAssertEqual(
+            ComposerModelFormatter.displayText(model: "gpt-5.1-codex-max", reasoningLevel: "high"),
+            "GPT-5.1 Codex Max · High"
+        )
+        XCTAssertEqual(
+            ComposerModelFormatter.displayText(model: "gpt-6.2-sol", reasoningLevel: "high"),
+            "GPT-6.2 Sol · High"
+        )
+    }
+
     func testModelChoicesDistinguishProvidersAndRespectEmptyEfforts() {
         let options = [
             SessionModelOption(id: "one/shared", label: "shared", efforts: ["high"], provider: "one"),
@@ -165,5 +198,238 @@ final class ComposerCompletionsTests: XCTestCase {
         XCTAssertTrue(setResp.ok)
         XCTAssertEqual(setResp.model, "gpt-6.2-astra")
         XCTAssertEqual(setResp.reasoningLevel, "max")
+    }
+
+    func testResolvedSelectionMatchesAntigravityVariantsAndEmbeddedEfforts() {
+        let catalog = SessionModelsResponse(
+            currentModel: "gemini-4-neon",
+            currentEffort: "medium",
+            canSwitchModel: true,
+            canSwitchEffort: true,
+            requiresIdle: true,
+            models: [
+                SessionModelOption(
+                    id: "gemini-4-neon",
+                    label: "Gemini 4 Neon",
+                    efforts: ["low", "medium", "high", "xhigh"],
+                    defaultEffort: "medium"
+                ),
+                SessionModelOption(
+                    id: "orchestrator-carbon",
+                    label: "Orchestrator (Carbon)",
+                    efforts: []
+                ),
+            ],
+            efforts: ["low", "medium", "high", "xhigh"]
+        )
+
+        // Variant slug with hyphenated effort
+        let slugRes = catalog.resolvedSelection(model: "gemini-4-neon-medium", effort: nil)
+        XCTAssertEqual(slugRes.model?.id, "gemini-4-neon")
+        XCTAssertEqual(slugRes.effort, "medium")
+
+        // Display name with space-separated effort (e.g. "Gemini 4 Neon Medium")
+        let spaceRes = catalog.resolvedSelection(model: "Gemini 4 Neon Medium", effort: nil)
+        XCTAssertEqual(spaceRes.model?.id, "gemini-4-neon")
+        XCTAssertEqual(spaceRes.effort, "medium")
+
+        // Display name with parenthesized effort (e.g. "Gemini 4 Neon (High)")
+        let parenRes = catalog.resolvedSelection(model: "Gemini 4 Neon (High)", effort: nil)
+        XCTAssertEqual(parenRes.model?.id, "gemini-4-neon")
+        XCTAssertEqual(parenRes.effort, "high")
+
+        // Unmatched raw model falls back to catalog.currentModel / catalog.currentEffort
+        let fallbackRes = catalog.resolvedSelection(model: "unknown-alias", effort: "")
+        XCTAssertEqual(fallbackRes.model?.id, "gemini-4-neon")
+        XCTAssertEqual(fallbackRes.effort, "medium")
+
+        // Orchestrator without efforts matches directly without stripping "(Carbon)"
+        let orchRes = catalog.resolvedSelection(model: "Orchestrator (Carbon)", effort: nil)
+        XCTAssertEqual(orchRes.model?.id, "orchestrator-carbon")
+    }
+
+    func testResolvedSelectionMatchesColonEffortAndProviderDisambiguation() {
+        let catalog = SessionModelsResponse(
+            currentModel: "subswap-opencode-go/deepseek-v4.1-flash",
+            currentEffort: "high",
+            canSwitchModel: true,
+            canSwitchEffort: true,
+            requiresIdle: false,
+            models: [
+                SessionModelOption(
+                    id: "subswap-opencode-go/deepseek-v4.1-flash",
+                    label: "deepseek-v4.1-flash",
+                    efforts: ["off", "low", "medium", "high", "max"],
+                    provider: "subswap-opencode-go"
+                ),
+                SessionModelOption(
+                    id: "llm-gateway/deepseek-v4.1-flash",
+                    label: "deepseek-v4.1-flash",
+                    efforts: ["off", "low", "high"],
+                    provider: "llm-gateway"
+                ),
+            ],
+            efforts: ["off", "low", "medium", "high", "max"]
+        )
+
+        let colonRes = catalog.resolvedSelection(
+            model: "subswap-opencode-go/deepseek-v4.1-flash:max",
+            effort: nil
+        )
+        XCTAssertEqual(colonRes.model?.id, "subswap-opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(colonRes.effort, "max")
+
+        // Ambiguous unqualified name falls back to catalog.currentModel
+        let ambigRes = catalog.resolvedSelection(model: "deepseek-v4.1-flash", effort: nil)
+        XCTAssertEqual(ambigRes.model?.id, "subswap-opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(ambigRes.effort, "high")
+    }
+
+    func testSessionModelOptionDecodesDefaultEffort() throws {
+        let json = """
+        {
+          "current_model": "gemini-4-neon",
+          "current_effort": "medium",
+          "can_switch_model": true,
+          "can_switch_effort": true,
+          "models": [
+            {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high", "xhigh"], "default_effort": "medium"}
+          ]
+        }
+        """.data(using: .utf8)!
+        let catalog = try JSONDecoder().decode(SessionModelsResponse.self, from: json)
+        XCTAssertEqual(catalog.defaultEffortForModel("gemini-4-neon"), "medium")
+        XCTAssertEqual(catalog.defaultEffortForModel("gemini-4-neon-high"), "medium")
+    }
+
+    @MainActor
+    func testNewSessionSnapshotHydratesModelFromCatalogFallback() throws {
+        let store = ConversationStore(sessionKey: "antigravity:abcd1234", client: nil, live: true, hostID: "host-1")
+        let snapshotJSON = """
+        {
+          "version": 1,
+          "kind": "snapshot",
+          "resume": "tail",
+          "generation": 1,
+          "oldest_seq": 0,
+          "newest_seq": 0,
+          "has_more": false,
+          "total": 0,
+          "live": true,
+          "attention": "none",
+          "model_catalog": {
+            "current_model": "gemini-4-neon",
+            "current_effort": "medium",
+            "can_switch_model": true,
+            "can_switch_effort": true,
+            "models": [
+              {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "efforts": ["low", "medium", "high"]},
+              {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "efforts": ["medium", "high"]}
+            ],
+            "efforts": ["low", "medium", "high"]
+          },
+          "messages": []
+        }
+        """.data(using: .utf8)!
+        let watch = try JSONDecoder().decode(SessionMessagesResponse.self, from: snapshotJSON)
+        store.applySnapshot(watch)
+        XCTAssertEqual(store.sessionModel, "gemini-4-neon")
+        XCTAssertEqual(store.sessionReasoningLevel, "medium")
+        XCTAssertEqual(store.modelCatalog?.models.count, 2)
+
+        // A second brand-new session on the same (hostID, runtime) gets the cached
+        // catalog on frame 0 before any snapshot arrives.
+        let secondNewStore = ConversationStore(sessionKey: "antigravity:ef567890", client: nil, live: true, hostID: "host-1")
+        XCTAssertEqual(secondNewStore.modelCatalog?.models.count, 2)
+        XCTAssertEqual(secondNewStore.sessionModel, "gemini-4-neon")
+        XCTAssertEqual(secondNewStore.sessionReasoningLevel, "medium")
+    }
+
+    @MainActor
+    func testOfflineModelSwitchPersistsSurvivesStaleSnapshotAndConverges() async throws {
+        ModelPreferenceStore.shared.resetForTesting()
+        defer { ModelPreferenceStore.shared.resetForTesting() }
+
+        let store = ConversationStore(sessionKey: "pi:offline-1", client: nil, live: true, hostID: "host-offline")
+        let staleJSON = """
+        {
+          "version": 1,
+          "kind": "snapshot",
+          "resume": "tail",
+          "generation": 1,
+          "oldest_seq": 0,
+          "newest_seq": 0,
+          "has_more": false,
+          "total": 0,
+          "live": true,
+          "attention": "working",
+          "model": "subswap-codex/gpt-6.3-astra",
+          "reasoning_level": "high",
+          "model_catalog": {
+            "current_model": "subswap-codex/gpt-6.3-astra",
+            "current_effort": "high",
+            "can_switch_model": true,
+            "can_switch_effort": true,
+            "models": [
+              {"id": "subswap-codex/gpt-6.3-astra", "label": "GPT-6.3 Astra", "efforts": ["low", "high", "xhigh"]},
+              {"id": "subswap-codex/gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": ["low", "high", "xhigh"]}
+            ],
+            "efforts": ["low", "high", "xhigh"]
+          },
+          "messages": []
+        }
+        """.data(using: .utf8)!
+        let staleWatch = try JSONDecoder().decode(SessionMessagesResponse.self, from: staleJSON)
+        store.applySnapshot(staleWatch)
+        XCTAssertEqual(store.sessionModel, "subswap-codex/gpt-6.3-astra")
+
+        // Offline switch: must commit locally immediately without throwing.
+        try await store.setSessionModel(model: "subswap-codex/gpt-6.2-sol", effort: "xhigh")
+        XCTAssertEqual(store.sessionModel, "subswap-codex/gpt-6.2-sol")
+        XCTAssertEqual(store.sessionReasoningLevel, "xhigh")
+        XCTAssertNotNil(ModelPreferenceStore.shared.pendingSwitch(hostID: "host-offline", sessionKey: "pi:offline-1"))
+
+        // Stale server snapshot arriving while pending must NOT revert the user's choice.
+        store.applySnapshot(staleWatch)
+        XCTAssertEqual(store.sessionModel, "subswap-codex/gpt-6.2-sol")
+        XCTAssertEqual(store.sessionReasoningLevel, "xhigh")
+
+        // Legacy busy error from host stays staged locally without throwing or rolling back.
+        var attempts = 0
+        store.setModelRequestForTesting = { _ in
+            attempts += 1
+            if attempts == 1 {
+                throw RemoteCallError(code: "busy", message: "session is currently working", hint: "")
+            }
+            return SessionSetModelResponse(
+                ok: true,
+                model: "subswap-codex/gpt-6.2-sol",
+                reasoningLevel: "xhigh",
+                applied: "immediate"
+            )
+        }
+        try await store.setSessionModel(model: "subswap-codex/gpt-6.2-sol", effort: "xhigh")
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(store.sessionModel, "subswap-codex/gpt-6.2-sol")
+        XCTAssertNotNil(ModelPreferenceStore.shared.pendingSwitch(hostID: "host-offline", sessionKey: "pi:offline-1"))
+
+        // Flush on idle/reconnect converges cleanly and clears pending switch.
+        await store.flushPendingModelSwitchIfNeeded()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertNil(ModelPreferenceStore.shared.pendingSwitch(hostID: "host-offline", sessionKey: "pi:offline-1"))
+        XCTAssertEqual(store.sessionModel, "subswap-codex/gpt-6.2-sol")
+        XCTAssertEqual(store.sessionReasoningLevel, "xhigh")
+
+        // Permanent semantic rejection rolls back UI and throws.
+        store.setModelRequestForTesting = { _ in
+            throw RemoteCallError(code: "usage_error", message: "reasoning level 'ultra' is not supported", hint: "")
+        }
+        do {
+            try await store.setSessionModel(model: "subswap-codex/gpt-6.2-sol", effort: "ultra")
+            XCTFail("Expected permanent usage_error to throw")
+        } catch {
+            XCTAssertEqual(store.sessionReasoningLevel, "xhigh")
+            XCTAssertNil(ModelPreferenceStore.shared.pendingSwitch(hostID: "host-offline", sessionKey: "pi:offline-1"))
+        }
     }
 }

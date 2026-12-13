@@ -6,28 +6,28 @@ import SwiftUI
 struct MacSidebar: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.sidebarRowSize) private var rowSize
-    @Environment(AppModel.self) private var appModel
-    @Environment(MacWorkspace.self) private var workspace
+    @Environment(AppModel.self) var appModel
+    @Environment(MacWorkspace.self) var workspace
     @Environment(MacCommandCenter.self) private var commands
     let feed: HostSessionFeed
     var workflowFeed: HostWorkflowFeed? = nil
     var onNewSession: () -> Void
     var onPair: () -> Void
 
-    @State private var filter = ""
-    @State private var sectionExpansion = SessionSectionExpansion()
-    @State private var quickFilter: SessionQuickFilter = .all
-    @AppStorage("sessions.smartlist.enabled") private var smartEnabled: Bool = false
-    @State private var smartListFeed: HostSmartListFeed?
+    @State var filter = ""
+    @State var sectionExpansion = SessionSectionExpansion()
+    @State var quickFilter: SessionQuickFilter = .all
+    @AppStorage("sessions.smartlist.enabled") private var smartEnabled: Bool = true
+    @State var smartListFeed: HostSmartListFeed?
     @State private var expandedSmartGroupFullIDs: Set<String> = []
     private static let smartGroupPreviewLimit = 3
     private static let smartDefaultExpandedGroupCount = 4
-    @State private var runtimeFilter: Set<SessionRuntimeFilter> = []
-    @State private var projectFilter: Set<SessionProjectFilter> = []
-    @State private var orderBox = OrderBox()
+    @State var runtimeFilter: Set<SessionRuntimeFilter> = []
+    @State var projectFilter: Set<SessionProjectFilter> = []
+    @State var orderBox = OrderBox()
     @State private var clock = SessionClock()
-    @State private var selectedKeys: Set<String> = []
-    @State private var sectionDock = MacSidebarSectionDockState()
+    @State var selectedKeys: Set<String> = []
+    @State var sectionDock = MacSidebarSectionDockState()
     @State private var sessionListWidth: CGFloat = 0
     @State private var revealedPulseKey: String?
     @State private var revealedPulseSerial = 0
@@ -38,24 +38,49 @@ struct MacSidebar: View {
     #if DEBUG
     @State private var didInspectDeleteConfirmation = false
     @State private var inspectionTick = 0
-    @FocusState private var inspectionFocused: Bool
+    @FocusState var inspectionFocused: Bool
     #endif
 
-    /// Non-observed holder: first-seen order, cached structure, and pending
-    /// cold-open serial must update during rendering/selection without
-    /// triggering another render pass.
-    private final class OrderBox {
+    /// The selection and disclosure state never affect smart membership or ordering.
+    struct SmartInput: Equatable {
+        let hostID: String
+        let store: ObjectIdentifier
+        let windowRevision: UInt64
+        let metadataEpoch: UInt64
+        let installed: Set<String>?
+        let snapshot: SmartListSnapshot?
+        let layout: DesktopLayout
+        let runtimes: Set<SessionRuntimeFilter>
+        let projects: Set<SessionProjectFilter>
+        let hasScope: Bool
+    }
+
+    final class OrderBox {
         var order = DesktopSidebarProjection.StableOrder()
+        let smartOrder = SessionPresentation.SmartListStableOrder()
         let projection = DesktopSidebarProjection.Cache()
-        var cachedStructureBuild = -1
+        var cachedStructureBuild: StructureBuild?
         var cachedStructureExpanded: Set<String> = []
         var cachedStructure: [StructureEntry] = []
-        var cachedVisibleBuild = -1
+        var cachedVisibleBuild: StructureBuild?
+        var cachedVisibleFullGroups: Set<String> = []
         var cachedVisibleExpanded: Set<String> = []
         var cachedVisibleKeys: Set<String> = []
+        var cachedDescriptorsBuild: StructureBuild?
+        var cachedDescriptorsFullGroups: Set<String> = []
+        var cachedDescriptorsExpanded: Set<String> = []
+        var cachedDescriptors: [MacSidebarSectionDockBridge.SectionDescriptor] = []
         var liveVisibleKeys: Set<String> = []
         var liveSelectedKeys: Set<String> = []
         var pendingOpenSerial = 0
+        var smartBuilds = 0
+        var smartInput: SmartInput?
+        var smartSections: [DesktopSidebarProjection.Section] = []
+        var smartDefaults: Set<String> = []
+        var smartPreviews: [String: [DesktopSidebarProjection.Item]] = [:]
+        var smartValidFrom: TimeInterval = 0
+        var smartValidThrough: TimeInterval = 0
+        var cachedFullGroups: Set<String> = []
     }
 
     private static let tracksSelectionDebugKeys: Bool = {
@@ -64,7 +89,7 @@ struct MacSidebar: View {
             || args.contains("-CorralInspectPaneSelection")
     }()
 
-    private var sessions: [SessionSummary] { feed.listStore.windowSessions }
+    var sessions: [SessionSummary] { feed.listStore.windowSessions }
     private var focusedSession: SessionSummary? {
         guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key) else { return nil }
         return feed.listStore.session(for: key)
@@ -79,10 +104,10 @@ struct MacSidebar: View {
         if filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return sessions }
         return feed.listStore.filteredSessions
     }
-    private var filteredSessions: [SessionSummary] {
+    var filteredSessions: [SessionSummary] {
         quickFilter.apply(sessions: searchScopedSessions, runtimes: runtimeFilter, projects: projectFilter)
     }
-    private func updateFilter(_ query: String) {
+    func updateFilter(_ query: String) {
         filter = query
         feed.listStore.searchQuery = query
         feed.scheduleRemoteSearch(query)
@@ -90,14 +115,14 @@ struct MacSidebar: View {
     private var smartAvailable: Bool {
         appModel.isConnected(to: feed.host) && appModel.hostCapabilities.hasSmartlistPlugin
     }
-    private var isSmartModeActive: Bool {
+    var isSmartModeActive: Bool {
         smartAvailable && smartEnabled && filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private var smartActivationKey: String {
         let clientToken = appModel.client.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
         return "\(feed.host.hostID)|\(appModel.connectedHostID ?? "")|\(clientToken)|\(smartAvailable)|\(smartEnabled)"
     }
-    private var hasActiveScope: Bool {
+    var hasActiveScope: Bool {
         !filter.isEmpty || quickFilter != .all || !runtimeFilter.isEmpty || !projectFilter.isEmpty
     }
 
@@ -108,6 +133,10 @@ struct MacSidebar: View {
             .task(id: smartActivationKey) {
                 guard smartAvailable && smartEnabled else {
                     smartListFeed?.deactivate()
+                    orderBox.smartInput = nil
+                    orderBox.smartSections = []
+                    orderBox.smartPreviews = [:]
+                    orderBox.smartDefaults = []
                     if !smartAvailable { smartListFeed = nil }
                     return
                 }
@@ -121,6 +150,11 @@ struct MacSidebar: View {
                     activeFeed = created
                 }
                 await activeFeed.activate(appModel: appModel)
+            }
+            .onChange(of: smartEnabled) { _, enabled in
+                if !enabled {
+                    orderBox.smartOrder.reset()
+                }
             }
             .task {
                   feed.listStore.refreshCalendar()
@@ -202,21 +236,13 @@ struct MacSidebar: View {
                 projectFilter.removeAll()
                 sectionExpansion.resetAll()
                 selectedKeys.removeAll()
+                orderBox.smartOrder.reset()
             }
             .background {
                 MacSidebarFocusBridge(
                     selectedKeys: $selectedKeys,
-                    visibleKeys: { orderBox.liveVisibleKeys.isEmpty ? visibleKeys : orderBox.liveVisibleKeys }
+                    visibleKeys: { visibleKeys }
                 )
-            }
-            .onChange(of: visibleKeys) { _, _ in
-                let next = keepingCurrentSession(selectedKeys)
-                if selectedKeys != next { selectedKeys = next }
-            }
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                if feed.isLoading && sessions.isEmpty || (feed.loadError != nil && sessions.isEmpty) {
-                    sidebarFooter
-                }
             }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -229,18 +255,58 @@ struct MacSidebar: View {
             }
     }
 
+    private var detailOwnsConnectionRecovery: Bool {
+        !workspace.hasDrawnPanes && !appModel.isConnected(to: feed.host)
+    }
+
     @ViewBuilder
     private var content: some View {
         if feed.isLoading && sessions.isEmpty {
-            ProgressView().interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let error = feed.loadError, sessions.isEmpty {
-            ContentUnavailableView {
-                Label("sessions.load_failed.title", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(verbatim: error)
-            } actions: {
-                Button("action.retry") { Task { await feed.reconnect() } }
+            VStack(spacing: 0) {
+                MacSidebarHeaderContainer { Color.clear.frame(height: 0) }
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider().opacity(0.45)
+                sidebarFooter
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let error = feed.loadError, sessions.isEmpty {
+            VStack(spacing: 0) {
+                MacSidebarHeaderContainer { Color.clear.frame(height: 0) }
+                if detailOwnsConnectionRecovery {
+                    Text("mac.sidebar.no_cached_sessions")
+                        .interfaceFont(.subheadline)
+                        .foregroundStyle(Palette.inkTertiary)
+                        .multilineTextAlignment(.center)
+                        .interfacePadding(.horizontal, Space.lg)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView {
+                        Label("sessions.load_failed.title", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(verbatim: error)
+                    } actions: {
+                        Button("action.retry") { Task { await feed.reconnect() } }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                Divider().opacity(0.45)
+                sidebarFooter
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !appModel.isConnected(to: feed.host) && sessions.isEmpty && detailOwnsConnectionRecovery {
+            VStack(spacing: 0) {
+                MacSidebarHeaderContainer { Color.clear.frame(height: 0) }
+                Text("mac.sidebar.no_cached_sessions")
+                    .interfaceFont(.subheadline)
+                    .foregroundStyle(Palette.inkTertiary)
+                    .multilineTextAlignment(.center)
+                    .interfacePadding(.horizontal, Space.lg)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider().opacity(0.45)
+                sidebarFooter
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             list
         }
@@ -278,6 +344,21 @@ struct MacSidebar: View {
             HStack(spacing: Space.sm * interfaceScale) {
                 MachineSwitcher(onPair: onPair)
                 Spacer(minLength: 0)
+                if !MacHostCommand.isSandboxed {
+                    Button {
+                        commands.pairDeviceRequest += 1
+                    } label: {
+                        Image(systemName: "qrcode")
+                            .interfaceFont(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 28 * interfaceScale, height: 28 * interfaceScale)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .fixedSize()
+                    .help(Text("mac.pair_device.menu"))
+                    .accessibilityLabel(Text("mac.pair_device.menu"))
+                }
                 Button {
                     commands.openSettings()
                 } label: {
@@ -298,7 +379,7 @@ struct MacSidebar: View {
         .interfacePadding(.vertical, 12)
     }
 
-    private var sidebarLayout: DesktopLayout {
+    var sidebarLayout: DesktopLayout {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-CorralInspectSidebar") {
             let keys = Array(sessions.prefix(4).map(\.key))
@@ -326,62 +407,67 @@ struct MacSidebar: View {
     private var list: some View {
         let listWidth = sessionListWidth
         let sections = sidebarSections
-        let expanded = Set(sections.filter { expansion(for: $0).wrappedValue }.map(\.id))
-        let visible = orderBox.projection.visibleKeys(expanding: expanded)
+        let expanded = expandedIDs(in: sections)
+        let visible = visibleKeys(in: sections, expanded: expanded)
+        let descriptors = dockDescriptors(for: sections, expanded: expanded)
+        let batchSelectedKeys = selectedKeys.count > 1 ? selectedKeys : []
         let _ = {
             orderBox.liveVisibleKeys = visible
             orderBox.liveSelectedKeys = selectedKeys
+            hoverPreview.hostIDProvider = { feed.host.hostID }
+            hoverPreview.clientProvider = { appModel.client }
         }()
         return ScrollViewReader { proxy in
         VStack(spacing: 0) {
-        MacSidebarHeaderContainer {
-            VStack(spacing: Space.sm * interfaceScale) {
-                MacSidebarSearchField(
-                    text: Binding(get: { filter }, set: updateFilter),
-                    prompt: String(localized: "mac.sidebar.filter"),
-                    onSubmit: {
-                        let candidate = selectedKeys.first(where: { visible.contains($0) }) ?? visible.first
-                        guard let key = candidate else { return }
-                        selectedKeys = [key]
-                        workspace.open(key, sessions: sessions, takeKeys: true)
-                    }
-                )
-                .frame(height: 28 * interfaceScale)
-                MacSidebarFilters(
-                    sessions: sessions,
-                    quickFilter: $quickFilter,
-                    runtimes: $runtimeFilter,
-                    projects: $projectFilter,
-                    hostRuntimes: effectiveHostRuntimes,
-                    smartAvailable: smartAvailable,
-                    smartEnabled: $smartEnabled,
-                    smartCount: smartListFeed?.snapshot?.groups.count ?? 0,
-                    smartRefreshing: smartListFeed?.isRefreshing ?? false,
-                    onSmartRefresh: {
-                        Task { await smartListFeed?.manualRefresh(force: true) }
-                    }
-                )
-                .id(feed.host.id)
+        MacSidebarHeaderBar(
+            hostID: feed.host.id,
+            windowRevision: feed.listStore.windowRevision,
+            metadataEpoch: feed.listStore.metadataEpoch,
+            sessions: sessions,
+            filter: filter,
+            quickFilter: quickFilter,
+            runtimeFilter: runtimeFilter,
+            projectFilter: projectFilter,
+            hostRuntimes: effectiveHostRuntimes,
+            smartAvailable: smartAvailable,
+            smartEnabled: smartEnabled,
+            smartCount: smartListFeed?.snapshot?.groups.count ?? 0,
+            smartRefreshing: smartListFeed?.isRefreshing ?? false,
+            interfaceScale: interfaceScale,
+            filterBinding: Binding(get: { filter }, set: updateFilter),
+            quickFilterBinding: $quickFilter,
+            runtimeFilterBinding: $runtimeFilter,
+            projectFilterBinding: $projectFilter,
+            smartEnabledBinding: $smartEnabled,
+            onSubmit: {
+                let liveVisible = orderBox.liveVisibleKeys
+                let liveSelected = orderBox.liveSelectedKeys
+                let candidate = liveSelected.first(where: { liveVisible.contains($0) }) ?? liveVisible.first
+                guard let key = candidate else { return }
+                selectedKeys = [key]
+                workspace.open(key, sessions: feed.listStore.windowSessions, takeKeys: true)
             }
-            .interfacePadding(.horizontal, Space.md)
-            .interfacePadding(.top, 4)
-            .interfacePadding(.bottom, 8)
-        }
+        )
+        .equatable()
         Divider()
             .opacity(0.55)
-        if isSmartModeActive, let smartFeed = smartListFeed, smartFeed.errorMessage != nil {
-            smartStatusBanner(feed: smartFeed)
-        }
         List(selection: selectionBinding(for: sections, expanded: expanded)) {
             ForEach(sections) { section in
                 let displayItems = visibleItems(for: section)
                 let hiddenCount = section.items.count - displayItems.count
                 let isShowingAll = expandedSmartGroupFullIDs.contains(section.id)
-                Section(isExpanded: expansion(for: section, in: sections)) {
+                Section(isExpanded: expansion(for: section)) {
                     ForEach(displayItems, id: \.session.key) { item in
                         itemView(item)
                     }
-                    if case .smartGroup = section.kind, section.items.count > Self.smartGroupPreviewLimit, !hasActiveScope, (hiddenCount > 0 || isShowingAll) {
+                    if hasPreviewControl(section, displayed: displayItems.count) {
+                        let hiddenMarker = isShowingAll
+                            ? nil
+                            : SessionPresentation.smartGroupHiddenStatusMarker(
+                                section.items,
+                                previewLimit: Self.smartGroupPreviewLimit,
+                                session: \.session
+                            )
                         HStack(spacing: 4 * interfaceScale) {
                             Image(systemName: isShowingAll ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 9 * interfaceScale, weight: .semibold))
@@ -389,6 +475,12 @@ struct MacSidebar: View {
                                 Text("sessions.smart.show_less")
                             } else {
                                 Text(String(format: String(localized: "sessions.smart.show_more"), hiddenCount))
+                                if let hiddenMarker {
+                                    Circle()
+                                        .fill(Palette.statusDotColor(for: hiddenMarker))
+                                        .frame(width: 6 * interfaceScale, height: 6 * interfaceScale)
+                                        .accessibilityLabel(Text(Palette.statusDotLabel(for: hiddenMarker)))
+                                }
                             }
                         }
                         .font(.system(size: 11 * interfaceScale, weight: .medium))
@@ -412,95 +504,74 @@ struct MacSidebar: View {
                         count: section.items.count,
                         interfaceScale: interfaceScale,
                         style: headerStyle(for: section),
+                        statusMarker: section.headerStatusDot(
+                            surface: .inline(isExpanded: expanded.contains(section.id))
+                        ),
                         separatorListWidth: isSmartModeActive && section.id != sections.first?.id ? listWidth : nil,
                         action: { toggleSection(section) }
                     )
                     .help(sectionHelp(for: section))
-                    .contextMenu {
-                        if isSmartModeActive {
-                            Button("sessions.smart.refresh") {
-                                Task { await smartListFeed?.manualRefresh(force: true) }
-                            }
-                        }
-                    }
                     .accessibilityIdentifier("corral.date-section.\(section.id)")
                 }
             }
         }
         .listStyle(.sidebar)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-            sessionListWidth = width
+            if abs(sessionListWidth - width) >= 0.5 {
+                sessionListWidth = width
+            }
         }
         .onDisappear {
             hoverPreview.tearDown()
             smartListFeed?.deactivate()
         }
+        .onChange(of: visible) { _, _ in
+            let next = keepingCurrentSession(selectedKeys)
+            if selectedKeys != next { selectedKeys = next }
+        }
         .background(
-            MacSidebarSectionDockBridge(
+            MacSidebarDockBridgeObserver(
+                feed: feed,
                 state: sectionDock,
-                descriptors: sections.map {
-                    let displayed = visibleItems(for: $0)
-                    return .init(
-                        id: $0.id,
-                        isPinned: $0.kind == .pinned,
-                        isToday: $0.kind == .bucket(.today),
-                        isExpanded: expanded.contains($0.id),
-                        itemCount: $0.items.count,
-                        displayItemKeys: displayed.map(\.session.key)
-                    )
-                },
-                rowHeight: MacSidebarSectionDockStack.baseRowHeight * interfaceScale,
-                focusedSessionKey: focusedSession?.key,
-                hasFocusedSession: focusedSession != nil
+                descriptors: descriptors,
+                rowHeight: MacSidebarSectionDockStack.baseRowHeight * interfaceScale
             )
         )
         .overlay(alignment: .top) {
-            VStack(spacing: 0) {
-                MacSidebarSectionDockStack(
-                    edge: .top,
-                    sections: dockedSections(for: sectionDock.topIDs, from: sections),
-                    title: title(for:),
-                    interfaceScale: interfaceScale,
-                    onJump: jumpToSection(_:)
-                )
-                if let active = focusedSession, sectionDock.focusedVisibility == .above {
-                    MacSidebarLocatePill(
-                        session: active,
-                        visibility: .above,
-                        interfaceScale: interfaceScale,
-                        action: locateCurrentSession
-                    )
-                    .padding(.top, 8 * interfaceScale)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-            }
-            .animation(MacMotion.state, value: sectionDock.focusedVisibility)
+            MacSidebarTopDockOverlay(
+                feed: feed,
+                sectionDock: sectionDock,
+                sections: sections,
+                interfaceScale: interfaceScale,
+                title: title(for:),
+                onJump: jumpToSection(_:),
+                onLocate: locateCurrentSession
+            )
         }
         .overlay(alignment: .bottom) {
-            VStack(spacing: 0) {
-                if let active = focusedSession,
-                   sectionDock.focusedVisibility == .below || sectionDock.focusedVisibility == .hidden {
-                    MacSidebarLocatePill(
-                        session: active,
-                        visibility: sectionDock.focusedVisibility,
-                        interfaceScale: interfaceScale,
-                        action: locateCurrentSession
-                    )
-                    .padding(.bottom, 10 * interfaceScale)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-                MacSidebarSectionDockStack(
-                    edge: .bottom,
-                    sections: dockedSections(for: sectionDock.bottomIDs, from: sections),
-                    title: title(for:),
-                    interfaceScale: interfaceScale,
-                    onJump: jumpToSection(_:)
-                )
-            }
-            .animation(MacMotion.state, value: sectionDock.focusedVisibility)
+            MacSidebarBottomDockOverlay(
+                feed: feed,
+                sectionDock: sectionDock,
+                sections: sections,
+                interfaceScale: interfaceScale,
+                title: title(for:),
+                onJump: jumpToSection(_:),
+                onLocate: locateCurrentSession
+            )
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            sidebarFooter
+            MacSidebarFooterBar(
+                batchSelectedKeys: batchSelectedKeys,
+                metadataEpoch: batchSelectedKeys.count > 1 ? feed.listStore.metadataEpoch : 0,
+                isBatchRunning: workspace.batch.isRunning,
+                batchCompleted: workspace.batch.completed,
+                batchTotal: workspace.batch.total,
+                interfaceScale: interfaceScale,
+                batchMenu: { AnyView(sessionMenu(orderedSessions(for: batchSelectedKeys))) },
+                onClearBatch: clearBatchSelection,
+                onPair: onPair
+            )
+            .equatable()
         }
         .overlay {
             if sections.isEmpty && hasActiveScope {
@@ -642,7 +713,7 @@ struct MacSidebar: View {
 
         let targetSections = sidebarSections
         if let section = targetSections.first(where: { $0.items.contains { $0.session.key == key } }) {
-            if !expansion(for: section, in: targetSections).wrappedValue {
+            if !expansion(for: section).wrappedValue {
                 sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
                 needsLayoutTick = true
             }
@@ -667,91 +738,26 @@ struct MacSidebar: View {
         }
     }
 
-    #if DEBUG
-    /// Drives the real sidebar binding and host metadata search without pointer
-    /// input. The expected session must start outside the ordinary host window
-    /// to reproduce the owner-reported miss; the report keeps that distinction.
-    private func inspectSidebarSearch() async {
-        let environment = ProcessInfo.processInfo.environment
-        guard let output = environment["CORRAL_INSPECTION_SIDEBAR_SEARCH_OUTPUT"],
-              let query = environment["CORRAL_INSPECTION_SEARCH"],
-              let expected = environment["CORRAL_INSPECTION_SESSION_KEY"] else { return }
-        for _ in 0..<100 where sessions.isEmpty {
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        let original = filter
-        let originalExpansion = sectionExpansion
-        let outsideInitialWindow = !sessions.contains { $0.key == expected }
-        updateFilter(query)
-        var found = false
-        for _ in 0..<100 {
-            if filteredSessions.contains(where: { $0.key == expected }) {
-                found = true
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        // Search deliberately does not auto-expand date groups in production.
-        // Expand only this inspection's target section so the capture proves
-        // the mounted row as well as the model hit.
-        let targetSection = sidebarSections.first { $0.items.contains { $0.session.key == expected } }
-        if let targetSection { sectionExpansion.setExpanded(true, for: targetSection.id, hasActiveScope: true) }
-        let rowVisible = visibleKeys.contains(expected)
-        let report: [String: Any] = [
-            "query": query,
-            "expected": expected,
-            "outsideInitialWindow": outsideInitialWindow,
-            "found": found,
-            "rowVisible": rowVisible,
-            "section": targetSection?.id ?? "",
-            "matchingKeys": filteredSessions.map(\.key),
-            "passed": outsideInitialWindow && found && rowVisible,
-        ]
-        let url = URL(fileURLWithPath: output)
-        try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
-            .write(to: url, options: .atomic)
-        // Leave the result mounted for a fresh window capture. The harness
-        // creates this sentinel after capture; filter state is then restored.
-        for _ in 0..<300 {
-            if FileManager.default.fileExists(atPath: output + ".capture-done") { break }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        updateFilter(original)
-        sectionExpansion = originalExpansion
-    }
-
-    private func recordNavigationReveal(_ key: String) {
-        func marker(_ view: NSView) -> NativeSidebarSelection.SelectionAppearanceView? {
-            if let found = view as? NativeSidebarSelection.SelectionAppearanceView, found.debugKey == key {
-                return found
-            }
-            return view.subviews.lazy.compactMap(marker).first
-        }
-        let root = NSApp.windows.first(where: { $0.title == "Corral" })?.contentView
-        let state = root.flatMap(marker)?.debugRowState()
-        workspace.navigation.host.inspectionSidebarKey = key
-        workspace.navigation.host.inspectionSidebar = [
-            "membership": sessions.contains { $0.key == key },
-            "expanded": visibleKeys.contains(key),
-            "selected": selectedKeys == [key],
-            "nativeSelected": state?.selected == true,
-            "rowVisible": state?.visible == true,
-            "conflictingFiltersCleared": filter.isEmpty && quickFilter == .all,
-        ]
-    }
-    #endif
 
     /// Titles, previews, timestamps and attention update in place. Selection
     /// and disclosure state are owned outside the native list lifetime.
-    private enum StructureEntry: Hashable {
+    enum StructureBuild: Equatable {
+        case date(Int)
+        case smart(Int)
+    }
+
+    enum StructureEntry: Hashable {
         case section(String)
         case session(String)
+        case previewControl(String)
     }
 
     private func listStructure(_ sections: [DesktopSidebarProjection.Section],
                                expanded: Set<String>? = nil) -> [StructureEntry] {
-        let expandedIDs = expanded ?? Set(sections.filter { expansion(for: $0).wrappedValue }.map(\.id))
-        if orderBox.cachedStructureBuild == orderBox.projection.buildCount,
+        let expandedIDs = expanded ?? self.expandedIDs(in: sections)
+        let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
+        if orderBox.cachedStructureBuild == build,
+           orderBox.cachedFullGroups == expandedSmartGroupFullIDs,
            orderBox.cachedStructureExpanded == expandedIDs {
             return orderBox.cachedStructure
         }
@@ -760,12 +766,15 @@ struct MacSidebar: View {
         for section in sections {
             entries.append(.section(section.id))
             if expandedIDs.contains(section.id) {
-                for item in section.items {
-                    entries.append(.session(item.session.key))
+                let displayed = visibleItems(for: section)
+                for item in displayed { entries.append(.session(item.session.key)) }
+                if hasPreviewControl(section, displayed: displayed.count) {
+                    entries.append(.previewControl(section.id))
                 }
             }
         }
-        orderBox.cachedStructureBuild = orderBox.projection.buildCount
+        orderBox.cachedStructureBuild = build
+        orderBox.cachedFullGroups = expandedSmartGroupFullIDs
         orderBox.cachedStructureExpanded = expandedIDs
         orderBox.cachedStructure = entries
         return entries
@@ -781,8 +790,6 @@ struct MacSidebar: View {
         let isRowSelected = selectedKeys.contains(session.key)
         let box = orderBox
         let attachedWorkflow = workflowFeed?.primaryWorkflow(forSessionRef: session.key)
-        hoverPreview.hostIDProvider = { feed.host.hostID }
-        hoverPreview.clientProvider = { appModel.client }
         let hoverItem = MacSessionHoverItem(
             session: session,
             attachedWorkflow: attachedWorkflow,
@@ -853,11 +860,11 @@ struct MacSidebar: View {
     // MARK: - Menus
 
     @ViewBuilder
-    private func sessionMenu(_ targets: [SessionSummary]) -> some View {
+    func sessionMenu(_ targets: [SessionSummary]) -> some View {
         if targets.count == 1, let session = targets.first {
-            MacSessionMenuItems(session: session)
+            MacSessionMenuItems(session: session, allowPin: !isSmartModeActive)
         } else if targets.count > 1 {
-            MacBatchSessionMenuItems(targets: targets, canMutate: canCreate) { action, items in
+            MacBatchSessionMenuItems(targets: targets, canMutate: canCreate, allowPin: !isSmartModeActive) { action, items in
                 perform(action, on: items)
             }
         }
@@ -872,23 +879,89 @@ struct MacSidebar: View {
 
     // MARK: - Selection and expansion
 
-    private var sidebarSections: [DesktopSidebarProjection.Section] {
+    var sidebarSections: [DesktopSidebarProjection.Section] {
         if isSmartModeActive {
+            let store = feed.listStore
+            let input = SmartInput(
+                hostID: feed.host.hostID, store: ObjectIdentifier(store),
+                windowRevision: store.windowRevision, metadataEpoch: store.metadataEpoch,
+                installed: store.installedRuntimeIDs, snapshot: smartListFeed?.snapshot,
+                layout: sidebarLayout, runtimes: runtimeFilter, projects: projectFilter,
+                hasScope: hasActiveScope
+            )
+            let now = Date().timeIntervalSince1970
+            if orderBox.smartInput == input,
+               now >= orderBox.smartValidFrom, now <= orderBox.smartValidThrough {
+                return orderBox.smartSections
+            }
             let scoped = SessionListFiltering.apply(
-                sessions: sessions,
-                runtimes: runtimeFilter,
-                projects: projectFilter
+                sessions: sessions, runtimes: input.runtimes, projects: input.projects
             )
-            return DesktopSidebarProjection.smartSections(
-                snapshot: smartListFeed?.snapshot,
+            orderBox.smartBuilds += 1
+            let raw = DesktopSidebarProjection.smartSections(
+                snapshot: input.snapshot,
                 sessions: scoped,
-                layout: sidebarLayout,
-                allowEmbeddedFallback: !hasActiveScope,
-                installedRuntimeIDs: feed.listStore.installedRuntimeIDs,
-                isDeleted: { feed.listStore.isDeleted($0) },
-                resolveKey: { feed.listStore.resolvedKey($0) }
+                layout: input.layout,
+                allowEmbeddedFallback: !input.hasScope,
+                installedRuntimeIDs: input.installed,
+                isDeleted: store.isDeleted,
+                resolveKey: store.resolvedKey
             )
+            let sections = orderBox.smartOrder.stabilize(
+                hostID: feed.host.hostID,
+                sections: raw,
+                hasSnapshot: input.snapshot != nil,
+                resolveKey: store.resolvedKey,
+                sectionID: \.id,
+                isMovableGroup: { section in
+                    switch section.kind {
+                    case .smartGroup, .smartFallback: true
+                    default: false
+                    }
+                },
+                sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+                items: \.items,
+                itemKey: \.session.key,
+                itemTime: \.session.mtime,
+                rebuildSection: { section, items in
+                    DesktopSidebarProjection.Section(kind: section.kind, items: items)
+                }
+            )
+            // The optimistic live-session staging rule also changes with time,
+            // even without a new snapshot, window revision or alias event.
+            let window = SessionListStore.Section.optimisticStagingRecencyWindow
+            orderBox.smartValidFrom = now
+            orderBox.smartValidThrough = scoped.lazy.filter(\.live).map { $0.mtime + window }
+                .filter { $0 >= now }.min() ?? .infinity
+            orderBox.smartInput = input
+            orderBox.smartSections = sections
+            orderBox.smartDefaults.removeAll(keepingCapacity: true)
+            orderBox.smartPreviews.removeAll(keepingCapacity: true)
+            let ids = sections.compactMap { section -> String? in
+                switch section.kind {
+                case .smartGroup, .smartFallback: section.id
+                default: nil
+                }
+            }
+            for section in sections {
+                switch section.kind {
+                case .smartGroup, .smartFallback:
+                    if SessionPresentation.defaultSmartSectionExpanded(
+                        sectionID: section.id, sessions: section.items.lazy.map(\.session),
+                        orderedSmartSectionIDs: ids, defaultExpandedCount: Self.smartDefaultExpandedGroupCount
+                    ) { orderBox.smartDefaults.insert(section.id) }
+                default: break
+                }
+                if case .smartGroup = section.kind, !input.hasScope,
+                   section.items.count > Self.smartGroupPreviewLimit {
+                    orderBox.smartPreviews[section.id] = SessionPresentation.smartGroupPreviewItems(
+                        section.items, previewLimit: Self.smartGroupPreviewLimit, session: \.session
+                    )
+                }
+            }
+            return sections
         }
+        orderBox.order.reconcileAliases(resolveKey: feed.listStore.resolvedKey)
         return orderBox.projection.sections(
             hostID: feed.host.hostID,
             sessions: filteredSessions,
@@ -901,26 +974,70 @@ struct MacSidebar: View {
         )
     }
 
-    private var visibleKeys: Set<String> {
+    private func expandedIDs(in sections: [DesktopSidebarProjection.Section]) -> Set<String> {
+        Set(sections.compactMap { expansion(for: $0).wrappedValue ? $0.id : nil })
+    }
+
+    var visibleKeys: Set<String> {
         let sections = sidebarSections
-        let expanded = Set(sections.filter { expansion(for: $0).wrappedValue }.map(\.id))
-        if isSmartModeActive {
-            return Set(sections.filter { expanded.contains($0.id) }.flatMap(\.items).map(\.session.key))
-        }
-        if orderBox.cachedVisibleBuild == orderBox.projection.buildCount,
+        return visibleKeys(in: sections, expanded: expandedIDs(in: sections))
+    }
+
+    private func visibleKeys(in sections: [DesktopSidebarProjection.Section], expanded: Set<String>) -> Set<String> {
+        let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
+        if orderBox.cachedVisibleBuild == build,
+           orderBox.cachedVisibleFullGroups == expandedSmartGroupFullIDs,
            orderBox.cachedVisibleExpanded == expanded {
             return orderBox.cachedVisibleKeys
         }
-        let keys = orderBox.projection.visibleKeys(expanding: expanded)
-        orderBox.cachedVisibleBuild = orderBox.projection.buildCount
+        let keys: Set<String>
+        if isSmartModeActive {
+            var set = Set<String>()
+            for section in sections where expanded.contains(section.id) {
+                set.formUnion(visibleItems(for: section).lazy.map(\.session.key))
+            }
+            keys = set
+        } else {
+            keys = orderBox.projection.visibleKeys(expanding: expanded)
+        }
+        orderBox.cachedVisibleBuild = build
+        orderBox.cachedVisibleFullGroups = expandedSmartGroupFullIDs
         orderBox.cachedVisibleExpanded = expanded
         orderBox.cachedVisibleKeys = keys
         return keys
     }
 
+    private func dockDescriptors(
+        for sections: [DesktopSidebarProjection.Section],
+        expanded: Set<String>
+    ) -> [MacSidebarSectionDockBridge.SectionDescriptor] {
+        let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
+        if orderBox.cachedDescriptorsBuild == build,
+           orderBox.cachedDescriptorsFullGroups == expandedSmartGroupFullIDs,
+           orderBox.cachedDescriptorsExpanded == expanded {
+            return orderBox.cachedDescriptors
+        }
+        let built: [MacSidebarSectionDockBridge.SectionDescriptor] = sections.map {
+            let displayed = visibleItems(for: $0)
+            return .init(
+                id: $0.id,
+                isPinned: $0.kind == .pinned,
+                isToday: $0.kind == .bucket(.today),
+                isExpanded: expanded.contains($0.id),
+                hasPreviewControl: hasPreviewControl($0, displayed: displayed.count),
+                displayItemKeys: displayed.map(\.session.key)
+            )
+        }
+        orderBox.cachedDescriptorsBuild = build
+        orderBox.cachedDescriptorsFullGroups = expandedSmartGroupFullIDs
+        orderBox.cachedDescriptorsExpanded = expanded
+        orderBox.cachedDescriptors = built
+        return built
+    }
+
     private var selectedSessions: [SessionSummary] { orderedSessions(for: selectedKeys) }
 
-    private func orderedSessions(for keys: Set<String>) -> [SessionSummary] {
+    func orderedSessions(for keys: Set<String>) -> [SessionSummary] {
         sidebarSections.flatMap(\.items).map(\.session).filter { keys.contains($0.key) }
     }
 
@@ -931,7 +1048,7 @@ struct MacSidebar: View {
         return [key]
     }
 
-    private func clearBatchSelection() {
+    func clearBatchSelection() {
         selectedKeys = keepingCurrentSession([])
     }
 
@@ -952,6 +1069,19 @@ struct MacSidebar: View {
                 guard !NativeSidebarSelection.isReconcilingSelection,
                       structure == listStructure(sidebarSections) else { return }
                 if pendingRevealSerial != nil, keys != Set(workspace.navigation.host.revealKey.map { [$0] } ?? []) { return }
+                // Only pointer gestures inside the sidebar list or keyboard navigation
+                // while the sidebar list holds first responder may change selection or
+                // switch the active pane; AppKit structural diff callbacks while typing
+                // in the composer or receiving background snapshots must reconcile back.
+                guard NativeSidebarSelection.isUserInitiatedSidebarInteraction() else {
+                    let reconciled = keepingCurrentSession([])
+                    if selectedKeys != reconciled {
+                        selectedKeys = reconciled
+                        orderBox.liveSelectedKeys = reconciled
+                    }
+                    NativeSidebarSelection.reconcileAllSelections(singleSelection: reconciled.count <= 1)
+                    return
+                }
                 let requested = keys.intersection(visibleKeys)
                 guard !requested.isEmpty else {
                     clearBatchSelection()
@@ -984,17 +1114,8 @@ struct MacSidebar: View {
         )
     }
 
-    private func toggleSection(_ section: DesktopSidebarProjection.Section) {
+    func toggleSection(_ section: DesktopSidebarProjection.Section) {
         expansion(for: section).wrappedValue.toggle()
-    }
-
-    private func dockedSections(
-        for ids: [String],
-        from sections: [DesktopSidebarProjection.Section]
-    ) -> [DesktopSidebarProjection.Section] {
-        guard !ids.isEmpty else { return [] }
-        let byID = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, $0) })
-        return ids.compactMap { byID[$0] }
     }
 
     private func jumpToSection(_ section: DesktopSidebarProjection.Section) {
@@ -1009,51 +1130,33 @@ struct MacSidebar: View {
         }
     }
 
-    private func visibleItems(for section: DesktopSidebarProjection.Section) -> [DesktopSidebarProjection.Item] {
+    func visibleItems(for section: DesktopSidebarProjection.Section) -> [DesktopSidebarProjection.Item] {
         guard case .smartGroup = section.kind,
               !hasActiveScope,
               !expandedSmartGroupFullIDs.contains(section.id),
               section.items.count > Self.smartGroupPreviewLimit else {
             return section.items
         }
-        return SessionPresentation.smartGroupPreviewItems(
-            section.items,
-            previewLimit: Self.smartGroupPreviewLimit,
-            session: \.session
-        )
+        return orderBox.smartPreviews[section.id] ?? section.items
+    }
+
+    private func hasPreviewControl(_ section: DesktopSidebarProjection.Section, displayed: Int) -> Bool {
+        guard case .smartGroup = section.kind, !hasActiveScope,
+              section.items.count > Self.smartGroupPreviewLimit else { return false }
+        return displayed < section.items.count || expandedSmartGroupFullIDs.contains(section.id)
     }
 
     private func headerStyle(for section: DesktopSidebarProjection.Section) -> MacSidebarSectionHeaderContent.HeaderStyle {
         MacSidebarSectionDockStack.headerStyle(for: section.kind)
     }
 
-    private func expansion(
-        for section: DesktopSidebarProjection.Section,
-        in allSections: [DesktopSidebarProjection.Section]? = nil
-    ) -> Binding<Bool> {
+    func expansion(for section: DesktopSidebarProjection.Section) -> Binding<Bool> {
         let defaultExpanded: Bool
         switch section.kind {
         case .pinned, .bucket(.today), .smartStagingNew, .smartPinnedActive:
             defaultExpanded = true
         case .smartGroup, .smartFallback:
-            if section.items.contains(where: { SessionPresentation.hasStatusDot(for: $0.session) }) {
-                defaultExpanded = true
-            } else {
-                let pool = allSections ?? sidebarSections
-                let smartGroupIDs = pool.compactMap { s -> String? in
-                    switch s.kind {
-                    case .smartGroup, .smartFallback: return s.id
-                    default: return nil
-                    }
-                }
-                if smartGroupIDs.count <= 1 {
-                    defaultExpanded = true
-                } else if let idx = smartGroupIDs.firstIndex(of: section.id) {
-                    defaultExpanded = idx < Self.smartDefaultExpandedGroupCount
-                } else {
-                    defaultExpanded = true
-                }
-            }
+            defaultExpanded = orderBox.smartDefaults.contains(section.id)
         case .bucket:
             defaultExpanded = false
         }
@@ -1089,45 +1192,6 @@ struct MacSidebar: View {
         }
     }
 
-    @ViewBuilder
-    private func smartStatusBanner(feed smartFeed: HostSmartListFeed) -> some View {
-        HStack(spacing: 6 * interfaceScale) {
-            if smartFeed.isLoading || smartFeed.isRefreshing {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.75)
-                let snap = smartFeed.snapshot
-                if snap == nil || snap?.groups.isEmpty == true {
-                    Text("sessions.smart.organizing_initial")
-                } else if let pendingCount = snap?.stagingNew.count, pendingCount > 0 {
-                    Text(String(format: String(localized: "sessions.smart.organizing_new"), pendingCount))
-                } else {
-                    Text("sessions.smart.refreshing")
-                }
-                Spacer(minLength: 4)
-            } else if smartFeed.errorMessage != nil {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 10.5 * interfaceScale, weight: .medium))
-                    .foregroundStyle(Palette.inkSecondary)
-                Text("sessions.smart.update_failed")
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button("action.retry") {
-                    Task { await smartFeed.manualRefresh(force: true) }
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Palette.accent)
-            }
-        }
-        .font(.system(size: 11 * interfaceScale, weight: .medium))
-        .foregroundStyle(Palette.inkSecondary)
-        .padding(.horizontal, Space.md * interfaceScale)
-        .padding(.vertical, 5 * interfaceScale)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Palette.accent.opacity(0.06))
-        Divider().opacity(0.35)
-    }
-
     private func sectionHelp(for section: DesktopSidebarProjection.Section) -> String {
         if case .smartGroup(_, _, let desc) = section.kind { return desc }
         return ""
@@ -1137,483 +1201,272 @@ struct MacSidebar: View {
         appModel.isConnected(to: feed.host) && !SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
     }
 
-    #if DEBUG
-    /// Exercise the mounted native List without posting pointer/key events.
-    /// Reuses the restored pane and changes no session/group membership.
-    private func inspectPaneSelection() async {
-        func descendants(_ view: NSView) -> [NSView] {
-            view.subviews.flatMap { [$0] + descendants($0) }
-        }
-        func mountedOutline() -> NSOutlineView? {
-            NSApp.windows.compactMap(\.contentView).flatMap(descendants)
-                .compactMap { $0 as? NSOutlineView }.first { $0.window != nil }
-        }
-        func markers(in outline: NSOutlineView) -> [NativeSidebarSelection.SelectionAppearanceView] {
-            descendants(outline).compactMap { $0 as? NativeSidebarSelection.SelectionAppearanceView }
-        }
-        func mountedRows() -> [(key: String, row: Int, selected: Bool)] {
-            guard let table = mountedOutline() else { return [] }
-            let visible = visibleKeys
-            return markers(in: table).compactMap { marker in
-                guard let key = marker.debugKey, visible.contains(key),
-                      let state = marker.debugRowState(), state.visible else { return nil }
-                return (key, state.row, state.selected)
-            }
-        }
-        for _ in 0..<100 {
-            if mountedRows().count >= 2 { break }
-            try? await Task.sleep(for: .milliseconds(200))
-        }
-        let mountedKeys = mountedRows().map(\.key)
-        guard let outline = mountedOutline(), mountedKeys.count >= 2,
-              let key = workspace.focusedKey.flatMap({ mountedKeys.contains($0) ? $0 : nil })
-                ?? mountedKeys.first else { return }
-        let original = selectedKeys
-        let originalPanes = workspace.paneKeys, originalFocus = workspace.focusedKey
-        defer {
-            workspace.inspectionRestoreWorkspace(keys: originalPanes, focus: originalFocus)
-            selectedKeys = original.intersection(visibleKeys)
-        }
-        // Local restoration avoids any layout write or new assistant launch.
-        workspace.restorePanes([key])
-        try? await Task.sleep(for: .milliseconds(350))
-        func nativeKeys() -> Set<String> {
-            Set(mountedRows().filter(\.selected).map(\.key))
-        }
-        func settleSelection() async {
-            for _ in 0..<50 {
-                if selectedKeys == [key], nativeKeys() == [key] { return }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-        }
-        let availableRows = mountedRows()
-        let pair = Set([key, availableRows.first(where: { $0.key != key })?.key].compactMap { $0 })
-        let rowIndexes = IndexSet(availableRows.filter { pair.contains($0.key) }.map(\.row))
-        mountedOutline()?.selectRowIndexes(rowIndexes, byExtendingSelection: false)
-        try? await Task.sleep(for: .milliseconds(350))
-        var checks = ["nativeBatchPreservesPane": selectedKeys.count >= 2 && workspace.focusedKey == key]
-        let activationTargets = mountedOutline().map { table in
-            markers(in: table).compactMap { $0.debugAcceptsActivationClick(in: table) }
-        } ?? []
-        checks["mountedSessionCellsAcceptActivationClick"] = activationTargets.count >= 2
-            && activationTargets.allSatisfy { $0 }
-        workspace.focus(key)
-        await settleSelection()
-        checks["reactivationClearsBatch"] = selectedKeys == [key] && nativeKeys() == [key]
-        let batchResult: [String: Any] = ["selected": selectedKeys.sorted(), "native": nativeKeys().sorted(),
-                                          "outlineReplaced": mountedOutline() !== outline,
-                                          "focused": workspace.focusedKey ?? "", "serial": workspace.paneFocusSerial]
-        mountedOutline()?.deselectAll(nil)
-        try? await Task.sleep(for: .milliseconds(350))
-        checks["nativeClearKeepsCurrent"] = selectedKeys == [key] && nativeKeys() == [key]
-        mountedOutline()?.selectRowIndexes(rowIndexes, byExtendingSelection: false)
-        try? await Task.sleep(for: .milliseconds(350))
-        clearBatchSelection()
-        await settleSelection()
-        checks["clearBatchKeepsCurrent"] = selectedKeys == [key] && nativeKeys() == [key]
-        workspace.focus(key)
-        await settleSelection()
-        checks["reactivationRestoresClearedRow"] = selectedKeys == [key] && nativeKeys() == [key]
-        var selectAllAvailable = false
-        if let table = mountedOutline() {
-            table.window?.makeFirstResponder(table)
-            let dispatched = NSApp.sendAction(NSSelectorFromString("selectAll:"), to: nil, from: nil)
-            try? await Task.sleep(for: .milliseconds(350))
-            selectAllAvailable = dispatched && selectedKeys.count >= 2
-            if selectAllAvailable {
-                workspace.focus(key)
-                await settleSelection()
-                checks["reactivationAfterSelectAllAction"] = selectedKeys == [key] && nativeKeys() == [key]
-            }
-        }
-        let output = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_PANE_SELECTION_OUTPUT"]
-            ?? "/tmp/corral-pane-selection.json"
-        let evidence: [String: Any] = ["checks": checks, "selected": selectedKeys.sorted(),
-                                      "focused": workspace.focusedKey ?? "", "expected": key,
-                                      "visible": visibleKeys.sorted(),
-                                      "mounted": mountedRows().map { ["key": $0.key, "row": $0.row, "selected": $0.selected] as [String: Any] },
-                                      "selectAllActionAvailable": selectAllAvailable,
-                                      "activationTargets": activationTargets.count,
-                                      "batchResult": batchResult,
-                                      "nativeSelected": nativeKeys().sorted(),
-                                      "physicalInput": "not exercised; native List selection and production workspace focus"]
-        if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: URL(fileURLWithPath: output), options: .atomic)
-        }
-        if ProcessInfo.processInfo.arguments.contains("-CorralInspectPaneSelectionHold") {
-            try? await Task.sleep(for: .seconds(8))
-        }
+}
+
+/// Isolates `workspace.focusedKey` observation for `MacSidebarSectionDockBridge`
+/// so pane switches never force a second full `MacSidebar.body` pass.
+private struct MacSidebarDockBridgeObserver: View {
+    @Environment(MacWorkspace.self) private var workspace
+    let feed: HostSessionFeed
+    let state: MacSidebarSectionDockState
+    let descriptors: [MacSidebarSectionDockBridge.SectionDescriptor]
+    let rowHeight: CGFloat
+
+    private var focusedSession: SessionSummary? {
+        guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key) else { return nil }
+        return feed.listStore.session(for: key)
     }
 
-    /// Drive real native `NSOutlineView` selection on read-only ended chat
-    /// sessions without moving the pointer, separately timing native sidebar
-    /// highlight, realized pane content, post-display stalls, and rapid-click
-    /// cold-mount coalescing.
-    private func inspectSidebarClickSwitch() async {
-        func descendants(_ view: NSView) -> [NSView] {
-            view.subviews.flatMap { [$0] + descendants($0) }
-        }
-        func mountedOutline() -> NSOutlineView? {
-            NSApp.windows.compactMap(\.contentView).flatMap(descendants)
-                .compactMap { $0 as? NSOutlineView }.first { $0.window != nil }
-        }
-        var outline: NSOutlineView?
-        for _ in 0..<100 {
-            outline = mountedOutline()
-            if outline != nil, workspace.layout.revision > 0, !sidebarSections.isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(150))
-        }
-        guard let outline else { return }
-        let originalExpansion = sectionExpansion
-        let originalSelected = selectedKeys
-        let originalPanes = workspace.paneKeys
-        let originalFocus = workspace.focusedKey
-
-        func collectCandidates() -> [(key: String, row: Int)] {
-            var rows: [(key: String, row: Int)] = []
-            var index = 0
-            for section in sidebarSections {
-                index += 1
-                if expansion(for: section).wrappedValue {
-                    for item in section.items {
-                        rows.append((item.session.key, index))
-                        index += 1
-                    }
-                }
-            }
-            return rows.filter { row in
-                guard let summary = feed.listStore.session(for: row.key) else { return false }
-                return !summary.live && !summary.hosted && summary.attention == .none
-                    && workspace.layout.group(containing: row.key) == nil
-                    && workspace.mode(for: row.key) == .chat
-                    && !workspace.paneKeys.contains(row.key)
-                    && workspace.paneSurfaces.existingEntry(for: row.key) == nil
-            }
-        }
-        var candidates = collectCandidates()
-        if candidates.count < 4 {
-            for section in sidebarSections where !expansion(for: section).wrappedValue {
-                sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
-            }
-            try? await Task.sleep(for: .milliseconds(250))
-            candidates = collectCandidates()
-        }
-        guard candidates.count >= 4 else {
-            sectionExpansion = originalExpansion
-            return
-        }
-
-        var samples: [[String: Any]] = []
-        let targets = Array(candidates.prefix(2))
-        // Cycle 0: cold native sidebar clicks; Cycles 1-2: warm native sidebar clicks.
-        for cycle in 0..<3 {
-            for target in targets {
-                try? await Task.sleep(for: .milliseconds(350))
-                guard !Task.isCancelled else { return }
-                MacSwitchPhaseTimers.reset()
-                let clock = ContinuousClock()
-                let started = clock.now
-                let stall = MainThreadStallProbe()
-                stall.begin()
-                outline.selectRowIndexes(IndexSet(integer: target.row), byExtendingSelection: false)
-                let sidebarSelectMs = MacSessionSwitchInspection.milliseconds(started.duration(to: clock.now))
-                var highlightMs = -1.0
-                var realizedMs = -1.0
-                for _ in 0..<1000 {
-                    if highlightMs < 0, selectedKeys == [target.key], outline.selectedRow == target.row {
-                        highlightMs = MacSessionSwitchInspection.milliseconds(started.duration(to: clock.now))
-                    }
-                    if workspace.focusedKey == target.key,
-                       MacSessionSwitchInspection.hasRealizedContent(
-                           workspace.paneSurfaces.existingEntry(for: target.key)?.view,
-                           store: workspace.paneSurfaces.store(for: target.key)
-                       ) {
-                        realizedMs = MacSessionSwitchInspection.milliseconds(started.duration(to: clock.now))
-                        break
-                    }
-                    try? await Task.sleep(for: .milliseconds(2))
-                }
-                try? await Task.sleep(for: .milliseconds(350))
-                var record = stall.end(splitAtMs: realizedMs >= 0 ? realizedMs : nil)
-                record["phase"] = cycle == 0 ? "cold" : "warm"
-                record["cycle"] = cycle
-                record["sidebarSelectMs"] = sidebarSelectMs
-                record["sidebarHighlightMs"] = highlightMs
-                record["realizedContentMs"] = realizedMs
-                record["hideMs"] = MacSwitchPhaseTimers.totalHideMs
-                record["revealMs"] = MacSwitchPhaseTimers.totalRevealMs
-                samples.append(record)
-            }
-        }
-
-        // Rapid cold burst: click two cold sessions back-to-back in the same turn
-        // and confirm the intermediate cold session is skipped (not mounted).
-        let burst = Array(candidates.dropFirst(2).prefix(2))
-        let burstClock = ContinuousClock()
-        let burstStart = burstClock.now
-        let burstStall = MainThreadStallProbe()
-        burstStall.begin()
-        outline.selectRowIndexes(IndexSet(integer: burst[0].row), byExtendingSelection: false)
-        outline.selectRowIndexes(IndexSet(integer: burst[1].row), byExtendingSelection: false)
-        let burstSelectMs = MacSessionSwitchInspection.milliseconds(burstStart.duration(to: burstClock.now))
-        var burstRealizedMs = -1.0
-        for _ in 0..<1000 {
-            if workspace.focusedKey == burst[1].key,
-               MacSessionSwitchInspection.hasRealizedContent(
-                   workspace.paneSurfaces.existingEntry(for: burst[1].key)?.view,
-                   store: workspace.paneSurfaces.store(for: burst[1].key)
-               ) {
-                burstRealizedMs = MacSessionSwitchInspection.milliseconds(burstStart.duration(to: burstClock.now))
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        try? await Task.sleep(for: .milliseconds(350))
-        var burstRecord = burstStall.end(splitAtMs: burstRealizedMs >= 0 ? burstRealizedMs : nil)
-        burstRecord["phase"] = "rapid-cold-burst"
-        burstRecord["sidebarSelectMs"] = burstSelectMs
-        burstRecord["realizedContentMs"] = burstRealizedMs
-        burstRecord["skippedIntermediateColdMount"] = workspace.paneSurfaces.existingEntry(for: burst[0].key) == nil
-        samples.append(burstRecord)
-
-        let report: [String: Any] = ["samples": samples]
-        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: URL(fileURLWithPath: "/tmp/corral-sidebar-click-switch.json"), options: .atomic)
-        }
-        sectionExpansion = originalExpansion
-        selectedKeys = originalSelected.intersection(visibleKeys)
-        if !originalPanes.isEmpty {
-            workspace.inspectionRestoreWorkspace(keys: originalPanes, focus: originalFocus)
-        }
-    }
-
-    /// Public native selection, a non-posted context-menu query and native
-    /// menu actions only. No input event is posted; host data is untouched.
-    private func inspectSessionMultiSelection() async {
-        for _ in 0..<80 where visibleKeys.count < 3 { try? await Task.sleep(for: .milliseconds(250)) }
-        func descendants(_ view: NSView) -> [NSView] {
-            view.subviews.flatMap { [$0] + descendants($0) }
-        }
-        func hasOutline(_ window: NSWindow) -> Bool {
-            window.contentView.map { descendants($0).contains { $0 is NSOutlineView } } == true
-        }
-        for _ in 0..<80 {
-            if NSApp.windows.contains(where: hasOutline) { break }
-            try? await Task.sleep(for: .milliseconds(250))
-        }
-        guard let window = NSApp.windows.first(where: hasOutline), let root = window.contentView,
-        let outline = descendants(root).compactMap({ $0 as? NSOutlineView }).first else { return }
-        var rows: [(key: String, row: Int)] = []
-        var index = 0
-        for section in sidebarSections {
-            index += 1
-            if expansion(for: section).wrappedValue {
-                for item in section.items { rows.append((item.session.key, index)); index += 1 }
-            }
-        }
-        for _ in 0..<80 where outline.numberOfRows != index { try? await Task.sleep(for: .milliseconds(250)) }
-        guard rows.count >= 3, outline.numberOfRows == index else {
-            NSLog("Multi-selection inspection row mismatch: native=%d projected=%d", outline.numberOfRows, index)
-            return
-        }
-        let original = selectedKeys
-        let panes = workspace.paneKeys, focus = workspace.focusedKey
-        var checks: [String: Bool] = [:]
-        outline.selectRowIndexes(IndexSet(rows.prefix(2).map(\.row)), byExtendingSelection: false)
-        try? await Task.sleep(for: .milliseconds(350))
-        checks["nativeMultipleSelection"] = selectedKeys == Set(rows.prefix(2).map(\.key))
-        outline.selectRowIndexes(IndexSet(integer: rows[2].row), byExtendingSelection: true)
-        try? await Task.sleep(for: .milliseconds(350))
-        checks["nativeAdditiveSelection"] = selectedKeys == Set(rows.prefix(3).map(\.key))
-        outline.selectAll(nil)
-        try? await Task.sleep(for: .milliseconds(350))
-        checks["nativeSelectAllVisible"] = selectedKeys == visibleKeys
-        checks["conversationAndPanesPreserved"] = workspace.paneKeys == panes && workspace.focusedKey == focus
-        let oldFilter = filter
-        filter = "corral-no-matching-session-multiselection-probe"
-        for _ in 0..<40 {
-            if sidebarSections.isEmpty && selectedKeys.isEmpty { break }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        checks["filterActuallyChanged"] = sidebarSections.isEmpty
-        checks["filterPrunesHiddenTargets"] = selectedKeys.isEmpty
-        filter = oldFilter
-        try? await Task.sleep(for: .milliseconds(400))
-        var menuRows = Array(rows.prefix(2))
-        if let unpinned = rows.first(where: { !workspace.layout.isPinned($0.key) }) {
-            menuRows.append(unpinned)
-        } else {
-            menuRows.append(rows[2])
-        }
-        switch ProcessInfo.processInfo.environment["CORRAL_INSPECTION_PIN_MENU"] {
-        case "split", "split-pinned":
-            if let split = rows.first(where: {
-                workspace.layout.group(containing: $0.key) != nil && workspace.layout.isPinned($0.key)
-            }) ?? rows.first(where: { workspace.layout.group(containing: $0.key) != nil }) {
-                menuRows = [split]
-            }
-        case "split-unpinned":
-            if let split = rows.first(where: {
-                workspace.layout.group(containing: $0.key) != nil && !workspace.layout.isPinned($0.key)
-            }) {
-                menuRows = [split]
-            }
-        case "session":
-            if let standalone = rows.first(where: { workspace.layout.group(containing: $0.key) == nil }) {
-                menuRows = [standalone]
-            }
-        default:
-            break
-        }
-        selectedKeys = Set(menuRows.map(\.key))
-        for _ in 0..<40 {
-            let current = descendants(root).compactMap { $0 as? NSOutlineView }.first
-            if current?.selectedRowIndexes.count == menuRows.count { break }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        try? await Task.sleep(for: .seconds(1))
-        let currentOutline = descendants(root).compactMap { $0 as? NSOutlineView }.first ?? outline
-        let output = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_MULTISELECT_OUTPUT"]
-            ?? "/tmp/corral-multiselect.json"
-        let buttons = descendants(root).compactMap { $0 as? NSButton }
-        let button = buttons.first { $0.accessibilityIdentifier() == "corral.session.selection-actions" }
-            ?? buttons.first { $0.title == String(localized: "mac.sessions.actions") }
-            ?? buttons.first { $0.accessibilityLabel() == String(localized: "mac.sessions.actions") }
-            ?? buttons.first {
-                $0 is NSPopUpButton && $0.convert($0.bounds, to: nil).maxY < 100
-            }
-        let targetRow = menuRows.count > 1 ? menuRows[1] : menuRows[0]
-        let point = currentOutline.convert(NSPoint(x: 80, y: currentOutline.rect(ofRow: targetRow.row).midY), to: nil)
-        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
-                                      timestamp: ProcessInfo.processInfo.systemUptime,
-                                      windowNumber: window.windowNumber, context: nil,
-                                      eventNumber: 0, clickCount: 1, pressure: 0)
-        let contextMenu = event.flatMap { currentOutline.menu(for: $0) }
-        let evidence: [String: Any] = ["checks": checks, "selectedCount": selectedKeys.count,
-                                      "selectedKeys": selectedKeys.sorted(),
-                                      "nativeSelectedCount": currentOutline.selectedRowIndexes.count,
-                                      "nativeTables": descendants(root).compactMap { $0 as? NSTableView }.map { $0.numberOfRows },
-                                      "filter": filter, "visibleCount": visibleKeys.count,
-                                      "menuButtonFound": button != nil,
-                                      "contextMenuAvailable": contextMenu != nil,
-                                      "buttons": buttons.map {
-                                          ["title": $0.title, "id": $0.accessibilityIdentifier(),
-                                           "label": $0.accessibilityLabel() ?? "",
-                                           "class": String(describing: type(of: $0)),
-                                           "frame": NSStringFromRect($0.convert($0.bounds, to: nil))]
-                                      },
-                                      "physicalInput": "not exercised; public selection APIs, non-posted menu query and native menu actions"]
-        let recorder = MacSessionMenuInspection(output: URL(fileURLWithPath: output)) { evidence }
-        defer { recorder.stop() }
-        if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: URL(fileURLWithPath: output + ".selection"), options: .atomic)
-        }
-        if let contextMenu {
-            contextMenu.popUp(positioning: nil, at: NSPoint(x: 120, y: currentOutline.rect(ofRow: targetRow.row).midY),
-                              in: currentOutline)
-        } else if let button, let action = button.action {
-            NSApp.sendAction(action, to: button.target, from: button)
-        } else if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: URL(fileURLWithPath: output), options: .atomic)
-        }
-        try? await Task.sleep(for: .seconds(15))
-        selectedKeys = original.intersection(visibleKeys)
-    }
-
-    /// Exercise production header actions with a project scope; never drive input.
-    private func inspectDateDisclosures() async {
-        for _ in 0..<40 where sessions.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
-        let paths = Dictionary(grouping: sessions, by: SessionListFiltering.directoryIdentity)
-        guard let path = paths.filter({ !$0.key.isEmpty }).max(by: { $0.value.count < $1.value.count })?.key else { return }
-        let previous = projectFilter
-        defer { projectFilter = previous }
-        projectFilter = [.project(path: path)]
-        try? await Task.sleep(for: .milliseconds(500))
-        let sections = DesktopSidebarProjection.sections(
-            sessions: filteredSessions, layout: sidebarLayout, filter: filter, order: &orderBox.order
+    var body: some View {
+        let focused = focusedSession
+        MacSidebarSectionDockBridge(
+            state: state,
+            descriptors: descriptors,
+            rowHeight: rowHeight,
+            focusedSessionKey: focused?.key,
+            hasFocusedSession: focused != nil
         )
-        func inventory() -> [NSObject] {
-            guard let root = NSApp.windows.first(where: { $0.title == "Corral" })?.contentView else { return [] }
-            var seen = Set<ObjectIdentifier>()
-            func walk(_ object: NSObject) -> [NSObject] {
-                guard seen.insert(ObjectIdentifier(object)).inserted else { return [] }
-                let children = ((object as? any NSAccessibilityProtocol)?.accessibilityChildren() ?? []).compactMap { $0 as? NSObject }
-                return [object] + children.flatMap(walk) + ((object as? NSView)?.subviews.flatMap(walk) ?? [])
-            }
-            return walk(root)
-        }
-        func rowCount() -> Int { inventory().compactMap { $0 as? NSOutlineView }.first?.numberOfRows ?? -1 }
-        var outcomes: [[String: Any]] = []
-        for section in sections {
-            let before = expansion(for: section).wrappedValue
-            let beforeRows = rowCount()
-            toggleSection(section)
-            try? await Task.sleep(for: .milliseconds(300))
-            let collapsed = !expansion(for: section).wrappedValue
-            let afterRows = rowCount()
-            toggleSection(section)
-            try? await Task.sleep(for: .milliseconds(300))
-            outcomes.append(["section": section.id, "initialExpanded": before,
-                             "collapsed": collapsed,
-                             "expanded": expansion(for: section).wrappedValue,
-                             "rowsBefore": beforeRows, "rowsCollapsed": afterRows, "rowsExpanded": rowCount()])
-        }
-        let evidence: [String: Any] = ["projectScoped": hasActiveScope, "matchedSessions": filteredSessions.count,
-                                      "ordinaryOverridesUnchanged": sectionExpansion.unfiltered.isEmpty, "outcomes": outcomes,
-                                      "actionRoute": "same production title-button callback; physical/AX click not exercised"]
-        if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: URL(fileURLWithPath: "/tmp/corral-date-disclosures.json"), options: .atomic)
-        }
+    }
+}
+
+/// Isolates top sticky-dock and locate-pill observation from `MacSidebar.list`
+/// so crossing section boundaries during scroll never invalidates the sidebar list.
+private struct MacSidebarTopDockOverlay: View {
+    @Environment(MacWorkspace.self) private var workspace
+    let feed: HostSessionFeed
+    let sectionDock: MacSidebarSectionDockState
+    let sections: [DesktopSidebarProjection.Section]
+    let interfaceScale: CGFloat
+    let title: (DesktopSidebarProjection.Section) -> String
+    let onJump: (DesktopSidebarProjection.Section) -> Void
+    let onLocate: () -> Void
+
+    private var focusedSession: SessionSummary? {
+        guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key) else { return nil }
+        return feed.listStore.session(for: key)
     }
 
-    /// Read mounted native row geometry; no pointer, key or host-data actions.
-    private func recordSidebarGeometry() {
-        func descendants(_ view: NSView) -> [NSView] {
-            view.subviews.flatMap { [$0] + descendants($0) }
-        }
-        guard let window = NSApp.windows.first(where: { $0.title == "Corral" }),
-              let root = window.contentView,
-              let outline = descendants(root).compactMap({ $0 as? NSOutlineView }).first else { return }
-        if ProcessInfo.processInfo.arguments.contains("-CorralInspectAllSpaces") {
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            window.orderBack(nil)
-        }
-        let rows: [[String: Any]] = (0..<min(outline.numberOfRows, 30)).map { row in
-            ["row": row, "height": outline.rect(ofRow: row).height,
-             "y": outline.rect(ofRow: row).minY,
-             "level": outline.level(forRow: row)]
-        }
-        let projected = DesktopSidebarProjection.sections(
-            sessions: filteredSessions, layout: sidebarLayout, filter: filter, order: &orderBox.order,
-            now: feed.listStore.presentationDate, calendar: feed.listStore.presentationCalendar
-        ).flatMap(\.items)
-        let evidence: [String: Any] = ["rows": rows, "runtimeCount": runtimeFilter.count,
-                                       "projectCount": projectFilter.count,
-                                       "matchedSessions": filteredSessions.count,
-                                       "projectedRows": projected.count,
-                                       "splitMemberRows": projected.filter { $0.split != nil }.count,
-                                       "uniqueSessionRows": Set(projected.map(\.id)).count,
-                                       "layoutRevision": workspace.layout.revision]
-        if let data = try? JSONSerialization.data(withJSONObject: evidence, options: .prettyPrinted) {
-            try? data.write(to: URL(fileURLWithPath: "/tmp/corral-sidebar-geometry.json"), options: .atomic)
-        }
-        // Export the app's own content for spacing review when desktop capture
-        // is unavailable. This does not include WindowServer compositing.
-        if !sessions.isEmpty,
-           let path = ProcessInfo.processInfo.environment["CORRAL_INSPECTION_SIDEBAR_OUTPUT"],
-           !FileManager.default.fileExists(atPath: path),
-           let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
-            root.layoutSubtreeIfNeeded()
-            root.effectiveAppearance.performAsCurrentDrawingAppearance {
-                root.cacheDisplay(in: root.bounds, to: bitmap)
+    private func dockedSections(for ids: [String]) -> [DesktopSidebarProjection.Section] {
+        guard !ids.isEmpty else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, $0) })
+        return ids.compactMap { byID[$0] }
+    }
+
+    var body: some View {
+        let visibility = sectionDock.focusedVisibility
+        VStack(spacing: 0) {
+            MacSidebarSectionDockStack(
+                edge: .top,
+                sections: dockedSections(for: sectionDock.topIDs),
+                title: title,
+                interfaceScale: interfaceScale,
+                onJump: onJump
+            )
+            if let active = focusedSession, visibility == .above {
+                MacSidebarLocatePill(
+                    session: active,
+                    visibility: .above,
+                    interfaceScale: interfaceScale,
+                    action: onLocate
+                )
+                .padding(.top, 8 * interfaceScale)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            if let data = bitmap.representation(using: .png, properties: [:]) {
-                do { try data.write(to: URL(fileURLWithPath: path), options: .atomic) }
-                catch { NSLog("Sidebar inspection export failed: %@", error.localizedDescription) }
+        }
+        .animation(MacMotion.state, value: visibility)
+    }
+}
+
+/// Isolates bottom sticky-dock and locate-pill observation from `MacSidebar.list`.
+private struct MacSidebarBottomDockOverlay: View {
+    @Environment(MacWorkspace.self) private var workspace
+    let feed: HostSessionFeed
+    let sectionDock: MacSidebarSectionDockState
+    let sections: [DesktopSidebarProjection.Section]
+    let interfaceScale: CGFloat
+    let title: (DesktopSidebarProjection.Section) -> String
+    let onJump: (DesktopSidebarProjection.Section) -> Void
+    let onLocate: () -> Void
+
+    private var focusedSession: SessionSummary? {
+        guard let key = workspace.focusedKey, !ProjectShell.isShellKey(key) else { return nil }
+        return feed.listStore.session(for: key)
+    }
+
+    private func dockedSections(for ids: [String]) -> [DesktopSidebarProjection.Section] {
+        guard !ids.isEmpty else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, $0) })
+        return ids.compactMap { byID[$0] }
+    }
+
+    var body: some View {
+        let visibility = sectionDock.focusedVisibility
+        VStack(spacing: 0) {
+            if let active = focusedSession, visibility == .below || visibility == .hidden {
+                MacSidebarLocatePill(
+                    session: active,
+                    visibility: visibility,
+                    interfaceScale: interfaceScale,
+                    action: onLocate
+                )
+                .padding(.bottom, 10 * interfaceScale)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+            MacSidebarSectionDockStack(
+                edge: .bottom,
+                sections: dockedSections(for: sectionDock.bottomIDs),
+                title: title,
+                interfaceScale: interfaceScale,
+                onJump: onJump
+            )
+        }
+        .animation(MacMotion.state, value: visibility)
+    }
+}
+
+/// Equatable barrier around the sidebar search field and quick filter strip so
+/// session clicks and section expand/collapse skip rebuilding filter controls.
+private struct MacSidebarHeaderBar: View, Equatable {
+    let hostID: String
+    let windowRevision: UInt64
+    let metadataEpoch: UInt64
+    let sessions: [SessionSummary]
+    let filter: String
+    let quickFilter: SessionQuickFilter
+    let runtimeFilter: Set<SessionRuntimeFilter>
+    let projectFilter: Set<SessionProjectFilter>
+    let hostRuntimes: [RuntimeEntry]
+    let smartAvailable: Bool
+    let smartEnabled: Bool
+    let smartCount: Int
+    let smartRefreshing: Bool
+    let interfaceScale: CGFloat
+    let filterBinding: Binding<String>
+    let quickFilterBinding: Binding<SessionQuickFilter>
+    let runtimeFilterBinding: Binding<Set<SessionRuntimeFilter>>
+    let projectFilterBinding: Binding<Set<SessionProjectFilter>>
+    let smartEnabledBinding: Binding<Bool>
+    let onSubmit: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hostID == rhs.hostID
+            && lhs.windowRevision == rhs.windowRevision
+            && lhs.metadataEpoch == rhs.metadataEpoch
+            && lhs.filter == rhs.filter
+            && lhs.quickFilter == rhs.quickFilter
+            && lhs.runtimeFilter == rhs.runtimeFilter
+            && lhs.projectFilter == rhs.projectFilter
+            && lhs.hostRuntimes == rhs.hostRuntimes
+            && lhs.smartAvailable == rhs.smartAvailable
+            && lhs.smartEnabled == rhs.smartEnabled
+            && lhs.smartCount == rhs.smartCount
+            && lhs.smartRefreshing == rhs.smartRefreshing
+            && lhs.interfaceScale == rhs.interfaceScale
+    }
+
+    var body: some View {
+        MacSidebarHeaderContainer {
+            VStack(spacing: Space.sm * interfaceScale) {
+                MacSidebarSearchField(
+                    text: filterBinding,
+                    prompt: String(localized: "mac.sidebar.filter"),
+                    onSubmit: onSubmit
+                )
+                .frame(height: 28 * interfaceScale)
+                MacSidebarFilters(
+                    sessions: sessions,
+                    quickFilter: quickFilterBinding,
+                    runtimes: runtimeFilterBinding,
+                    projects: projectFilterBinding,
+                    hostRuntimes: hostRuntimes,
+                    smartAvailable: smartAvailable,
+                    smartEnabled: smartEnabledBinding,
+                    smartCount: smartCount,
+                    smartRefreshing: smartRefreshing
+                )
+                .id(hostID)
+            }
+            .interfacePadding(.horizontal, Space.md)
+            .interfacePadding(.top, 4)
+            .interfacePadding(.bottom, 8)
         }
     }
-    #endif
+}
+
+/// Equatable barrier around the bottom machine-switcher / batch-actions bar so
+/// single-session switches never re-evaluate the footer or machine menu.
+private struct MacSidebarFooterBar: View, Equatable {
+    @Environment(MacCommandCenter.self) private var commands
+    let batchSelectedKeys: Set<String>
+    let metadataEpoch: UInt64
+    let isBatchRunning: Bool
+    let batchCompleted: Int
+    let batchTotal: Int
+    let interfaceScale: CGFloat
+    let batchMenu: () -> AnyView
+    let onClearBatch: () -> Void
+    let onPair: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.batchSelectedKeys == rhs.batchSelectedKeys
+            && lhs.metadataEpoch == rhs.metadataEpoch
+            && lhs.isBatchRunning == rhs.isBatchRunning
+            && lhs.batchCompleted == rhs.batchCompleted
+            && lhs.batchTotal == rhs.batchTotal
+            && lhs.interfaceScale == rhs.interfaceScale
+    }
+
+    var body: some View {
+        VStack(spacing: Space.sm * interfaceScale) {
+            if batchSelectedKeys.count > 1 || isBatchRunning {
+                HStack(spacing: Space.sm * interfaceScale) {
+                    if isBatchRunning {
+                        ProgressView().controlSize(.small)
+                        Text("mac.sessions.progress \(batchCompleted) \(batchTotal)")
+                    } else {
+                        Text("mac.sessions.selected \(batchSelectedKeys.count)")
+                    }
+                    Spacer(minLength: 0)
+                    Menu {
+                        batchMenu()
+                    } label: {
+                        Label("mac.sessions.actions", systemImage: "ellipsis.circle")
+                    }
+                    .fixedSize()
+                    .accessibilityIdentifier("corral.session.selection-actions")
+                    .disabled(isBatchRunning)
+                    Button(action: onClearBatch) {
+                        Label("mac.sessions.clear_selection", systemImage: "xmark")
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help(Text("mac.sessions.clear_selection"))
+                }
+                .interfaceFont(.system(size: 12))
+                Divider()
+            }
+            HStack(spacing: Space.sm * interfaceScale) {
+                MachineSwitcher(onPair: onPair)
+                Spacer(minLength: 0)
+                Button {
+                    commands.openSettings()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .interfaceFont(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 28 * interfaceScale, height: 28 * interfaceScale)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .help(Text("mac.settings.open"))
+                .accessibilityLabel(Text("mac.settings.open"))
+            }
+        }
+        .modifier(MacZoomContent())
+        .interfacePadding(.horizontal, Space.md)
+        .interfacePadding(.vertical, 12)
+    }
 }
 
 /// Isolates `workspace.focusedKey` / `paneFocusSerial` observation from
@@ -1813,6 +1666,9 @@ struct MachineSwitcher: View {
             }
             Divider()
             Button("mac.pair_machine", action: onPair)
+            if !MacHostCommand.isSandboxed {
+                Button("mac.pair_device.menu") { commands.pairDeviceRequest += 1 }
+            }
             Button("mac.machine_settings") { commands.openSettings(pane: .machines) }
         } label: {
             HStack(spacing: 6 * interfaceScale) {
@@ -1833,12 +1689,17 @@ struct MachineSwitcher: View {
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
-                    ConnectionBanner(state: appModel.connectionState, transport: appModel.activeTransport)
+                    ConnectionBanner(
+                        state: appModel.connectionState,
+                        transport: appModel.activeTransport,
+                        compact: true,
+                        isLocalHost: appModel.selectedHost.map { MacLocalHostRecovery.shared.isSameMachine(host: $0) } ?? false
+                    )
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .fixedSize(horizontal: true, vertical: false)
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)

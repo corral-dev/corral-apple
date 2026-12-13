@@ -49,6 +49,12 @@ final class NotificationSoundTests: XCTestCase {
             let master = root.appendingPathComponent(
                 "scripts/notification-sounds/sources/corral-\(sound.rawValue).mp3")
             XCTAssertGreaterThan(try Data(contentsOf: master).count, 0, master.lastPathComponent)
+
+            let player = NotificationSoundPreview.makePreparedPlayer(for: sound, fallbackDirectory: directory)
+            XCTAssertNotNil(player, sound.fileName)
+            XCTAssertEqual(player?.volume, 1.0)
+            XCTAssertGreaterThan(player?.duration ?? 0, 0)
+            XCTAssertLessThan(player?.duration ?? 99, 2)
         }
     }
 }

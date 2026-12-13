@@ -423,7 +423,7 @@ struct MacComposerTextView: NSViewRepresentable {
     var textColor: NSColor
     var accessibilityLabel: String
     var focusTrigger: Int = 0
-    var maxLines: Int = 6
+    var maxLines: Int = ComposerBar.maxInputLines
     var onSubmit: () -> Void
     var onFollowUp: (() -> Void)? = nil
     var onArrowHistory: ((_ isUp: Bool) -> Bool)?

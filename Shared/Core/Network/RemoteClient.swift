@@ -21,6 +21,7 @@ final class RemoteClient: NSObject {
         case timeout
         case invalidResponse
         case pairingRequired
+        case handshakeRejectedByPeer
 
         var errorDescription: String? {
             switch self {
@@ -29,7 +30,7 @@ final class RemoteClient: NSObject {
             case let .sendFailed(message): message
             case .timeout: String(localized: String.LocalizationValue("error.host_timeout"))
             case .invalidResponse: String(localized: String.LocalizationValue("error.invalid_response"))
-            case .pairingRequired: String(localized: String.LocalizationValue("error.pairing_required"))
+            case .pairingRequired, .handshakeRejectedByPeer: String(localized: String.LocalizationValue("error.pairing_required"))
             }
         }
     }
@@ -64,6 +65,8 @@ final class RemoteClient: NSObject {
     var candidateRound = 0
     var recoveryCheckTask: Task<Bool, Never>?
     var upgradeTask: Task<Void, Never>?
+    var deferredLocalUpgradeOnIdle = false
+    var lastLocalUpgradeAttemptAt: Date?
     var dataBindingTask: Task<Void, Error>?
 
     var channelID: Data = WireProtocol.zeroChannel
@@ -152,6 +155,10 @@ final class RemoteClient: NSObject {
         didSet {
             diagnostics.trackPending(pendingRequests.mapValues { $0.method })
             persistDiagnostics()
+            if pendingRequests.isEmpty, deferredLocalUpgradeOnIdle {
+                deferredLocalUpgradeOnIdle = false
+                scheduleLocalUpgrade()
+            }
         }
     }
     var receiveTask: Task<Void, Never>?
@@ -203,6 +210,7 @@ final class RemoteClient: NSObject {
     /// 走同一份，数据面与控制面抢答规则一致。
     var bonjourHints: [String] = []
     var reconnectAttempt = 0
+    var consecutiveHandshakeRejections = 0
     var allowReconnect = true
 
     init(
@@ -268,6 +276,7 @@ final class RemoteClient: NSObject {
         reconnectIncludeLocal = includeLocal
         self.bonjourHints = bonjourHints
         terminalConnectionError = nil
+        consecutiveHandshakeRejections = 0
         candidateRound = 0
         allowReconnect = true
         try await raceConnect(host: host, includeLocal: includeLocal)
@@ -550,6 +559,7 @@ final class RemoteClient: NSObject {
     func tryUpgradeToLocalIfNeeded() async {
         guard state == .ready, activeTransport == .relay, reconnectIncludeLocal,
               let source = controlPlane else { return }
+        lastLocalUpgradeAttemptAt = Date()
         refreshReconnectHostFromStore()
         guard let host = reconnectHost, let publicKey = host.publicKeyData else { return }
         let locals = host.connectCandidates(
@@ -584,11 +594,13 @@ final class RemoteClient: NSObject {
                 return
             }
             // In-flight RPCs are tied to the old plane: swapping now would fail
-            // them all. Stay on relay; the next upgrade attempt retries when idle.
+            // them all. Stay on relay and retry as soon as pendingRequests drains.
             guard pendingRequests.isEmpty else {
                 win.close()
+                deferredLocalUpgradeOnIdle = true
                 return
             }
+            deferredLocalUpgradeOnIdle = false
             teardownSocket(keepSubscriptions: true)
             adopt(win)
         } catch {
@@ -598,6 +610,7 @@ final class RemoteClient: NSObject {
 
     func disconnect() {
         allowReconnect = false
+        consecutiveHandshakeRejections = 0
         recoveryCheckTask?.cancel()
         recoveryCheckTask = nil
         reconnectTask?.cancel()

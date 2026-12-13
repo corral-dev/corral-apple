@@ -57,9 +57,12 @@ final class ChatImageLoader {
     }
 
     let diagrams: ChatDiagramStore
-    private let hostID: String
+    private var hostID: String
     private let sessionKey: String
     private weak var client: RemoteClient?
+    /// Bumped whenever the bound client connects or reconnects so rows and
+    /// image tiles retry fetches that ran before the transport was ready.
+    private(set) var clientGeneration = 0
     /// One app-wide bitmap cache. A loader per conversation used to own its own
     /// 48 MiB cost limit, so retained panes plus the open chat multiplied the
     /// real budget far past 48 MiB. Cache keys already carry host, session and
@@ -71,21 +74,42 @@ final class ChatImageLoader {
         cache.countLimit = 96
         return cache
     }()
-    private var inFlight: [String: Task<Outcome, Never>] = [:]
-    private var inFlightRaw: [String: Task<Data?, Never>] = [:]
-    private var missing: Set<String> = []
+    /// Raw encoded bytes for animated images (GIF/APNG/WebP) kept separate from
+    /// static frame-0 bitmaps so animated tiles, inline attachments, and lightboxes
+    /// play without re-reading disk on every SwiftUI pass.
+    @MainActor private static let animatedMemory: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 24
+        return cache
+    }()
+    @ObservationIgnored private var inFlight: [String: Task<Outcome, Never>] = [:]
+    @ObservationIgnored private var inFlightRaw: [String: Task<Data?, Never>] = [:]
+    @ObservationIgnored private var missing: Set<String> = []
+    /// Keys confirmed absent from the on-disk cache so synchronous cache probes
+    /// during rendering never repeat `open()`/`read()` syscalls on MainActor.
+    @ObservationIgnored private var diskMisses: Set<String> = []
+    /// Message sequences where at least one prose `.mention` image actually
+    /// resolved to a bitmap (memory, disk, or host), upgrading that row out of
+    /// pure-AppKit text mode into the image-tile bubble.
+    @ObservationIgnored private var resolvedMentionSeqs: Set<Int> = []
     /// Bumped when an inline image arrives or definitively fails, so the
     /// bubble can replace its placeholder or drop the attachment.
     private(set) var revision = 0
+    /// Bumped only when a prose `.mention` image resolves to a real image.
+    private(set) var mentionRevision = 0
     /// Quick Look target opened from an inline image attachment (macOS).
     var previewURL: URL?
+    /// Supplies ordered conversation messages so gallery navigation traverses all conversation images.
+    @ObservationIgnored var visibleMessagesProvider: (() -> [RichMessage])?
     #if os(iOS)
     /// Floating gesture viewer target opened from an inline or mention image attachment (iOS/iPadOS).
     var floatingPreview: FloatingImagePreviewItem?
-    /// Supplies ordered conversation messages so swiping left/right traverses all conversation images.
-    @ObservationIgnored var visibleMessagesProvider: (() -> [RichMessage])?
+    #else
+    /// In-pane lightbox gallery target opened from an inline or tile image attachment (macOS).
+    var macLightbox: MacImageLightboxItem?
     #endif
-    private var failedRefs: Set<String> = []
+    @ObservationIgnored private var failedRefs: Set<String> = []
     #if DEBUG
     /// Inspection-only local bitmap for the production chat path; Release and
     /// ordinary conversations never set it.
@@ -95,8 +119,31 @@ final class ChatImageLoader {
     func seedDebugPreview(_ image: PlatformImage, seq: Int, ref: String) {
         let cost = Self.cost(of: image)
         for tier in ChatImageTier.allCases {
-            Self.memory.setObject(image, forKey: cacheKey(seq: seq, ref: ref, tier: tier) as NSString, cost: cost)
+            let key = cacheKey(seq: seq, ref: ref, tier: tier)
+            diskMisses.remove(key)
+            Self.memory.setObject(image, forKey: key as NSString, cost: cost)
         }
+        resolvedMentionSeqs.insert(seq)
+        mentionRevision &+= 1
+        revision &+= 1
+    }
+
+    /// Pre-populate an animated GIF preview in unit/inspection harnesses without host IPC.
+    func seedDebugAnimatedPreview(_ data: Data, seq: Int, ref: String) {
+        guard let image = Self.decode(data) else { return }
+        let cost = Self.cost(of: image)
+        let isAnimated = AnimatedImageData.isAnimated(data)
+        for tier in ChatImageTier.allCases {
+            let key = cacheKey(seq: seq, ref: ref, tier: tier)
+            diskMisses.remove(key)
+            Self.memory.setObject(image, forKey: key as NSString, cost: cost)
+            if isAnimated {
+                Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+            }
+            writeDisk(data, forKey: key)
+        }
+        resolvedMentionSeqs.insert(seq)
+        mentionRevision &+= 1
         revision &+= 1
     }
     #endif
@@ -108,9 +155,31 @@ final class ChatImageLoader {
         self.sessionKey = sessionKey
     }
 
+    /// Rebind to the active host connection when a cold-launched pane connects
+    /// or recovers from a reconnect. Clears prior negative caches on a new live
+    /// client so previously unreachable images retry automatically.
+    func bind(client nextClient: RemoteClient?, hostID nextHostID: String) {
+        let oldClientID = client.map(ObjectIdentifier.init)
+        let newClientID = nextClient.map(ObjectIdentifier.init)
+        let clientChanged = oldClientID != newClientID
+        let hostChanged = !nextHostID.isEmpty && nextHostID != hostID
+        guard clientChanged || hostChanged else { return }
+        if hostChanged {
+            hostID = nextHostID
+            diskMisses.removeAll()
+        }
+        client = nextClient
+        if nextClient != nil {
+            missing.removeAll()
+            clientGeneration &+= 1
+            revision &+= 1
+        }
+    }
+
     /// Release decoded previews; disk copies stay for a cheap reload.
     static func purgeMemory() {
         memory.removeAllObjects()
+        animatedMemory.removeAllObjects()
     }
 
     var isAvailable: Bool { client?.supportsMediaImage == true }
@@ -131,16 +200,82 @@ final class ChatImageLoader {
         for candidate in ChatImageTier.allCases.reversed() where candidate >= tier {
             let key = cacheKey(seq: seq, ref: ref, tier: candidate)
             if let hit = Self.memory.object(forKey: key as NSString) { return hit }
+            guard !diskMisses.contains(key) else { continue }
             if let data = try? Data(contentsOf: diskURL(key)), let image = Self.decode(data) {
                 Self.memory.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
+                if AnimatedImageData.isAnimated(data) {
+                    Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+                }
                 return image
+            }
+            diskMisses.insert(key)
+        }
+        return nil
+    }
+
+    /// Best cached raw bytes for an animated image at or above `tier`, without touching the network.
+    func cachedAnimatedData(seq: Int, ref: String, tier: ChatImageTier) -> Data? {
+        for candidate in ChatImageTier.allCases.reversed() where candidate >= tier {
+            let key = cacheKey(seq: seq, ref: ref, tier: candidate)
+            if let hit = Self.animatedMemory.object(forKey: key as NSString) {
+                return hit as Data
+            }
+            guard !diskMisses.contains(key) else { continue }
+            if let data = try? Data(contentsOf: diskURL(key)) {
+                if AnimatedImageData.isAnimated(data) {
+                    Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+                    return data
+                }
+            } else {
+                diskMisses.insert(key)
             }
         }
         return nil
     }
 
+    /// Memory-only check plus already-confirmed mention resolutions, used by
+    /// the Mac pure-AppKit row fast path to avoid main-thread disk I/O and
+    /// placeholder churn on non-existent prose path mentions.
+    func hasResolvedMentionImage(seq: Int, references: [ChatImageReference]) -> Bool {
+        guard isAvailable else { return false }
+        if resolvedMentionSeqs.contains(seq) { return true }
+        let tier = inlineTier()
+        for reference in references where reference.kind == .mention {
+            for candidate in ChatImageTier.allCases.reversed() where candidate >= tier {
+                let key = cacheKey(seq: seq, ref: reference.ref, tier: candidate)
+                if Self.memory.object(forKey: key as NSString) != nil {
+                    resolvedMentionSeqs.insert(seq)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Asynchronously probe prose `.mention` image references for a pure-AppKit
+    /// message row. Only if at least one mention resolves to an actual image
+    /// does the row upgrade to the SwiftUI image-tile bubble.
+    func prepareMentionImages(in text: String, seq: Int) async {
+        guard isAvailable, seq > 0, ChatImageReference.mightContainImage(text) else { return }
+        let mentions = ChatImageReferenceCache.references(in: text).filter { $0.kind == .mention }
+        guard !mentions.isEmpty else { return }
+        let tier = inlineTier()
+        var foundImage = false
+        for reference in mentions {
+            if case .image = await load(seq: seq, ref: reference.ref, tier: tier) {
+                foundImage = true
+            }
+        }
+        if foundImage, resolvedMentionSeqs.insert(seq).inserted {
+            mentionRevision &+= 1
+        }
+    }
+
     func load(seq: Int, ref: String, tier: ChatImageTier) async -> Outcome {
-        if let image = cachedImage(seq: seq, ref: ref, tier: tier) { return .image(image) }
+        if let image = cachedImage(seq: seq, ref: ref, tier: tier) {
+            failedRefs.remove("\(seq)|\(ref)")
+            return .image(image)
+        }
         let key = cacheKey(seq: seq, ref: ref, tier: tier)
         if missing.contains(key) { return .missing }
         if let running = inFlight[key] { return await running.value }
@@ -191,6 +326,7 @@ final class ChatImageLoader {
 
     /// Start inline previews for every explicit Markdown image or image link in the message.
     func prepareImages(in text: String, seq: Int) async {
+        guard text.contains("![") || ChatImageReference.mightContainImage(text) else { return }
         var requested = Set<String>()
         for candidate in inlineCandidates(in: ChatMarkdown.attributed(text), source: text) {
             guard requested.insert(candidate.ref).inserted else { continue }
@@ -216,8 +352,22 @@ final class ChatImageLoader {
     /// enclosing paragraph, heading, list item, or Markdown table so mid-sentence prose
     /// never splits across an attachment.
     private func inlineCandidates(in base: AttributedString, source: String) -> [InlineImageCandidate] {
+        guard source.contains("![") || ChatImageReference.mightContainImage(source) else { return [] }
+        var hasPotentialRun = false
+        for run in base.runs {
+            if run.imageURL != nil {
+                hasPotentialRun = true
+                break
+            }
+            if let url = run.link, ChatImageReference.isImageURL(url), !Self.isCodeRun(run) {
+                hasPotentialRun = true
+                break
+            }
+        }
+        guard hasPotentialRun else { return [] }
+
         let runs = Array(base.runs)
-        let tableLayouts = MarkdownTableProjection.layouts(in: base)
+        var cachedTableLayouts: [MarkdownTableProjection.Layout]?
         var candidates: [InlineImageCandidate] = []
         var seenAtRef = Set<String>()
 
@@ -234,6 +384,14 @@ final class ChatImageLoader {
             }
             guard let url = run.link, ChatImageReference.isImageURL(url) else { continue }
             guard !Self.isCodeRun(run) else { continue }
+            let tableLayouts: [MarkdownTableProjection.Layout]
+            if let existing = cachedTableLayouts {
+                tableLayouts = existing
+            } else {
+                let computed = MarkdownTableProjection.layouts(in: base)
+                cachedTableLayouts = computed
+                tableLayouts = computed
+            }
             let nsRange = NSRange(run.range, in: base)
             let ref = resolveRef(url, in: source)
             let at = Self.linkInsertionOffset(
@@ -325,21 +483,53 @@ final class ChatImageLoader {
         var grouped: [Int: [ChatImageAttachment]] = [:]
         var insertionOffsets: [Int] = []
         for candidate in candidates {
-            guard !failedRefs.contains("\(seq)|\(candidate.ref)") else { continue }
             let hit = cachedImage(seq: seq, ref: candidate.ref, tier: tier)
+            let animated = cachedAnimatedData(seq: seq, ref: candidate.ref, tier: tier)
+            if hit == nil, failedRefs.contains("\(seq)|\(candidate.ref)") {
+                continue
+            }
             if candidate.kind == .link, hit == nil, !available {
                 continue
             }
+            let fallbackName = (candidate.ref as NSString).lastPathComponent
+            let imageName = candidate.alt.isEmpty ? fallbackName : candidate.alt
+            #if os(macOS)
             let attachment = ChatImageAttachment(
                 ref: candidate.ref,
                 alt: candidate.alt,
                 image: hit,
+                animatedData: animated,
+                displayScale: Self.displayScale,
+                open: { [weak self] in
+                    self?.openFullImage(seq: seq, ref: candidate.ref, name: imageName, previewImage: hit)
+                },
+                contextMenu: { [weak self] in
+                    guard let self else { return nil }
+                    return MacChatImageActions.makeContextMenu(
+                        title: imageName,
+                        ref: candidate.ref,
+                        image: hit,
+                        rawData: animated,
+                        onPreview: { [weak self] in
+                            self?.openFullImage(seq: seq, ref: candidate.ref, name: imageName, previewImage: hit)
+                        },
+                        loadFileURL: { [weak self] in
+                            await self?.fullImageFile(seq: seq, ref: candidate.ref, name: imageName)
+                        }
+                    )
+                }
+            )
+            #else
+            let attachment = ChatImageAttachment(
+                ref: candidate.ref,
+                alt: candidate.alt,
+                image: hit,
+                animatedData: animated,
                 displayScale: Self.displayScale
             ) { [weak self] in
-                let fallback = (candidate.ref as NSString).lastPathComponent
-                let name = candidate.alt.isEmpty ? fallback : candidate.alt
-                self?.openFullImage(seq: seq, ref: candidate.ref, name: name, previewImage: hit)
+                self?.openFullImage(seq: seq, ref: candidate.ref, name: imageName, previewImage: hit)
             }
+            #endif
             if grouped[candidate.insertionAt] == nil {
                 insertionOffsets.append(candidate.insertionAt)
             }
@@ -368,6 +558,9 @@ final class ChatImageLoader {
                 }
                 let item = NSMutableAttributedString(attachment: attachment)
                 item.addAttribute(.paragraphStyle, value: blockStyle, range: NSRange(location: 0, length: item.length))
+                #if os(macOS)
+                item.addAttribute(.cursor, value: NSCursor.pointingHand, range: NSRange(location: 0, length: item.length))
+                #endif
                 insertion.append(item)
             }
             if safeAt < string.length, string.substring(with: NSRange(location: safeAt, length: 1)) != "\n" {
@@ -391,10 +584,16 @@ final class ChatImageLoader {
         )
         floatingPreview = FloatingImagePreviewItem(pages: pages, initialIndex: initialIndex)
         #else
-        Task { [weak self] in
-            guard let self else { return }
-            self.previewURL = await self.fullImageFile(seq: seq, ref: ref, name: name)
-        }
+        let tier = inlineTier()
+        let tappedInitial = previewImage ?? cachedImage(seq: seq, ref: ref, tier: tier)
+        let (pages, initialIndex) = buildMacLightboxGallery(
+            tappedSeq: seq,
+            tappedRef: ref,
+            tappedName: name,
+            tappedImage: tappedInitial,
+            tier: tier
+        )
+        macLightbox = MacImageLightboxItem(pages: pages, initialIndex: initialIndex)
         #endif
     }
 
@@ -419,6 +618,7 @@ final class ChatImageLoader {
                     continue
                 }
                 let cached = cachedImage(seq: message.seq, ref: reference.ref, tier: tier)
+                let cachedAnimated = cachedAnimatedData(seq: message.seq, ref: reference.ref, tier: tier)
                 if reference.kind == .mention && cached == nil && !isTapped {
                     continue
                 }
@@ -431,7 +631,8 @@ final class ChatImageLoader {
                 pages.append(FloatingImagePage(
                     key: "\(pageSeq)|\(pageRef)",
                     title: pageName,
-                    initialImage: isTapped ? (tappedImage ?? cached) : cached
+                    initialImage: isTapped ? (tappedImage ?? cached) : cached,
+                    animatedData: cachedAnimated
                 ) { [weak self] in
                     await self?.fullImagePayload(seq: pageSeq, ref: pageRef, name: pageName)
                 })
@@ -445,7 +646,8 @@ final class ChatImageLoader {
         let fallback = FloatingImagePage(
             key: "\(tappedSeq)|\(tappedRef)",
             title: tappedName,
-            initialImage: tappedImage
+            initialImage: tappedImage,
+            animatedData: cachedAnimatedData(seq: tappedSeq, ref: tappedRef, tier: tier)
         ) { [weak self] in
             await self?.fullImagePayload(seq: tappedSeq, ref: tappedRef, name: tappedName)
         }
@@ -454,10 +656,76 @@ final class ChatImageLoader {
 
     func fullImagePayload(seq: Int, ref: String, name: String) async -> FloatingImagePreviewItem.LoadedPayload? {
         guard let url = await fullImageFile(seq: seq, ref: ref, name: name) else { return nil }
-        let decoded = await Task.detached(priority: .userInitiated) {
-            FloatingImagePreviewItem.decodeImage(from: url)
+        let (decoded, animatedData) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Data?) in
+            let anim: Data? = if AnimatedImageData.isAnimated(at: url), let raw = try? Data(contentsOf: url) {
+                raw
+            } else {
+                nil
+            }
+            return (FloatingImagePreviewItem.decodeImage(from: url), anim)
         }.value
-        return FloatingImagePreviewItem.LoadedPayload(image: decoded, fileURL: url)
+        return FloatingImagePreviewItem.LoadedPayload(image: decoded, fileURL: url, animatedData: animatedData)
+    }
+    #else
+    private func buildMacLightboxGallery(
+        tappedSeq: Int,
+        tappedRef: String,
+        tappedName: String,
+        tappedImage: PlatformImage?,
+        tier: ChatImageTier
+    ) -> (pages: [MacImageLightboxPage], initialIndex: Int) {
+        let messages = visibleMessagesProvider?() ?? []
+        var pages: [MacImageLightboxPage] = []
+        var tappedIndex: Int?
+
+        for message in messages where message.seq > 0 {
+            guard let text = message.text, !text.isEmpty else { continue }
+            let refs = ChatImageReferenceCache.references(in: text)
+            for reference in refs {
+                let isTapped = (message.seq == tappedSeq && reference.ref == tappedRef)
+                if failedRefs.contains("\(message.seq)|\(reference.ref)") && !isTapped {
+                    continue
+                }
+                let cached = cachedImage(seq: message.seq, ref: reference.ref, tier: tier)
+                let cachedAnimated = cachedAnimatedData(seq: message.seq, ref: reference.ref, tier: tier)
+                if reference.kind == .mention && cached == nil && !isTapped {
+                    continue
+                }
+                if isTapped {
+                    tappedIndex = pages.count
+                }
+                let pageSeq = message.seq
+                let pageRef = reference.ref
+                let pageName = isTapped && !tappedName.isEmpty ? tappedName : reference.displayName
+                pages.append(MacImageLightboxPage(
+                    key: "\(pageSeq)|\(pageRef)",
+                    title: pageName,
+                    ref: pageRef,
+                    initialImage: isTapped ? (tappedImage ?? cached) : cached,
+                    rawData: cachedAnimated,
+                    loadFileURL: { [weak self] in
+                        await self?.fullImageFile(seq: pageSeq, ref: pageRef, name: pageName)
+                    }
+                ))
+            }
+        }
+
+        if let tappedIndex {
+            return (pages, tappedIndex)
+        }
+
+        let fallbackTitle = tappedName.isEmpty ? (tappedRef as NSString).lastPathComponent : tappedName
+        let fallback = MacImageLightboxPage(
+            key: "\(tappedSeq)|\(tappedRef)",
+            title: fallbackTitle,
+            ref: tappedRef,
+            initialImage: tappedImage,
+            rawData: cachedAnimatedData(seq: tappedSeq, ref: tappedRef, tier: tier),
+            loadFileURL: { [weak self] in
+                await self?.fullImageFile(seq: tappedSeq, ref: tappedRef, name: fallbackTitle)
+            }
+        )
+        return ([fallback], 0)
     }
     #endif
 
@@ -476,7 +744,7 @@ final class ChatImageLoader {
     // MARK: - Private
 
     private enum RawOutcome {
-        case data(Data)
+        case data(Data, needsFullAnimatedFile: Bool)
         case missing
         case failed
     }
@@ -494,13 +762,22 @@ final class ChatImageLoader {
             return .missing
         case .failed:
             return .failed
-        case let .data(data):
+        case let .data(initialData, needsFullAnimatedFile):
+            var data = initialData
+            if needsFullAnimatedFile, tier >= .high,
+               let fullAnimated = await fetchOriginalAnimatedViaMediaFile(seq: seq, ref: ref) {
+                data = fullAnimated
+            }
             guard let image = Self.decode(data) else {
                 failedRefs.insert("\(seq)|\(ref)")
                 revision &+= 1
                 return .failed
             }
             Self.memory.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
+            if AnimatedImageData.isAnimated(data) {
+                Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+            }
+            failedRefs.remove("\(seq)|\(ref)")
             revision &+= 1
             writeDisk(data, forKey: key)
             return .image(image)
@@ -509,6 +786,9 @@ final class ChatImageLoader {
 
     private func fetchRawBytes(seq: Int, ref: String, tier: ChatImageTier, key: String) async -> Data? {
         if let diskData = try? Data(contentsOf: diskURL(key)), Self.hasValidImageHeader(diskData) {
+            if AnimatedImageData.isAnimated(diskData) {
+                Self.animatedMemory.setObject(diskData as NSData, forKey: key as NSString, cost: diskData.count)
+            }
             return diskData
         }
         if missing.contains(key) { return nil }
@@ -520,11 +800,19 @@ final class ChatImageLoader {
                 return nil
             case .failed:
                 return nil
-            case let .data(data):
+            case let .data(initialData, needsFullAnimatedFile):
+                var data = initialData
+                if needsFullAnimatedFile,
+                   let fullAnimated = await self.fetchOriginalAnimatedViaMediaFile(seq: seq, ref: ref) {
+                    data = fullAnimated
+                }
                 guard Self.hasValidImageHeader(data) else {
                     self.failedRefs.insert("\(seq)|\(ref)")
                     self.revision &+= 1
                     return nil
+                }
+                if AnimatedImageData.isAnimated(data) {
+                    Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
                 }
                 self.writeDisk(data, forKey: key)
                 return data
@@ -534,6 +822,40 @@ final class ChatImageLoader {
         let data = await task.value
         inFlightRaw[key] = nil
         return data
+    }
+
+    /// Chunked `media.file` fallback for local animated GIFs exceeding the single-frame
+    /// `media.image` wire budget (up to host `MAX_FILE_BYTES`, 20 MiB).
+    private func fetchOriginalAnimatedViaMediaFile(seq: Int, ref: String) async -> Data? {
+        guard let client, client.supportsMediaFile else { return nil }
+        let lower = ref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return nil }
+        var offset = 0
+        var buffer = Data()
+        let maxBytes = 20 * 1024 * 1024
+        for _ in 0..<24 {
+            guard let payload = try? await client.call(WireProtocol.mMediaFile, params: [
+                "key": sessionKey,
+                "seq": seq,
+                "ref": ref,
+                "offset": offset,
+                "max_bytes": 1_572_864,
+            ]) as? [String: Any],
+                  let encoded = payload["data"] as? String,
+                  let chunk = Data(base64Encoded: encoded) else {
+                return nil
+            }
+            if buffer.count + chunk.count > maxBytes { return nil }
+            buffer.append(chunk)
+            let eof = payload["eof"] as? Bool ?? true
+            let nextOffset = payload["next_offset"] as? Int ?? (offset + chunk.count)
+            if eof || chunk.isEmpty || nextOffset <= offset {
+                break
+            }
+            offset = nextOffset
+        }
+        guard !buffer.isEmpty, AnimatedImageData.isAnimated(buffer) else { return nil }
+        return buffer
     }
 
     private func requestImageData(seq: Int, ref: String, tier: ChatImageTier) async -> RawOutcome {
@@ -553,8 +875,8 @@ final class ChatImageLoader {
             revision &+= 1
             return .missing
         } catch {
-            failedRefs.insert("\(seq)|\(ref)")
-            revision &+= 1
+            // Transient transport/disconnect/cancellation error: do not poison
+            // `failedRefs`, so the image stays retryable once the link recovers.
             return .failed
         }
         guard let dict = payload as? [String: Any],
@@ -565,10 +887,17 @@ final class ChatImageLoader {
             return .failed
         }
         ChatNetworkConditions.shared.record(bytes: data.count, seconds: Date().timeIntervalSince(started))
-        return .data(data)
+        let hostFlaggedAnimated = (dict["animated"] as? Bool == true)
+        let returnedMime = (dict["mime"] as? String)?.lowercased() ?? ""
+        let looksLikeGifRef = ref.lowercased().contains(".gif")
+        let needsFullAnimatedFile = (hostFlaggedAnimated || looksLikeGifRef)
+            && returnedMime != "image/gif"
+            && !AnimatedImageData.isAnimated(data)
+        return .data(data, needsFullAnimatedFile: needsFullAnimatedFile)
     }
 
     private func writeDisk(_ data: Data, forKey key: String) {
+        diskMisses.remove(key)
         let url = diskURL(key)
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
@@ -582,15 +911,24 @@ final class ChatImageLoader {
         return CGImageSourceGetCount(source) > 0
     }
 
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+    private static let chatImagesDirectory: URL = AppStorageLocation.cachesDirectory
+        .appendingPathComponent("chat-images", isDirectory: true)
+
     private func cacheKey(seq: Int, ref: String, tier: ChatImageTier) -> String {
         let raw = "\(hostID)\u{1f}\(sessionKey)\u{1f}\(seq)\u{1f}\(ref)\u{1f}\(tier.rawValue)"
-        return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(64)
+        for byte in digest {
+            bytes.append(Self.hexDigits[Int(byte >> 4)])
+            bytes.append(Self.hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     private func diskURL(_ key: String) -> URL {
-        let caches = AppStorageLocation.cachesDirectory
-        return caches.appendingPathComponent("chat-images", isDirectory: true)
-            .appendingPathComponent(key)
+        Self.chatImagesDirectory.appendingPathComponent(key)
     }
 
     /// Decode through ImageIO so large previews never inflate past screen needs.

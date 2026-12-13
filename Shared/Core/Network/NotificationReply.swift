@@ -208,5 +208,5 @@ extension NotificationReply {
 
 extension Notification.Name {
     /// Posted on the main actor whenever a notification tap stores an open request.
-    static let corralPendingNotificationOpen = Notification.Name("com.x0c.corral.pendingNotificationOpen")
+    static let corralPendingNotificationOpen = Notification.Name("com.caozc.corral.pendingNotificationOpen")
 }

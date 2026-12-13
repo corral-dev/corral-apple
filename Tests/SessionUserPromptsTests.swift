@@ -136,7 +136,9 @@ final class SessionUserPromptsTests: XCTestCase {
             let prompts = ConversationMessagePolicy.userPrompts(loaded: loaded, session: hostPrompts)
             XCTAssertEqual(prompts.map(\.seq), [146, 147])
         }
-        XCTAssertEqual(ConversationMessageMerge.combining([echo], with: [official]).map(\.seq), [-1, 147])
+        let combined = ConversationMessageMerge.combining([echo], with: [official])
+        XCTAssertEqual(combined.map(\.seq), [147])
+        XCTAssertEqual(combined.first?.localImageData, echo.localImageData)
     }
 
     func testLoadedOnlyPromptsKeepEqualTimeOrderAndUntimedSlots() {
@@ -185,5 +187,29 @@ final class SessionUserPromptsTests: XCTestCase {
         XCTAssertEqual(store.userPrompts.map(\.text), ["Corrected prompt"])
         try apply("Corrected prompt", role: "assistant")
         XCTAssertTrue(store.userPrompts.isEmpty)
+    }
+
+    func testPromptActionsCopyableAndCopyAllFormatting() {
+        let multiLine = RichMessage(seq: 1, role: "user", text: "  Line one\nLine two  ")
+        let attachmentOnly = RichMessage(seq: 2, role: "user", text: "   ", localImageData: [Data([0xFF, 0xD8])])
+        let second = RichMessage(seq: 3, role: "user", text: "Follow up question")
+
+        XCTAssertEqual(UserPromptActions.copyableText(for: multiLine), "Line one\nLine two")
+        XCTAssertEqual(UserPromptActions.copyableText(for: attachmentOnly), "")
+        XCTAssertEqual(UserPromptActions.copyAllText(from: []), "")
+        XCTAssertEqual(UserPromptActions.copyAllText(from: [attachmentOnly]), "")
+        XCTAssertEqual(UserPromptActions.copyAllText(from: [multiLine, attachmentOnly]), "Line one\nLine two")
+        XCTAssertEqual(
+            UserPromptActions.copyAllText(from: [multiLine, attachmentOnly, second]),
+            "1. Line one\nLine two\n\n2. Follow up question"
+        )
+    }
+
+    func testPromptActionsInsertIntoComposerPreservesExistingDraft() {
+        XCTAssertEqual(UserPromptActions.inserting("Hello", into: ""), "Hello")
+        XCTAssertEqual(UserPromptActions.inserting("  Hello  ", into: "   \n "), "Hello")
+        XCTAssertEqual(UserPromptActions.inserting("Second", into: "First"), "First\nSecond")
+        XCTAssertEqual(UserPromptActions.inserting("Second", into: "First\n"), "First\nSecond")
+        XCTAssertEqual(UserPromptActions.inserting("   ", into: "Keep me"), "Keep me")
     }
 }

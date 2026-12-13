@@ -211,12 +211,224 @@ final class SessionPresentationTests: XCTestCase {
         XCTAssertTrue(SessionPresentation.hasStatusDot(for: waitingDot))
         XCTAssertTrue(SessionPresentation.hasStatusDot(for: recentDot))
 
-        let all = [plain1, plain2, plain3, unreadDot, plain5, workingDot]
+        let all = [plain1, plain2, plain3, unreadDot, plain5, workingDot];
         let preview = SessionPresentation.smartGroupPreviewItems(all, previewLimit: 3, session: { $0 })
         XCTAssertEqual(
             preview.map(\.key),
-            ["codex:1", "codex:2", "codex:3", "codex:4", "codex:6"],
-            "Collapsed smart group preview must keep first 3 rows and reveal any dotted sessions beyond the limit"
+            ["codex:1", "codex:2", "codex:3"],
+            "Collapsed smart group preview must strictly keep first 3 rows without popping hidden rows in/out"
         )
+        XCTAssertEqual(
+            SessionPresentation.smartGroupHiddenStatusMarker(all, previewLimit: 3, session: { $0 }),
+            .unread,
+            "Hidden members' highest-priority status dot must roll up onto the Show more disclosure row"
+        )
+        XCTAssertEqual(
+            SessionPresentation.smartGroupHiddenStatusMarker(
+                [plain1, plain2, plain3, plain5, workingDot],
+                previewLimit: 3,
+                session: { $0 }
+            ),
+            .working
+        )
+        XCTAssertNil(
+            SessionPresentation.smartGroupHiddenStatusMarker([plain1, plain2, plain3, plain5], previewLimit: 3, session: { $0 })
+        )
+    }
+
+    func testDominantStatusMarkerPrecedenceAndNormalization() {
+        let plain = SessionSummary(key: "codex:1", attention: .none, marker: "")
+        let recent = SessionSummary(key: "codex:2", attention: .none, marker: "recent")
+        let working = SessionSummary(key: "codex:3", attention: .working, marker: "working")
+        let waiting = SessionSummary(key: "codex:4", attention: .waiting, marker: "waiting")
+        let unread = SessionSummary(key: "codex:5", attention: .unread, marker: "unread")
+        let workingWithUnread = SessionSummary(key: "codex:6", attention: .working, marker: "unread")
+        let fallbackWaiting = SessionSummary(key: "codex:7", attention: .waiting, marker: nil)
+
+        XCTAssertNil(SessionPresentation.dominantStatusMarker(in: []))
+        XCTAssertNil(SessionPresentation.dominantStatusMarker(in: [plain]))
+        XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [plain, recent]), .working)
+        XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [plain, working]), .working)
+        XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [working, waiting, recent]), .waiting)
+        XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [plain, fallbackWaiting, working]), .waiting)
+        XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [working, waiting, unread]), .unread)
+        XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [waiting, workingWithUnread]), .unread)
+    }
+
+    func testDefaultSmartSectionExpandedRule() {
+        let plain = SessionSummary(key: "codex:1", attention: .none, marker: "")
+        let working = SessionSummary(key: "codex:2", attention: .working, marker: "working")
+        let ids = ["g0", "g1", "g2", "g3", "g4", "g5"]
+
+        // Leading groups within defaultExpandedCount expand even without dots.
+        XCTAssertTrue(SessionPresentation.defaultSmartSectionExpanded(
+            sectionID: "g0", sessions: [plain], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
+        ))
+        XCTAssertTrue(SessionPresentation.defaultSmartSectionExpanded(
+            sectionID: "g3", sessions: [plain], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
+        ))
+        // Groups past defaultExpandedCount stay calmly collapsed even when a member has a status dot,
+        // relying on the section header's rolled-up status dot instead of auto-expanding/collapsing.
+        XCTAssertFalse(SessionPresentation.defaultSmartSectionExpanded(
+            sectionID: "g4", sessions: [plain], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
+        ))
+        XCTAssertFalse(SessionPresentation.defaultSmartSectionExpanded(
+            sectionID: "g4", sessions: [plain, working], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
+        ))
+        // A sole group always expands.
+        XCTAssertTrue(SessionPresentation.defaultSmartSectionExpanded(
+            sectionID: "only", sessions: [plain], orderedSmartSectionIDs: ["only"], defaultExpandedCount: 0
+        ))
+    }
+
+    func testSmartListStableOrderPreventsLiveJumpAndInsertsNewGroupsAtTop() {
+        let stable = SessionPresentation.SmartListStableOrder()
+
+        func run(_ sections: [DesktopSidebarProjection.Section], host: String = "h1") -> [DesktopSidebarProjection.Section] {
+            stable.stabilize(
+                hostID: host,
+                sections: sections,
+                sectionID: \.id,
+                isMovableGroup: { s in
+                    switch s.kind {
+                    case .smartGroup, .smartFallback: true
+                    default: false
+                    }
+                },
+                sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+                items: \.items,
+                itemKey: \.session.key,
+                itemTime: \.session.mtime,
+                rebuildSection: { s, items in DesktopSidebarProjection.Section(kind: s.kind, items: items) }
+            )
+        }
+
+        // Initial render: g1 (t=200) above g2 (t=100); inside g1: s1 (t=200) above s2 (t=150).
+        let initial = run([
+            .init(kind: .smartGroup(id: "g1", name: "G1", desc: ""), items: [
+                .init(session: SessionSummary(key: "s1", mtime: 200), split: nil),
+                .init(session: SessionSummary(key: "s2", mtime: 150), split: nil),
+            ]),
+            .init(kind: .smartGroup(id: "g2", name: "G2", desc: ""), items: [
+                .init(session: SessionSummary(key: "s3", mtime: 100), split: nil),
+            ]),
+        ])
+        XCTAssertEqual(initial.map(\.id), ["smart-group-g1", "smart-group-g2"])
+        XCTAssertEqual(initial[0].items.map(\.session.key), ["s1", "s2"])
+
+        // Live mtime tick: g2's s3 jumps to t=500 and g1's s2 jumps to t=400 ->
+        // already-visible groups and members MUST NOT reshuffle.
+        let afterLiveTick = run([
+            .init(kind: .smartGroup(id: "g2", name: "G2", desc: ""), items: [
+                .init(session: SessionSummary(key: "s3", mtime: 500), split: nil),
+            ]),
+            .init(kind: .smartGroup(id: "g1", name: "G1", desc: ""), items: [
+                .init(session: SessionSummary(key: "s2", mtime: 400), split: nil),
+                .init(session: SessionSummary(key: "s1", mtime: 200), split: nil),
+            ]),
+        ])
+        XCTAssertEqual(afterLiveTick.map(\.id), ["smart-group-g1", "smart-group-g2"])
+        XCTAssertEqual(afterLiveTick[0].items.map(\.session.key), ["s1", "s2"])
+
+        // Brand-new group g3 (t=600) inserts at top without reshuffling g1/g2.
+        let withNewGroup = run([
+            .init(kind: .smartGroup(id: "g3", name: "G3", desc: ""), items: [
+                .init(session: SessionSummary(key: "s4", mtime: 600), split: nil),
+            ]),
+            .init(kind: .smartGroup(id: "g2", name: "G2", desc: ""), items: [
+                .init(session: SessionSummary(key: "s3", mtime: 500), split: nil),
+            ]),
+            .init(kind: .smartGroup(id: "g1", name: "G1", desc: ""), items: [
+                .init(session: SessionSummary(key: "s2", mtime: 400), split: nil),
+                .init(session: SessionSummary(key: "s1", mtime: 200), split: nil),
+            ]),
+        ])
+        XCTAssertEqual(withNewGroup.map(\.id), ["smart-group-g3", "smart-group-g1", "smart-group-g2"])
+
+        // Resetting restores host snapshot order (and respects persisted host ordering on seed).
+        stable.reset()
+        let afterReset = run([
+            .init(kind: .smartGroup(id: "g3", name: "G3", desc: ""), items: [
+                .init(session: SessionSummary(key: "s4", mtime: 600), split: nil),
+            ]),
+            .init(kind: .smartGroup(id: "g2", name: "G2", desc: ""), items: [
+                .init(session: SessionSummary(key: "s3", mtime: 500), split: nil),
+            ]),
+            .init(kind: .smartGroup(id: "g1", name: "G1", desc: ""), items: [
+                .init(session: SessionSummary(key: "s2", mtime: 400), split: nil),
+                .init(session: SessionSummary(key: "s1", mtime: 200), split: nil),
+            ]),
+        ])
+        XCTAssertEqual(afterReset.map(\.id), ["smart-group-g3", "smart-group-g2", "smart-group-g1"])
+    }
+
+    func testSmartListStableOrderPreservesHostOrderMigratesAliasAndSkipsColdFallbackSeed() {
+        let stable = SessionPresentation.SmartListStableOrder()
+
+        // Cold-start fallback before first snapshot arrives must NOT poison rank table.
+        let coldFallback: [DesktopSidebarProjection.Section] = [
+            .init(kind: .smartFallback, items: [
+                .init(session: SessionSummary(key: "s_old", mtime: 50), split: nil),
+            ]),
+        ]
+        _ = stable.stabilize(
+            hostID: "h1",
+            sections: coldFallback,
+            hasSnapshot: false,
+            sectionID: \.id,
+            isMovableGroup: { _ in true },
+            sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+            items: \.items,
+            itemKey: \.session.key,
+            itemTime: \.session.mtime,
+            rebuildSection: { s, items in DesktopSidebarProjection.Section(kind: s.kind, items: items) }
+        )
+
+        // First real snapshot arrives with host-persisted order [g_older_first, g_newer_second]:
+        // even though g_newer_second has a higher mtime, host-persisted order MUST win on seed!
+        let aliases = ["codex:prov-1": "codex:canon-1"]
+        let seeded = stable.stabilize(
+            hostID: "h1",
+            sections: [
+                .init(kind: .smartGroup(id: "g_first", name: "First", desc: ""), items: [
+                    .init(session: SessionSummary(key: "codex:prov-1", mtime: 100), split: nil),
+                    .init(session: SessionSummary(key: "codex:2", mtime: 300), split: nil),
+                ]),
+                .init(kind: .smartGroup(id: "g_second", name: "Second", desc: ""), items: [
+                    .init(session: SessionSummary(key: "codex:3", mtime: 900), split: nil),
+                ]),
+            ],
+            hasSnapshot: true,
+            sectionID: \.id,
+            isMovableGroup: { _ in true },
+            sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+            items: \.items,
+            itemKey: \.session.key,
+            itemTime: \.session.mtime,
+            rebuildSection: { s, items in DesktopSidebarProjection.Section(kind: s.kind, items: items) }
+        )
+        XCTAssertEqual(seeded.map(\.id), ["smart-group-g_first", "smart-group-g_second"])
+        XCTAssertEqual(seeded[0].items.map(\.session.key), ["codex:prov-1", "codex:2"])
+
+        // Provisional -> canonical alias migration inherits rank 0 in place even if codex:2 ticked newer.
+        let promoted = stable.stabilize(
+            hostID: "h1",
+            sections: [
+                .init(kind: .smartGroup(id: "g_first", name: "First", desc: ""), items: [
+                    .init(session: SessionSummary(key: "codex:2", mtime: 999), split: nil),
+                    .init(session: SessionSummary(key: "codex:canon-1", mtime: 100), split: nil),
+                ]),
+            ],
+            hasSnapshot: true,
+            resolveKey: { aliases[$0] ?? $0 },
+            sectionID: \.id,
+            isMovableGroup: { _ in true },
+            sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+            items: \.items,
+            itemKey: \.session.key,
+            itemTime: \.session.mtime,
+            rebuildSection: { s, items in DesktopSidebarProjection.Section(kind: s.kind, items: items) }
+        )
+        XCTAssertEqual(promoted[0].items.map(\.session.key), ["codex:canon-1", "codex:2"])
     }
 }

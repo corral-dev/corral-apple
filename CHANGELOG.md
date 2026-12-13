@@ -6,6 +6,42 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.31 (235)
+
+### English
+
+- Migrated bundle and Keychain identity to `com.caozc.corral` with automatic local defaults migration and added the sandboxed `CorralMacStore` target for Mac App Store readiness.
+- Added Bonjour nearby host discovery for local pairing and automatic Relay-to-LAN upgrades when local connectivity recovers.
+- Added animated GIF playback, an in-app image lightbox preview, and right-click copy actions in the Your prompts card on Mac.
+- Fixed blank message rows in Mac conversation rendering and improved voice dictation meter feedback and immediate draft submission.
+- Added offline-first desired-state model switching, faster full-text search and conversation loading, and collapsed/sticky section header status-dot rollups.
+
+### 简体中文
+
+- 完成应用标识与钥匙串前缀迁移至 `com.caozc.corral`（自动迁移本地偏好设置），并新增面向 Mac App Store 沙盒上架的 `CorralMacStore` 构建目标。
+- 新增局域网 Bonjour 附近主机自动发现与免配置配对，并在网络恢复时自动从 Relay 升级回局域网直连。
+- 新增聊天动图（GIF）播放与图片灯箱预览，并为 Mac 端「你的提示词」卡片补齐右键复制菜单。
+- 修复 Mac 端对话偶发整行空白的渲染问题，并优化语音听写的音量反馈与草稿即时提交体验。
+- 新增离线优先的期望状态模型切换，提升全文检索与对话加载速度，并补齐折叠/吸顶分组标题的状态圆点汇总。
+
+## iPhone 1.0.246 (281)
+
+### English
+
+- Migrated bundle and Keychain identity to `com.caozc.corral` with automatic local defaults migration and added the sandboxed `CorralMacStore` target for Mac App Store readiness.
+- Added Bonjour nearby host discovery for local pairing and automatic Relay-to-LAN upgrades when local connectivity recovers.
+- Added animated GIF playback, an in-app image lightbox preview, and right-click copy actions in the Your prompts card on Mac.
+- Fixed blank message rows in Mac conversation rendering and improved voice dictation meter feedback and immediate draft submission on Mac and iPhone.
+- Added offline-first desired-state model switching, faster full-text search and conversation loading, and collapsed/sticky section header status-dot rollups.
+
+### 简体中文
+
+- 完成应用标识与钥匙串前缀迁移至 `com.caozc.corral`（自动迁移本地偏好设置），并新增面向 Mac App Store 沙盒上架的 `CorralMacStore` 构建目标。
+- 新增局域网 Bonjour 附近主机自动发现与免配置配对，并在网络恢复时自动从 Relay 升级回局域网直连。
+- 新增聊天动图（GIF）播放与图片灯箱预览，并为 Mac 端「你的提示词」卡片补齐右键复制菜单。
+- 修复 Mac 端对话偶发整行空白的渲染问题，并优化 Mac 与 iPhone 端语音听写的音量反馈与草稿即时提交体验。
+- 新增离线优先的期望状态模型切换，提升全文检索与对话加载速度，并补齐折叠/吸顶分组标题的状态圆点汇总。
+
 ## Mac 1.0.30 (225) / iPhone 1.0.245 (272)
 
 ### English

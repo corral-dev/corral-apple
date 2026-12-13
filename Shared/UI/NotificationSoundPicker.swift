@@ -1,4 +1,3 @@
-import AudioToolbox
 import SwiftUI
 
 extension NotificationSound {
@@ -9,49 +8,79 @@ extension NotificationSound {
         case .electronicChime: "settings.notifications.sound.electronic_chime"
         }
     }
+
+    var iconView: Image {
+        switch self {
+        case .woodenDuet: Image(systemName: "music.quarternote.3")
+        case .waterDrop: Image(systemName: "drop")
+        case .electronicChime: Image(systemName: "bell.and.waves.left.and.right")
+        }
+    }
+
+    static func playPreview(_ sound: NotificationSound = NotificationSound.selected) {
+        NotificationSoundPreview.play(sound)
+    }
 }
 
-/// Native picker for the notification sound; every choice, including the
-/// current one, plays a preview the way a real notification would sound.
+/// Native picker for the notification sound; supports both menu/picker selection
+/// and one-click replay of the active chime.
 struct NotificationSoundPicker: View {
     @State private var sound = NotificationSound.selected
 
     var body: some View {
-        Picker("settings.notifications.sound", selection: Binding(
-            get: { sound },
-            set: { value in
-                sound = value
-                NotificationSound.select(value)
-                NotificationSoundPreview.play(value)
+        #if os(macOS)
+        HStack(spacing: 8) {
+            Picker("settings.notifications.sound", selection: Binding(
+                get: { sound },
+                set: { value in
+                    sound = value
+                    NotificationSound.select(value)
+                    NotificationSoundPreview.play(value)
+                }
+            )) {
+                ForEach(NotificationSound.allCases) { option in
+                    Text(option.title).tag(option)
+                }
             }
-        )) {
-            ForEach(NotificationSound.allCases) { sound in
-                Text(sound.title).tag(sound)
-            }
-        }
-    }
-}
 
-/// System sounds follow the ringer/silent switch and alert volume, matching
-/// how the notification itself will sound. Sound registration (`AudioServicesCreateSystemSoundID`)
-/// performs synchronous CoreAudio IPC and audio decoding, so it runs on a serial
-/// background queue to never stall the main thread.
-private nonisolated enum NotificationSoundPreview {
-    private static let queue = DispatchQueue(label: "com.x0c.corral.sound-preview", qos: .userInitiated)
-    private nonisolated(unsafe) static var ids: [NotificationSound: SystemSoundID] = [:]
-
-    static func play(_ sound: NotificationSound) {
-        let fileName = sound.fileName
-        queue.async {
-            if let id = ids[sound] {
-                AudioServicesPlaySystemSound(id)
-                return
+            Button {
+                NotificationSoundPreview.play(sound)
+            } label: {
+                Label("settings.notifications.sound.preview", systemImage: "speaker.wave.2")
             }
-            guard let url = Bundle.main.url(forResource: fileName, withExtension: nil) else { return }
-            var id: SystemSoundID = 0
-            guard AudioServicesCreateSystemSoundID(url as CFURL, &id) == kAudioServicesNoError else { return }
-            ids[sound] = id
-            AudioServicesPlaySystemSound(id)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .fixedSize()
+            .help(Text("settings.notifications.sound.preview"))
         }
+        #else
+        ForEach(NotificationSound.allCases) { option in
+            Button {
+                sound = option
+                NotificationSound.select(option)
+                NotificationSoundPreview.play(option)
+            } label: {
+                HStack(spacing: 12) {
+                    option.iconView
+                        .font(.subheadline)
+                        .foregroundStyle(sound == option ? Palette.accent : .secondary)
+                        .frame(width: 20, alignment: .center)
+
+                    Text(option.title)
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 8)
+
+                    if sound == option {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Palette.accent)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        #endif
     }
 }

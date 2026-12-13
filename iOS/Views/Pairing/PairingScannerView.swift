@@ -15,12 +15,15 @@ struct PairingScannerView: View {
 
     @State private var cameraAccess: CameraAccess = .unknown
     @State private var isPairing = false
+    @State private var hasCompletedPairing = false
     @State private var errorMessage: String?
     /// The link that just failed; the live scanner ignores it briefly so the
     /// same on-screen code does not loop the error.
     @State private var failedLink: String?
     @State private var hapticScope = HapticScope()
     @State private var scanAttempts: [String: UUID] = [:]
+    @State private var discovery = NearbyHostDiscovery()
+    @State private var selectedNearbyHost: NearbyHostDiscovery.DiscoveredEndpoint?
 
     var body: some View {
         NavigationStack {
@@ -78,6 +81,14 @@ struct PairingScannerView: View {
             .hapticScope(hapticScope)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isPairing)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: errorMessage)
+        .sheet(item: $selectedNearbyHost) { endpoint in
+            NearbyHostPairingSheet(endpoint: endpoint) {
+                hasCompletedPairing = true
+                dismiss()
+            }
+        }
+        .onAppear { discovery.start() }
+        .onDisappear { discovery.stop() }
         .task {
             await requestCamera()
             if ProcessInfo.processInfo.arguments.contains("-CorralInspectPairingError") {
@@ -96,7 +107,7 @@ struct PairingScannerView: View {
     private var cameraLayer: some View {
         if cameraAccess == .granted {
             QRScannerRepresentable(
-                isScanning: !isPairing,
+                isScanning: !isPairing && !hasCompletedPairing,
                 ignoredValue: failedLink
             ) { value in
                     startPairing(with: value, automaticScan: true)
@@ -202,6 +213,28 @@ struct PairingScannerView: View {
             .controlSize(.large)
             .tint(Palette.accent)
             .disabled(isPairing)
+            if !discovery.hosts.isEmpty {
+                Menu {
+                    ForEach(discovery.hosts) { endpoint in
+                        Button {
+                            selectedNearbyHost = endpoint
+                        } label: {
+                            Label(
+                                "\(endpoint.hostName) (\(endpoint.preferredAddress))",
+                                systemImage: "desktopcomputer"
+                            )
+                        }
+                    }
+                } label: {
+                    Label("hosts.nearby.pick_from_lan", systemImage: "wifi")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, Space.md)
+                        .padding(.vertical, 8)
+                        .background(.white.opacity(0.14), in: Capsule())
+                }
+                .disabled(isPairing)
+            }
             Text("pairing.scan.trust")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.55))
@@ -233,7 +266,7 @@ struct PairingScannerView: View {
 
     private func startPairing(with raw: String, automaticScan: Bool = false) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isPairing else { return }
+        guard !trimmed.isEmpty, !isPairing, !hasCompletedPairing else { return }
         if automaticScan, (try? PairingPayload.parse(string: trimmed)) == nil {
             failedLink = trimmed
             return
@@ -256,7 +289,10 @@ struct PairingScannerView: View {
         do {
             let payload = try PairingPayload.parse(string: link)
             _ = try await appModel.completePairing(payload, deviceName: UIDeviceName.current)
-            isPairing = false
+            // Keep scanning permanently paused while the sheet dismissal animation runs;
+            // re-enabling the camera before viewDidDisappear re-scans the same QR code,
+            // disconnects the new session, and fails with pairing_expired.
+            hasCompletedPairing = true
             HapticFeedback.shared.emit(.success, operationID: operationID, scope: hapticScope)
             dismiss()
         } catch {
@@ -365,7 +401,7 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
 /// Owns the capture session and runs start/stop off the main thread.
 nonisolated private final class CaptureSessionRunner: @unchecked Sendable {
     let session = AVCaptureSession()
-    private let queue = DispatchQueue(label: "com.x0c.corral.pairing.capture")
+    private let queue = DispatchQueue(label: "com.caozc.corral.pairing.capture")
 
     func start() {
         queue.async { [session] in
@@ -418,8 +454,15 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
         runner.start()
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        paused = true
+        runner.stop()
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        paused = true
         runner.stop()
     }
 

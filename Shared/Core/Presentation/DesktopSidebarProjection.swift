@@ -26,9 +26,32 @@ enum DesktopSidebarProjection {
             case smartPinnedActive
             case smartGroup(id: String, name: String, desc: String)
             case smartFallback
+
+            var isSmartSection: Bool {
+                switch self {
+                case .smartGroup, .smartStagingNew, .smartPinnedActive, .smartFallback: true
+                case .pinned, .bucket: false
+                }
+            }
         }
         let kind: Kind
         let items: [Item]
+
+        /// Highest-priority status dot across all members of this section (red > yellow > green).
+        var dominantStatusMarker: SessionPresentation.StatusMarker? {
+            SessionPresentation.dominantStatusMarker(in: items.lazy.map(\.session))
+        }
+
+        /// Single entry point for section header status-dot display across inline and stacked dock surfaces
+        /// for both Smart List and date-grouped sections.
+        func headerStatusDot(
+            surface: SessionPresentation.SmartHeaderSurface
+        ) -> SessionPresentation.StatusMarker? {
+            SessionPresentation.sectionHeaderStatusDot(
+                in: items.lazy.map(\.session),
+                surface: surface
+            )
+        }
         var id: String {
             switch kind {
             case .pinned: "pinned"
@@ -119,6 +142,30 @@ enum DesktopSidebarProjection {
             if changed {
                 rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
             }
+        }
+
+        mutating func reconcileAliases(resolveKey: (String) -> String) {
+            let existing = ids
+            for oldKey in existing {
+                let nextKey = resolveKey(oldKey)
+                if !nextKey.isEmpty, nextKey != oldKey {
+                    migrate(from: oldKey, to: nextKey)
+                }
+            }
+        }
+
+        mutating func migrate(from oldKey: String, to newKey: String) {
+            guard !oldKey.isEmpty, !newKey.isEmpty, oldKey != newKey else { return }
+            guard let oldIdx = ids.firstIndex(of: oldKey) else { return }
+            if firstSeenTime[newKey] != nil {
+                ids.remove(at: oldIdx)
+                firstSeenTime.removeValue(forKey: oldKey)
+            } else {
+                ids[oldIdx] = newKey
+                let t = firstSeenTime.removeValue(forKey: oldKey) ?? 0
+                firstSeenTime[newKey] = t
+            }
+            rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
         }
 
         func position(of id: String) -> Int { rank[id] ?? Int.max }
@@ -239,14 +286,13 @@ enum DesktopSidebarProjection {
 
         var stagingItems = resolve(snapshot.stagingNew, seen: &seen, allowFallback: false)
         let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
-        var orderedSections: [(lastActiveAt: Double, order: Int, section: Section)] = []
-        for (idx, group) in snapshot.groups.enumerated() {
+        var orderedSections: [(lastActiveAt: Double, section: Section)] = []
+        for group in snapshot.groups {
             let groupItems = resolve(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
             if !groupItems.isEmpty {
                 let lastActive = groupItems.map(\.session.mtime).max() ?? group.lastActiveAt
                 orderedSections.append((
                     lastActive,
-                    idx,
                     Section(
                         kind: .smartGroup(id: group.id, name: group.name, desc: group.desc),
                         items: groupItems
@@ -257,15 +303,12 @@ enum DesktopSidebarProjection {
         let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
         if !fallbackItems.isEmpty {
             let fallbackLastActive = fallbackItems.map(\.session.mtime).max() ?? 0
-            orderedSections.append((
-                fallbackLastActive,
-                snapshot.groups.count,
-                Section(kind: .smartFallback, items: fallbackItems)
-            ))
-        }
-        orderedSections.sort {
-            if $0.lastActiveAt != $1.lastActiveAt { return $0.lastActiveAt > $1.lastActiveAt }
-            return $0.order < $1.order
+            let fallbackEntry = (fallbackLastActive, Section(kind: .smartFallback, items: fallbackItems))
+            if let insertIdx = orderedSections.firstIndex(where: { $0.lastActiveAt < fallbackLastActive }) {
+                orderedSections.insert(fallbackEntry, at: insertIdx)
+            } else {
+                orderedSections.append(fallbackEntry)
+            }
         }
 
         // Surface any newly created live session immediately (0ms) even before the next smartlist poll,

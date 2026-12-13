@@ -527,6 +527,41 @@ nonisolated enum MacHostCommand {
         return url
     }
 
+    struct PairingSessionInfo: Sendable, Equatable {
+        let url: String
+        let code: String
+        let hostName: String
+        let mode: String
+        let ttlSecs: Int
+    }
+
+    static func pairingSession(
+        corral: URL,
+        mode: String = "full",
+        ttlSecs: Int = 300
+    ) async throws -> PairingSessionInfo {
+        let output = try await run(
+            corral,
+            ["remote", "pair", "--mode", mode, "--ttl-secs", String(ttlSecs), "--json"],
+            timeout: 300
+        )
+        let data = try envelopeData(output.stdout, fallback: output.stderr)
+        guard let url = data["url"] as? String, !url.isEmpty else {
+            throw Failure.message(lastLine(output.stderr) ?? String(localized: "error.unknown"))
+        }
+        let code = (data["code"] as? String) ?? ""
+        let hostName = (data["host_name"] as? String) ?? Host.current().localizedName ?? "Mac"
+        let resolvedMode = (data["mode"] as? String) ?? mode
+        let resolvedTTL = (data["ttl_secs"] as? Int) ?? ttlSecs
+        return PairingSessionInfo(
+            url: url,
+            code: code,
+            hostName: hostName,
+            mode: resolvedMode,
+            ttlSecs: resolvedTTL
+        )
+    }
+
     /// The `data` object of the CLI's JSON envelope, or its error message.
     private static func envelopeData(_ stdout: Data, fallback: Data = Data()) throws -> [String: Any] {
         guard let object = try? JSONSerialization.jsonObject(with: stdout) as? [String: Any] else {
@@ -615,7 +650,7 @@ nonisolated enum MacHostCommand {
     }
 
     private final class SubprocessPipeCollector: @unchecked Sendable {
-        let ioQueue = DispatchQueue(label: "com.x0c.corral.hostcmd.io", qos: .utility)
+        let ioQueue = DispatchQueue(label: "com.caozc.corral.hostcmd.io", qos: .utility)
         private let outHandle: FileHandle
         private let errHandle: FileHandle
         private let continuation: OneShotThrowingContinuation<Output>

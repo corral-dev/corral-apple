@@ -38,8 +38,8 @@ settings:
     SWIFT_APPROACHABLE_CONCURRENCY: YES
     GENERATE_ASSET_SYMBOL_EXTENSIONS: YES
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
-    MARKETING_VERSION: "1.0.245"
-    CURRENT_PROJECT_VERSION: "272"
+    MARKETING_VERSION: "1.0.246"
+    CURRENT_PROJECT_VERSION: "281"
     CODE_SIGN_STYLE: Automatic
 
 configFiles:
@@ -91,6 +91,7 @@ targets:
         NSPhotoLibraryUsageDescription: Corral lets you pick a photo to send to a running assistant session.
         NSMicrophoneUsageDescription: Corral uses the microphone for real-time voice input to your assistant sessions.
         NSLocalNetworkUsageDescription: Corral uses the local network to connect directly to your computer without a public relay.
+        ITSAppUsesNonExemptEncryption: false
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UIBackgroundModes:
@@ -195,12 +196,13 @@ targets:
       base:
         PRODUCT_NAME: Corral
         PRODUCT_BUNDLE_IDENTIFIER: com.example.corral
-        MARKETING_VERSION: "1.0.30"
-        CURRENT_PROJECT_VERSION: "225"
+        MARKETING_VERSION: "1.0.31"
+        CURRENT_PROJECT_VERSION: "235"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES
         OTHER_CODE_SIGN_FLAGS: "--timestamp"
+        CODE_SIGN_ENTITLEMENTS: macOS/CorralMac.entitlements
         CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
         COMBINE_HIDPI_IMAGES: YES
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
@@ -211,6 +213,64 @@ targets:
         # Direct-download only: a future store target must strip SUFeedURL,
         # the SUPublicEDKey/SU* keys and the Sparkle dependency entirely
         # (store builds exclude the updater; see AGENTS.md Mac delivery).
+        CFBundleDisplayName: Corral
+        CorralKeychainAccessGroup: $(AppIdentifierPrefix)$(CORRAL_KEYCHAIN_GROUP)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSBonjourServices:
+          - _corral._tcp.
+        NSLocalNetworkUsageDescription: Corral uses the local network to connect directly to your computer without a public relay.
+        NSMicrophoneUsageDescription: Corral uses the microphone for real-time voice input to your assistant sessions and terminal.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.example.corral
+            CFBundleURLSchemes:
+              - corral
+
+  CorralMacStore:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: macOS
+        excludes:
+          - "**/.DS_Store"
+          - AppIcon.icon
+          - "AppIcon.icon/**"
+      - path: macOS/AppIcon.icon
+        buildPhase: resources
+      - path: Shared
+        excludes:
+          - "**/.DS_Store"
+          - Resources/ChatDiagrams
+      - path: Shared/Resources/ChatDiagrams
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: SwiftTerm
+      - package: SwiftMath
+      - package: SubswapKit
+        product: SubswapQuotaCore
+      - package: SubswapKit
+        product: SubswapQuotaUI
+    settings:
+      base:
+        PRODUCT_NAME: Corral
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.corral
+        MARKETING_VERSION: "1.0.31"
+        CURRENT_PROJECT_VERSION: "235"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: macOS/CorralMacStore.entitlements
+        CODE_SIGN_STYLE: Automatic
+        COMBINE_HIDPI_IMAGES: YES
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+    info:
+      path: macOS/Store-Info.plist
+      properties:
+        LSApplicationCategoryType: public.app-category.developer-tools
+        ITSAppUsesNonExemptEncryption: false
         CFBundleDisplayName: Corral
         CorralKeychainAccessGroup: $(AppIdentifierPrefix)$(CORRAL_KEYCHAIN_GROUP)
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -267,6 +327,14 @@ schemes:
     build:
       targets:
         CorralMac: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  CorralMacStore:
+    build:
+      targets:
+        CorralMacStore: all
     run:
       config: Debug
     archive:

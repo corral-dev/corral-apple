@@ -27,7 +27,7 @@ struct SessionListContextActions {
 /// results and its isolated UI fixture. `row` defaults to the list row.
 struct SessionListItem<Row: View>: View {
     let session: SessionSummary
-    let onPin: () -> Void
+    var onPin: (() -> Void)? = nil
     let onStop: () -> Void
     let onDelete: (SessionSummary) -> Void
     var onOpen: (() -> Void)? = nil
@@ -45,8 +45,10 @@ struct SessionListItem<Row: View>: View {
             }
             .listRowInsets(SessionListLayout.rowInsets)
             .swipeActions(edge: .leading) {
-                pinButton
-                    .tint(Palette.accent)
+                if let onPin {
+                    pinButton(action: onPin)
+                        .tint(Palette.accent)
+                }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 // This action asks; only the dialog's destructive action deletes.
@@ -93,7 +95,9 @@ struct SessionListItem<Row: View>: View {
                         ) : nil
                     )
                 } else {
-                    pinButton
+                    if let onPin {
+                        pinButton(action: onPin)
+                    }
                     if session.live {
                         Button(action: onStop) {
                             Label("sessions.action.stop", systemImage: "stop.fill")
@@ -160,9 +164,9 @@ struct SessionListItem<Row: View>: View {
         }
     }
 
-    private var pinButton: some View {
+    private func pinButton(action: @escaping () -> Void) -> some View {
         let isPinned = session.pinned == true || session.group?.pinned == true
-        return Button(action: onPin) {
+        return Button(action: action) {
             Label(isPinned ? "sessions.action.unpin" : "sessions.action.pin",
                   systemImage: isPinned ? "pin.slash" : "pin")
         }
@@ -172,7 +176,7 @@ struct SessionListItem<Row: View>: View {
 extension SessionListItem where Row == SessionRowView {
     init(
         session: SessionSummary,
-        onPin: @escaping () -> Void,
+        onPin: (() -> Void)? = nil,
         onStop: @escaping () -> Void,
         onDelete: @escaping (SessionSummary) -> Void,
         onOpen: (() -> Void)? = nil,

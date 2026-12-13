@@ -21,7 +21,7 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: rowHeight) }
 
     private enum Key: String {
-        case escape, control, tab, tilde, slash, left, down, up, right, touch, keyboard
+        case escape, control, tab, tilde, slash, left, down, up, right, mic, touch, keyboard
 
         var title: String? {
             switch self {
@@ -40,6 +40,7 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
             case .down: return "arrow.down"
             case .up: return "arrow.up"
             case .right: return "arrow.right"
+            case .mic: return "mic"
             case .touch: return "hand.draw"
             case .keyboard: return "keyboard.chevron.compact.down"
             default: return nil
@@ -55,6 +56,7 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
             case .down: String(localized: "terminal.keypad.arrow_down")
             case .up: String(localized: "terminal.keypad.arrow_up")
             case .right: String(localized: "terminal.keypad.arrow_right")
+            case .mic: String(localized: "voice.input.start")
             case .touch: String(localized: "terminal.keypad.local_touch")
             default: title
             }
@@ -86,6 +88,7 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
     private func buildRow(terminal: TerminalView) {
         let keys: [Key] = [.escape, .control, .tab, .tilde, .slash, .left, .down, .up, .right, .touch, .keyboard]
         keys.map(makeButton).forEach(row.addArrangedSubview)
+        _ = makeButton(.mic)
         row.axis = .horizontal
         row.distribution = .fillEqually
         row.spacing = Self.keySpacing
@@ -116,7 +119,7 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
     }
 
     private func updateWidthCap() {
-        let count = CGFloat(row.arrangedSubviews.count)
+        let count = CGFloat(row.arrangedSubviews.filter { !$0.isHidden }.count)
         guard count > 0 else { return }
         let cap = count * Self.maxKeyWidth + (count - 1) * Self.keySpacing
         if abs((widthCap?.constant ?? 0) - cap) > 0.5 { widthCap?.constant = cap }
@@ -127,7 +130,7 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
                                             label: key.label)
         TerminalKeyButton.onActivate(button) { [weak self] in self?.perform(key) }
         switch key {
-        case .control, .touch, .keyboard: modifiers[key] = button
+        case .control, .mic, .touch, .keyboard: modifiers[key] = button
         default: break
         }
         if key.isArrow {
@@ -140,6 +143,19 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
 
     @objc func refreshState() {
         guard let terminal else { return }
+        if let micButton = modifiers[.mic] {
+            let shouldInclude = VoiceInputPluginRegistry.shared.isEnabled
+            let currentlyIncluded = row.arrangedSubviews.contains(micButton)
+            if shouldInclude && !currentlyIncluded {
+                let insertIdx = modifiers[.touch].flatMap { row.arrangedSubviews.firstIndex(of: $0) } ?? row.arrangedSubviews.count
+                row.insertArrangedSubview(micButton, at: insertIdx)
+                updateWidthCap()
+            } else if !shouldInclude && currentlyIncluded {
+                row.removeArrangedSubview(micButton)
+                micButton.removeFromSuperview()
+                updateWidthCap()
+            }
+        }
         modifiers[.control]?.isSelected = terminal.controlModifier
         modifiers[.touch]?.isSelected = !terminal.allowMouseReporting
         let showingFunctionKeys = terminal.inputView != nil
@@ -163,6 +179,10 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
         case .control:
             terminal.controlModifier.toggle()
             refreshState()
+        case .mic:
+            if let host = terminal as? ShellTerminalHost {
+                VoiceInputPluginRegistry.shared.requestTerminalToggle(sessionKey: host.stream?.sessionKey)
+            }
         case .touch:
             terminal.allowMouseReporting.toggle()
             refreshState()

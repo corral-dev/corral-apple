@@ -20,7 +20,10 @@ SOURCES = [
     "Shared/Core/Conversation/ChatHistoryPullState.swift", "Shared/UI/Chat/ChatScrollView.swift",
     "Shared/UI/Chat/MacPathLinks.swift", "Shared/UI/Chat/MacConversationTextDocument.swift", "Shared/UI/Chat/SelectableAttributedText.swift",
     "Shared/Core/Conversation/ChatDiagramBlock.swift",
-    "Shared/UI/Chat/ChatMarkdown.swift", "Shared/UI/Chat/ChatMarkdownVisuals.swift", "Shared/UI/Chat/MacMarkdownTable.swift",
+    "Shared/UI/Chat/ChatMarkdown.swift", "Shared/Core/Conversation/MarkdownCJKNormalizer.swift",
+    "Shared/Core/Conversation/MarkdownMathScanner.swift",
+    "Shared/UI/Chat/ChatMathRenderer.swift",
+    "Shared/UI/Chat/ChatMarkdownVisuals.swift", "Shared/UI/Chat/MacMarkdownTable.swift",
     "Shared/UI/Chat/ToolActivityView.swift", "scripts/mac-chat-reflow/Support.swift",
     "scripts/mac-chat-open/Probe.swift",
 ]

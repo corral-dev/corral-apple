@@ -99,6 +99,26 @@ nonisolated enum ForegroundReconnectDecision: Sendable {
     }
 }
 
+/// Policy for retrying a local/loopback upgrade while connected over relay.
+nonisolated enum LocalUpgradePolicy: Sendable {
+    static let retryInterval: TimeInterval = 30
+
+    static func shouldAttemptPeriodicUpgrade(
+        isControl: Bool,
+        isUsable: Bool,
+        activeTransport: ConnectionTransport?,
+        reconnectIncludeLocal: Bool,
+        hasPendingUpgrade: Bool,
+        lastAttemptAt: Date?,
+        now: Date = Date()
+    ) -> Bool {
+        guard isControl, isUsable, activeTransport == .relay,
+              reconnectIncludeLocal, !hasPendingUpgrade else { return false }
+        guard let lastAttemptAt else { return true }
+        return now.timeIntervalSince(lastAttemptAt) >= retryInterval
+    }
+}
+
 /// 换网/回前台探测决策（可测的纯逻辑部分）。
 ///
 /// 真探测是 `RemoteClient.probeAndMigrateIfNeeded()`：短超时 hello 成功则

@@ -120,6 +120,14 @@ nonisolated struct SmartListSnapshot: Codable, Equatable, Sendable {
         stagingNew.count + pinnedActive.count + groups.reduce(0) { $0 + $1.sessions.count } + fallbackRecent.count
     }
 
+    var needsInitialCatchUp: Bool {
+        let hasAnySessions = !groups.isEmpty
+            || !stagingNew.isEmpty
+            || !fallbackRecent.isEmpty
+            || !pinnedActive.isEmpty
+        return (groups.isEmpty && hasAnySessions) || !stagingNew.isEmpty
+    }
+
     enum CodingKeys: String, CodingKey {
         case revision, groups
         case schemaVersion = "schema_version"

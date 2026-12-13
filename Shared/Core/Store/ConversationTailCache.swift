@@ -104,6 +104,36 @@ enum ConversationTailCache {
         ConversationTailWriter.shared.schedule(snapshot, at: url, root: root)
     }
 
+    /// Migrates any unconfirmed local optimistic/queued messages (including staged
+    /// image/file payloads) when a provisional session key promotes to canonical,
+    /// so the newly opened canonical store and hover preview keep local turns intact.
+    static func migrateLocalPending(hostID: String, from oldKey: String, to newKey: String) {
+        guard !hostID.isEmpty, !oldKey.isEmpty, !newKey.isEmpty, oldKey != newKey else { return }
+        guard let source = load(hostID: hostID, sessionKey: oldKey) else { return }
+        let localMessages = source.messages.filter { $0.seq < 0 || $0.hasLocalAttachments }
+        guard !localMessages.isEmpty else { return }
+        if let existing = load(hostID: hostID, sessionKey: newKey) {
+            let combined = ConversationMessageMerge.combining(existing.messages, with: localMessages)
+            let updated = ConversationHistoryBudget.snapshot(
+                hostID: hostID,
+                sessionKey: newKey,
+                messages: combined,
+                hasMoreHistory: existing.hasMoreHistory,
+                generation: existing.generation
+            )
+            save(updated)
+        } else {
+            let migrated = ConversationHistoryBudget.snapshot(
+                hostID: hostID,
+                sessionKey: newKey,
+                messages: localMessages,
+                hasMoreHistory: false,
+                generation: 0
+            )
+            save(migrated)
+        }
+    }
+
     static func remove(hostID: String, sessionKey: String) {
         guard let root = rootDirectory() else { return }
         ConversationTailWriter.shared.remove(
@@ -234,7 +264,7 @@ nonisolated final class ConversationTailWriter: @unchecked Sendable {
         var entries: [IndexEntry]
     }
 
-    private let queue = DispatchQueue(label: "com.x0c.corral.conversation-tails", qos: .utility)
+    private let queue = DispatchQueue(label: "com.caozc.corral.conversation-tails", qos: .utility)
     private let lock = NSLock()
     private var pending: [URL: Pending] = [:]
     private var memoryCache: [URL: ConversationTailSnapshot] = [:]

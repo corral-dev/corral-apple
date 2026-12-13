@@ -41,7 +41,7 @@ enum MacPathLinks {
             var range = trimmed(match.range, in: string)
             guard range.length > 2 else { continue }
             var skipMatch = false
-            let codeBlockKey = NSAttributedString.Key("com.x0c.corral.chatCodeBlock")
+            let codeBlockKey = NSAttributedString.Key("com.caozc.corral.chatCodeBlock")
             mutable.enumerateAttributes(in: range, options: []) { attrs, _, stop in
                 if attrs[.link] != nil || attrs[codeBlockKey] != nil {
                     skipMatch = true
