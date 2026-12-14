@@ -302,9 +302,10 @@ final class HostStore {
     }
 }
 
-/// 连接走的通路：局域网直连或公网中继。
+/// 连接走的通路：局域网直连、P2P 打洞或公网中继。
 nonisolated enum ConnectionTransport: String, Sendable, Equatable {
     case local
+    case p2p
     case relay
 }
 
@@ -312,6 +313,7 @@ nonisolated enum ConnectionTransport: String, Sendable, Equatable {
 nonisolated struct ConnectCandidate: Sendable, Equatable {
     enum Kind: Sendable, Equatable {
         case direct(URL)
+        case p2p(endpointID: String, relayHint: String?)
         case relay(baseURL: URL, hostID: String)
     }
 
@@ -320,12 +322,13 @@ nonisolated struct ConnectCandidate: Sendable, Equatable {
     var transport: ConnectionTransport {
         switch kind {
         case .direct: .local
+        case .p2p: .p2p
         case .relay: .relay
         }
     }
 
-    /// 局域网不可达时必须尽快失败，绝不能堵死中继抢答。
-    /// 本机回环给 6 秒（扛住内存紧张/swap/worker 重启抖动）；局域网给 3 秒；中继 8 秒。
+    /// 局域网不可达时必须尽快失败，绝不能堵死 P2P / 中继抢答。
+    /// 本机回环给 6 秒（扛住内存紧张/swap/worker 重启抖动）；局域网给 3 秒；P2P / 中继 8 秒。
     var timeout: TimeInterval {
         switch kind {
         case let .direct(url):
@@ -334,8 +337,19 @@ nonisolated struct ConnectCandidate: Sendable, Equatable {
                 return 6
             }
             return 3
+        case .p2p:
+            return 8
         case .relay:
             return 8
+        }
+    }
+
+    var dedupKey: String? {
+        switch kind {
+        case .direct, .relay:
+            return url?.absoluteString
+        case let .p2p(endpointID, _):
+            return "p2p:\(endpointID)"
         }
     }
 
@@ -343,6 +357,8 @@ nonisolated struct ConnectCandidate: Sendable, Equatable {
         switch kind {
         case let .direct(url):
             return url
+        case .p2p:
+            return nil
         case let .relay(baseURL, hostID):
             let base = baseURL.absoluteString.hasSuffix("/")
                 ? String(baseURL.absoluteString.dropLast())
@@ -375,8 +391,7 @@ nonisolated extension HostInfo {
         var seen: Set<String> = []
 
         func append(_ candidate: ConnectCandidate) {
-            guard let url = candidate.url else { return }
-            let key = url.absoluteString
+            guard let key = candidate.dedupKey else { return }
             guard seen.insert(key).inserted else { return }
             result.append(candidate)
         }
@@ -419,7 +434,15 @@ nonisolated extension HostInfo {
             let start = all.isEmpty ? 0 : (max(round, 0) * windowSize) % all.count
             let window = (0..<windowSize).map { all[(start + $0) % all.count] }
             result = loopbacks + window
-            seen = Set(result.compactMap { $0.url?.absoluteString })
+            seen = Set(result.compactMap(\.dedupKey))
+        }
+
+        if let ep = p2pEndpointID?.trimmingCharacters(in: .whitespacesAndNewlines), !ep.isEmpty {
+            let hint = p2pRelayURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+            append(ConnectCandidate(kind: .p2p(
+                endpointID: ep,
+                relayHint: (hint?.isEmpty == false) ? hint : nil
+            )))
         }
 
         var relayStrings: [String] = []

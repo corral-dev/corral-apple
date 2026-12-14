@@ -112,7 +112,7 @@ nonisolated enum LocalUpgradePolicy: Sendable {
         lastAttemptAt: Date?,
         now: Date = Date()
     ) -> Bool {
-        guard isControl, isUsable, activeTransport == .relay,
+        guard isControl, isUsable, activeTransport == .relay || activeTransport == .p2p,
               reconnectIncludeLocal, !hasPendingUpgrade else { return false }
         guard let lastAttemptAt else { return true }
         return now.timeIntervalSince(lastAttemptAt) >= retryInterval

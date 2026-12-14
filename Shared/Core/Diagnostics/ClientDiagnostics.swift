@@ -35,6 +35,8 @@ nonisolated struct ClientDiagnosticRecord: Codable, Sendable {
     let stage: String?
     let durationMs: Double?
     let errorCode: Int?
+    /// Fixed RPC error code string from `RemoteCallError` (e.g. `unavailable`, `not_found`).
+    let remoteErrorCode: String?
     let reason: ClientDiagnosticFailure?
     let terminal: TerminalDiagnosticContext?
 }
@@ -119,14 +121,15 @@ nonisolated enum LaunchClock {
     }
 
     func record(_ event: ClientDiagnosticEvent, plane: String? = nil, method: String? = nil, stage: String? = nil,
-                durationMs: Double? = nil, errorCode: Int? = nil, reason: ClientDiagnosticFailure? = nil,
-                terminal: TerminalDiagnosticContext? = nil) {
+                durationMs: Double? = nil, errorCode: Int? = nil, remoteErrorCode: String? = nil,
+                reason: ClientDiagnosticFailure? = nil, terminal: TerminalDiagnosticContext? = nil) {
         sequence += 1
         counters[event.rawValue, default: 0] += 1
         // Successful responses are counters, not an unbounded per-frame trace.
         if event != .responseReceived {
             events.append(ClientDiagnosticRecord(sequence: sequence, timestamp: Date().timeIntervalSince1970,
-                event: event, plane: plane, method: method, stage: stage, durationMs: durationMs, errorCode: errorCode, reason: reason, terminal: terminal))
+                event: event, plane: plane, method: method, stage: stage, durationMs: durationMs,
+                errorCode: errorCode, remoteErrorCode: remoteErrorCode, reason: reason, terminal: terminal))
             if events.count > 128 { events.removeFirst(events.count - 128) }
             let label = event.rawValue
             let code = errorCode ?? 0
@@ -223,7 +226,9 @@ nonisolated enum LaunchClock {
     func traceTerminal(_ context: TerminalDiagnosticContext, durationMs: Double?, error: (any Error)?,
                        stage: String? = nil) {
         diagnostics.record(.terminal, stage: stage, durationMs: durationMs,
-                           errorCode: error.map { ($0 as NSError).code }, terminal: context)
+                           errorCode: error.map { ($0 as NSError).code },
+                           remoteErrorCode: (error as? RemoteCallError)?.code,
+                           terminal: context)
         diagnostics.persist(state: diagnosticState)
     }
 
@@ -235,8 +240,52 @@ nonisolated enum LaunchClock {
                   durationMs: Double? = nil, error: (any Error)? = nil, reason: ClientDiagnosticFailure? = nil,
                   stage: String? = nil) {
         diagnostics.record(event, plane: isControl.map { $0 ? "control" : "data" }, stage: stage,
-                           durationMs: durationMs, errorCode: error.map { ($0 as NSError).code }, reason: reason)
+                           durationMs: durationMs, errorCode: error.map { ($0 as NSError).code },
+                           remoteErrorCode: (error as? RemoteCallError)?.code, reason: reason)
         diagnostics.persist(state: diagnosticState, force: event == .created || event == .disconnected)
+    }
+
+    /// Collects a sanitized diagnostic bundle combining local client state/events
+    /// with a read-only `host.diagnose` snapshot from the connected host.
+    func collectDiagnosticsJSON() async -> String {
+        let clientReport = diagnostics.report(state: diagnosticState)
+        let clientObject: Any
+        if let data = try? JSONEncoder().encode(clientReport),
+           let obj = try? JSONSerialization.jsonObject(with: data) {
+            clientObject = obj
+        } else {
+            clientObject = [:]
+        }
+        let hostObject: Any
+        if state == .ready {
+            do {
+                let raw = try await callRaw(WireProtocol.mHostDiagnose, params: [:], timeout: 3)
+                if let ok = raw["ok"] as? Bool, ok, let payload = raw["d"] {
+                    hostObject = payload
+                } else if let err = RemoteCallError(from: raw) {
+                    hostObject = ["available": false, "error_code": err.code, "message": err.message]
+                } else {
+                    hostObject = ["available": false, "error_code": "invalid_response"]
+                }
+            } catch let err as RemoteCallError {
+                hostObject = ["available": false, "error_code": err.code, "message": err.message]
+            } catch {
+                hostObject = ["available": false, "error_code": String(describing: error)]
+            }
+        } else {
+            hostObject = ["available": false, "error_code": "not_connected"]
+        }
+        let bundle: [String: Any] = [
+            "schema_version": 1,
+            "collected_at": Date().timeIntervalSince1970,
+            "client": clientObject,
+            "host": hostObject,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: bundle, options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return "{}"
     }
 }
 

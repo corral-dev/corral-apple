@@ -29,8 +29,12 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>CorralKeychainAccessGroup</key>
-	<string>$(AppIdentifierPrefix)$(CORRAL_KEYCHAIN_GROUP)</string>
+	<key>CorralP2PRelayURL</key>
+	<string>$(CORRAL_P2P_RELAY_URL)</string>
+	<key>CorralPushGatewayURL</key>
+	<string>$(CORRAL_PUSH_GATEWAY_URL)</string>
+	<key>CorralPushRegisterKey</key>
+	<string>$(CORRAL_PUSH_REGISTER_KEY)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSAppTransportSecurity</key>

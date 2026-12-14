@@ -17,20 +17,31 @@ enum MacConnectionInspection {
         _ = await client.probeAndMigrateIfNeeded()
         checks["healthy_path_kept"] = client.controlPlane === original && client.isUsable
         let oldData = client.dataPlane
-        client.dataWebSocket?.cancel(with: .goingAway, reason: nil)
+        client.dataTransport?.close()
         checks["data_recovered"] = await wait { client.dataPlaneConfirmed && client.dataPlane !== oldData }
         let old = client.controlPlane
-        client.webSocket?.cancel(with: .goingAway, reason: nil)
+        client.controlTransport?.close()
         checks["control_recovered"] = await wait { client.isUsable && client.controlPlane !== old && client.dataPlaneConfirmed }
         await feed.refresh(showLoading: false)
         checks["list_restored"] = !feed.listStore.windowSessions.isEmpty && feed.loadError == nil
         let originalLocalPreference = client.reconnectIncludeLocal
+        if let p2pEP = client.reconnectHost?.p2pEndpointID, !p2pEP.isEmpty {
+            client.forcedTransportFilter = .p2p
+            client.setIncludeLocal(false)
+            client.reconnectNow(force: true)
+            checks["p2p_confirmed"] = await wait { client.isUsable && client.activeTransport == .p2p && client.dataPlaneConfirmed }
+            await feed.refresh(showLoading: false)
+            checks["p2p_list_restored"] = !feed.listStore.windowSessions.isEmpty && feed.loadError == nil
+            client.forcedTransportFilter = nil
+        }
         if let relay = client.reconnectHost?.relayURL, !relay.isEmpty {
+            client.forcedTransportFilter = .relay
             client.setIncludeLocal(false)
             client.reconnectNow(force: true)
             checks["relay_confirmed"] = await wait { client.isUsable && client.activeTransport == .relay && client.dataPlaneConfirmed }
             await feed.refresh(showLoading: false)
             checks["relay_list_restored"] = !feed.listStore.windowSessions.isEmpty && feed.loadError == nil
+            client.forcedTransportFilter = nil
         }
         let full = try? await client.call(WireProtocol.mSessionsWatch,
             params: ["limit": 10000], as: SessionsListResponse.self)

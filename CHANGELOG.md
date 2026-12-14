@@ -6,6 +6,20 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.32 (236)
+
+### English
+
+- Added built-in zero-config iroh P2P NAT traversal over QUIC, Pro iroh-relay prewarm, and the stateless HTTP push grant client.
+- Fixed unread status dots staying lit when clicking or focusing an already-open or split session pane on Mac by clearing unread locally and sending `session.markRead` to the host.
+- Recorded the actual host RPC error code string in `ClientDiagnostics` and added Help → Copy Diagnostics on Mac to copy a sanitized local + remote host diagnostic bundle in one click.
+
+### 简体中文
+
+- 新增内置免配置 iroh P2P（QUIC）NAT 穿透、Pro iroh-relay 预热与无状态 HTTP 推送授权客户端。
+- 修复 Mac 端点击或聚焦已打开/分屏中的会话时红点不消的问题，现在会立即本地清红点并向宿主机发送 `session.markRead`。
+- 在 `ClientDiagnostics` 中记录宿主机返回的真实 RPC 错误码，并在 Mac 端「帮助 → 复制诊断信息」中新增一键复制本机与远程宿主机脱敏诊断包。
+
 ## Mac 1.0.31 (235)
 
 ### English

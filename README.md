@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/corral-dev/corral-apple/releases/latest"><img src="https://img.shields.io/github/v/release/corral-dev/corral-apple?color=256B4C&label=Mac%20release" alt="Latest Mac release"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%2026%2B%20%7C%20iOS%2017%2B-256B4C" alt="Platforms: macOS 26+ and iOS 17+">
+  <img src="https://img.shields.io/badge/platform-macOS%2026%2B%20%7C%20iOS%2017.5%2B-256B4C" alt="Platforms: macOS 26+ and iOS 17.5+">
   <a href="https://github.com/x0c/homebrew-tap"><img src="https://img.shields.io/badge/homebrew--cask-x0c%2Ftap%2Fcorral--mac-256B4C" alt="Homebrew Cask"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 license"></a>
 </p>
@@ -109,7 +109,7 @@ Inspect read-only 5-hour and 7-day remaining quotas and countdowns across Claude
 
 ### Smart Mobile Triage & Offline Cache
 
-Keep moving from your iPhone: surface waiting (`?`) and unread (`●`) sessions first across all six assistants, filter by assistant or project over frame-0 offline cache, search history across sessions, and connect over Wi-Fi or self-hosted [corral-relay](https://github.com/corral-dev/corral-relay).
+Keep moving from your iPhone: surface waiting (`?`) and unread (`●`) sessions first across all six assistants, filter by assistant or project over frame-0 offline cache, search history across sessions, and connect automatically over Wi-Fi, built-in zero-config P2P NAT traversal (`iroh`), or optional self-hosted [corral-relay](https://github.com/corral-dev/corral-relay).
 
 </td>
 <td width="54%" align="center">
@@ -167,7 +167,7 @@ The **Mac app** is available via Homebrew Cask or as a signed, notarized DMG dow
 | Client | Requirements |
 | --- | --- |
 | Mac | macOS 26+ (source builds also need Xcode with macOS 26 SDK) |
-| iPhone | iOS 17+, Xcode, your own signing team, and a physical iPhone |
+| iPhone | iOS 17.5+, Xcode, your own signing team, and a physical iPhone |
 | Host | [Corral CLI](https://github.com/corral-dev/corral-tui#install) on macOS or Linux with at least one installed coding assistant |
 
 ### Mac
@@ -224,17 +224,17 @@ brew install x0c/tap/corral
 corral remote pair
 ```
 
-Scan or paste the pairing code inside the app on the same Wi-Fi network (`--readonly` for view-only access). Keep the host awake so hosted agents remain reachable.
+Scan or paste the pairing code inside the app (`--readonly` for view-only access). On the same Wi-Fi network, Corral connects directly over LAN; when you switch to cellular or another network, built-in `iroh` P2P NAT traversal punches through automatically with stateless relay fallback—no server or VPN setup required. Keep the host awake so hosted agents remain reachable.
 
-### Cross-Network Access & Push Alerts
+### Custom Relay & Push Alerts
 
-Deploy your own [Corral relay](https://github.com/corral-dev/corral-relay#quick-start) and point your host at its `wss://` endpoint. Open-source builds do not bundle a shared hosted relay. Configure matching APNs credentials on your relay for iPhone push notifications.
+To use your own stateless `iroh-relay` for P2P, pass `corral remote on --p2p-relay-url https://...` (or disable P2P with `--no-p2p`). For strict TCP-443-only networks or encrypted iPhone APNs background push notifications, you can also deploy your own [Corral relay](https://github.com/corral-dev/corral-relay#quick-start) and configure matching APNs credentials. Open-source builds never embed a maintainer-operated shared relay.
 
 ---
 
 ## Privacy & Help
 
-- Remote payloads and push notifications use end-to-end encryption; relays see only routing IDs, timestamps, and byte counts.
+- Every LAN, P2P (`iroh`), and relay session is end-to-end encrypted (`X25519 + ChaCha20-Poly1305`, plus post-quantum hybrid `X-Wing ML-KEM-768 + ML-DSA-65` on supported Apple OS versions); relays see only routing IDs, timestamps, and byte counts.
 - Keys live in Apple Keychain; conversation caches stay strictly local on-device. See [PRIVACY.md](PRIVACY.md).
 - **Links:** [Build & signing guide](docs/PUBLIC_BUILD_GUIDE.md) · [Issues](https://github.com/corral-dev/corral-apple/issues/new/choose) · [Contributing](CONTRIBUTING.md) · [CLA](CLA.md) · [Security](https://github.com/corral-dev/corral-apple/security/advisories/new)
 

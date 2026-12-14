@@ -20,8 +20,8 @@ final class RemoteConnectionStabilityTests: XCTestCase {
         let socket = session.webSocketTask(with: try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)")))
         socket.resume()
         let plane = PlaneIO(win: HandshakeRace.Win(
-            webSocket: socket,
-            urlSession: session,
+            frameTransport: WebSocketFrameTransport(webSocket: socket, urlSession: session),
+            irohConnection: nil,
             channelID: WireProtocol.zeroChannel,
             secureChannel: SecureChannel(
                 sendKey: Data(repeating: 1, count: 32),
@@ -268,8 +268,8 @@ final class RemoteConnectionStabilityTests: XCTestCase {
         let socket = session.webSocketTask(with: try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)")))
         socket.resume()
         let plane = PlaneIO(win: HandshakeRace.Win(
-            webSocket: socket,
-            urlSession: session,
+            frameTransport: WebSocketFrameTransport(webSocket: socket, urlSession: session),
+            irohConnection: nil,
             channelID: WireProtocol.zeroChannel,
             secureChannel: SecureChannel(
                 sendKey: Data(repeating: 1, count: 32),

@@ -24,8 +24,7 @@ nonisolated final class PlaneIO: @unchecked Sendable {
     /// `WireFrame` header (2 + 16 bytes) plus ChaCha20-Poly1305 counter and tag.
     static let frameOverheadBytes = 2 + WireProtocol.channelIDLength + 8 + 16
 
-    let webSocket: URLSessionWebSocketTask
-    let urlSession: URLSession
+    let transport: any RemoteFrameTransport
     let channelID: Data
     private let secureChannel: SecureChannel
     private let cryptoLock = NSLock()
@@ -41,26 +40,25 @@ nonisolated final class PlaneIO: @unchecked Sendable {
     }
 
     init(win: HandshakeRace.Win, budget: PlaneOutgoingBudget = .standard) {
-        self.webSocket = win.webSocket
-        self.urlSession = win.urlSession
+        self.transport = win.frameTransport
         self.channelID = win.channelID
         self.secureChannel = win.secureChannel
         let outbox = PlaneOutbox(budget: budget)
         self.outbox = outbox
-        let socket = win.webSocket
+        let activeTransport = win.frameTransport
         // A rejected frame must reset the destination plane, not vanish.
-        outbox.onOverflow = { [weak socket] in
-            socket?.cancel(with: .abnormalClosure, reason: nil)
+        outbox.onOverflow = { [weak activeTransport] in
+            activeTransport?.close()
         }
         // The loop must not retain `self`, so a dropped plane finishes its outbox.
         self.writer = Task.detached(priority: .userInitiated) {
             while let frame = await outbox.next() {
                 do {
-                    try await Self.send(frame.data, on: socket)
+                    try await activeTransport.sendFrame(frame.data, timeout: Self.sendTimeout)
                 } catch {
                     outbox.close(with: error)
-                    // Closing the socket makes the receive loop report the plane failure.
-                    socket.cancel(with: .abnormalClosure, reason: nil)
+                    // Closing the transport makes the receive loop report the plane failure.
+                    activeTransport.close()
                     return
                 }
                 outbox.complete(frame)
@@ -135,40 +133,9 @@ nonisolated final class PlaneIO: @unchecked Sendable {
         )
     }
 
-    private static func send(_ frame: Data, on socket: URLSessionWebSocketTask) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let gate = OneShotThrowingContinuation(continuation)
-            let watchdog = Task.detached {
-                try? await Task.sleep(for: .seconds(sendTimeout))
-                guard !Task.isCancelled else { return }
-                gate.resume(throwing: RemoteClient.ConnectionError.timeout)
-            }
-            socket.send(.data(frame)) { error in
-                watchdog.cancel()
-                if let error {
-                    gate.resume(throwing: error)
-                } else {
-                    gate.resume()
-                }
-            }
-        }
-    }
-
-    /// WebSocket 协议 ping；收到 pong 视为该平面仍活着。
-    ///
-    /// `sendPing` 的完成回调在断线竞态下可能触发不止一次；直接 resume
-    /// `CheckedContinuation` 会断言闪退，必须走一次性门闩。
+    /// Keepalive ping (WebSocket ping or application-level `FRAME_PING` on P2P QUIC).
     func sendPing() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let gate = OneShotThrowingContinuation(continuation)
-            webSocket.sendPing { error in
-                if let error {
-                    gate.resume(throwing: error)
-                } else {
-                    gate.resume()
-                }
-            }
-        }
+        try await transport.sendKeepalivePing(channelID: channelID)
         markReceived()
     }
 
@@ -180,7 +147,7 @@ nonisolated final class PlaneIO: @unchecked Sendable {
     /// would otherwise block the UI thread.
     @concurrent
     func pump() async throws -> WireResponseBox? {
-        let raw = try await receiveBinary()
+        let raw = try await transport.receiveFrame()
         markReceived()
         let (frameType, _, payload) = try WireFrame.decode(raw)
         switch frameType {
@@ -202,18 +169,6 @@ nonisolated final class PlaneIO: @unchecked Sendable {
         cryptoLock.lock()
         defer { cryptoLock.unlock() }
         return try secureChannel.decrypt(frame)
-    }
-
-    private func receiveBinary() async throws -> Data {
-        let message = try await webSocket.receive()
-        switch message {
-        case let .data(data):
-            return data
-        case let .string(text):
-            return Data(text.utf8)
-        @unknown default:
-            throw RemoteClient.ConnectionError.invalidResponse
-        }
     }
 }
 

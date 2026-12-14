@@ -96,7 +96,9 @@ import Foundation
     }
 
     func scheduleLocalUpgrade() {
-        guard upgradeTask == nil, isUsable, activeTransport == .relay, reconnectIncludeLocal else { return }
+        guard upgradeTask == nil, isUsable,
+              activeTransport == .relay || activeTransport == .p2p,
+              reconnectIncludeLocal else { return }
         lastLocalUpgradeAttemptAt = Date()
         upgradeTask = Task { [weak self] in
             guard let self else { return }

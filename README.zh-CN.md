@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/corral-dev/corral-apple/releases/latest"><img src="https://img.shields.io/github/v/release/corral-dev/corral-apple?color=256B4C&label=Mac%20release" alt="Mac 最新版本"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%2026%2B%20%7C%20iOS%2017%2B-256B4C" alt="支持平台：macOS 26+ 与 iOS 17+">
+  <img src="https://img.shields.io/badge/platform-macOS%2026%2B%20%7C%20iOS%2017.5%2B-256B4C" alt="支持平台：macOS 26+ 与 iOS 17.5+">
   <a href="https://github.com/x0c/homebrew-tap"><img src="https://img.shields.io/badge/homebrew--cask-x0c%2Ftap%2Fcorral--mac-256B4C" alt="Homebrew Cask"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 许可"></a>
 </p>
@@ -109,7 +109,7 @@
 
 ### 移动端重点分拣与离线缓存
 
-外出时通过局域网或自建 [corral-relay](https://github.com/corral-dev/corral-relay) 在 iPhone 上掌控全部六大助手：未读（`●`）与等待回答（`?`）状态一目了然，按助手或项目快速筛选，首帧即展示本地缓存历史并支持跨会话全文检索。
+外出时无需配置服务器即可在 iPhone 上掌控全部六大助手：同 Wi-Fi 自动局域网直连，出门切蜂窝网络自动走内置零配置 P2P NAT 打洞（`iroh`），也支持接入自建 [corral-relay](https://github.com/corral-dev/corral-relay)。未读（`●`）与等待回答（`?`）状态一目了然，首帧即展示本地缓存历史并支持跨会话全文检索。
 
 </td>
 <td width="54%" align="center">
@@ -166,7 +166,7 @@
 | 端别 | 环境要求 |
 | --- | --- |
 | Mac | macOS 26+（源码编译需配 macOS 26 SDK 的 Xcode） |
-| iPhone | iOS 17+、Xcode、个人 Apple 开发者签名团队及真机 |
+| iPhone | iOS 17.5+、Xcode、个人 Apple 开发者签名团队及真机 |
 | 开发机 | macOS 或 Linux 上的 [Corral CLI](https://github.com/corral-dev/corral-tui#安装)，并至少装有一款助手 |
 
 ### Mac
@@ -223,17 +223,17 @@ brew install x0c/tap/corral
 corral remote pair
 ```
 
-同局域网打开客户端扫码或粘贴配对码直连（只读查看可加 `--readonly`）。请保持开发机唤醒。
+打开客户端扫码或粘贴配对码即可连通（只读查看可加 `--readonly`）。同 Wi-Fi 下自动走局域网毫秒直连，切换蜂窝或外网后内置 `iroh` P2P NAT 打洞自动穿透并带无状态中继兜底，免自建服务器、免 VPN。请保持开发机唤醒。
 
-### 跨网络访问与推送通知
+### 自建中继与后台推送通知
 
-请自建 [Corral 中继](https://github.com/corral-dev/corral-relay#quick-start) 并在开发机填写 `wss://` 地址（开源构建不附带公共共享中继）。在中继端配置与你签名匹配的 APNs 凭据即可开启 iPhone 后台推送。
+如需将 P2P 打洞协调切至自建 `iroh-relay`，执行 `corral remote on --p2p-relay-url https://...`（或用 `--no-p2p` 关闭 P2P）。在仅放行 443 TCP 的严格网络或需要 iPhone 离线 APNs 推送时，也可自建 [Corral 中继](https://github.com/corral-dev/corral-relay#quick-start) 并配置与你签名匹配的 APNs 凭据。开源构建永不内置维护者私人共享中继。
 
 ---
 
 ## 隐私与支持
 
-- 远程通信与推送内容均端到端加密，中继仅可见路由 ID、连接时间与流量字节数。
+- 局域网、P2P（`iroh`）与中继链路均全程端到端加密（`X25519 + ChaCha20-Poly1305`，在支持的系统上自动升级后量子混合加密 `X-Wing ML-KEM-768 + ML-DSA-65`），任何中继节点仅可见路由 ID、连接时间与流量字节数。
 - 密钥存放在 Apple 钥匙串，本地缓存仅留存本机。详见 [PRIVACY.md](PRIVACY.md)。
 - **更多资源：** [构建与签名指南](docs/PUBLIC_BUILD_GUIDE.md) · [问题反馈](https://github.com/corral-dev/corral-apple/issues/new/choose) · [参与贡献](CONTRIBUTING.md) · [贡献者协议](CLA.md) · [漏洞私密报告](https://github.com/corral-dev/corral-apple/security/advisories/new)
 

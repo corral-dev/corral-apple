@@ -1,4 +1,5 @@
 import Foundation
+import IrohLib
 import os
 
 /// Early cold-launch bootstrap prewarmer: starts racing the default paired host,
@@ -71,6 +72,11 @@ nonisolated enum LaunchHandshakePrewarmer {
             round: 0
         )
         guard !candidates.isEmpty || includeLocal else { return }
+        if host.p2pEndpointID?.isEmpty == false {
+            Task.detached(priority: .utility) {
+                await IrohEndpointManager.shared.prewarmIfNeeded()
+            }
+        }
         let task = Task.detached(priority: .userInitiated) { () throws -> AuthenticatedBootstrap in
             let raceStart = ContinuousClock.now
             let hostPQPK = host.pqPublicKeyData
@@ -127,17 +133,30 @@ nonisolated enum LaunchHandshakePrewarmer {
                         bonjourHints: [],
                         round: 0
                     )
+                    let sharedIrohConn = controlWin.irohConnection
                     dataTask = Task.detached(priority: .userInitiated) {
                         let attachT0 = ContinuousClock.now
-                        let dataWin = try await RemoteClient.raceHandshakes(
-                            candidates: dataCandidates,
-                            devicePrivateKey: devicePrivateKey,
-                            hostPublicKey: publicKey,
-                            deviceMLDSA65Seed: deviceMLDSA65Seed,
-                            hostPQPublicKey: hostPQPK,
-                            overallTimeout: PathRaceBudget.overallTimeout,
-                            discoveryHost: includeLocal ? host : nil
-                        )
+                        let dataWin: HandshakeRace.Win
+                        if let sharedIrohConn, controlWin.transport == .p2p {
+                            dataWin = try await HandshakeRace.openMultiplexedIrohStream(
+                                on: sharedIrohConn,
+                                devicePrivateKey: devicePrivateKey,
+                                hostPublicKey: publicKey,
+                                deviceMLDSA65Seed: deviceMLDSA65Seed,
+                                hostPQPublicKey: hostPQPK,
+                                timeout: PathRaceBudget.overallTimeout
+                            )
+                        } else {
+                            dataWin = try await RemoteClient.raceHandshakes(
+                                candidates: dataCandidates,
+                                devicePrivateKey: devicePrivateKey,
+                                hostPublicKey: publicKey,
+                                deviceMLDSA65Seed: deviceMLDSA65Seed,
+                                hostPQPublicKey: hostPQPK,
+                                overallTimeout: PathRaceBudget.overallTimeout,
+                                discoveryHost: includeLocal ? host : nil
+                            )
+                        }
                         let dataPlane = PlaneIO(win: dataWin)
                         do {
                             try Task.checkCancellation()
@@ -261,7 +280,7 @@ nonisolated enum LaunchHandshakePrewarmer {
     ) async throws -> [String: Any] {
         let timer = Task.detached {
             try? await Task.sleep(for: .seconds(timeout))
-            if !Task.isCancelled { plane.webSocket.cancel(with: .goingAway, reason: nil) }
+            if !Task.isCancelled { plane.transport.close() }
         }
         defer { timer.cancel() }
         return try await withTaskCancellationHandler {
@@ -276,7 +295,7 @@ nonisolated enum LaunchHandshakePrewarmer {
             }
             throw CancellationError()
         } onCancel: {
-            plane.webSocket.cancel(with: .goingAway, reason: nil)
+            plane.transport.close()
         }
     }
 }
@@ -361,8 +380,8 @@ private nonisolated extension Duration {
 /// 挂几十秒，开发机侧也会留下已握手、永不确认的僵尸通道占满名额。
 nonisolated final class HandshakeRace: @unchecked Sendable {
     struct Win: @unchecked Sendable {
-        let webSocket: URLSessionWebSocketTask
-        let urlSession: URLSession
+        let frameTransport: any RemoteFrameTransport
+        let irohConnection: Connection?
         let channelID: Data
         let secureChannel: SecureChannel
         let transport: ConnectionTransport
@@ -371,8 +390,7 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
 
         /// 赢家没人要（迟到 / 调用方已拆）时必须关掉，不能靠 ARC。
         func close() {
-            webSocket.cancel(with: .goingAway, reason: nil)
-            urlSession.invalidateAndCancel()
+            frameTransport.close()
         }
     }
 
@@ -397,6 +415,142 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
     }
 
     func run() async throws -> Win {
+        switch candidate.kind {
+        case .direct, .relay:
+            return try await runWebSocket()
+        case let .p2p(endpointID, relayHint):
+            return try await runIroh(endpointID: endpointID, relayHint: relayHint)
+        }
+    }
+
+    /// Opens a multiplexed data-plane bidirectional QUIC stream on an already
+    /// hole-punched `iroh` control connection (zero extra hole-punch).
+    static func openMultiplexedIrohStream(
+        on connection: Connection,
+        devicePrivateKey: Data,
+        hostPublicKey: Data,
+        deviceMLDSA65Seed: Data? = nil,
+        hostPQPublicKey: Data? = nil,
+        timeout: TimeInterval
+    ) async throws -> Win {
+        try Task.checkCancellation()
+        let streamTransport = try await IrohEndpointManager.openFramedStream(
+            on: connection,
+            ownsConnection: false
+        )
+        let lifecycle = HandshakeSocketLifecycle {
+            streamTransport.close()
+        }
+        let timer = Task.detached {
+            try? await Task.sleep(for: .seconds(timeout))
+            lifecycle.expire()
+        }
+        defer { timer.cancel() }
+
+        do {
+            let (channel, channelKeys) = try await withTaskCancellationHandler {
+                try await Self.performHandshake(
+                    transport: streamTransport,
+                    startTransport: {},
+                    devicePrivateKey: devicePrivateKey,
+                    hostPublicKey: hostPublicKey,
+                    deviceMLDSA65Seed: deviceMLDSA65Seed,
+                    hostPQPublicKey: hostPQPublicKey
+                )
+            } onCancel: {
+                lifecycle.close()
+            }
+            guard lifecycle.adopt() else {
+                throw lifecycle.didTimeOut ? RemoteClient.ConnectionError.timeout : CancellationError()
+            }
+            return Win(
+                frameTransport: streamTransport,
+                irohConnection: connection,
+                channelID: channel,
+                secureChannel: channelKeys,
+                transport: .p2p,
+                localHint: nil
+            )
+        } catch {
+            lifecycle.close()
+            if lifecycle.didTimeOut { throw RemoteClient.ConnectionError.timeout }
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+    }
+
+    private func runIroh(endpointID: String, relayHint: String?) async throws -> Win {
+        try Task.checkCancellation()
+        let activeLock = OSAllocatedUnfairLock<(any RemoteFrameTransport)?>(initialState: nil)
+        let activeConnLock = OSAllocatedUnfairLock<Connection?>(initialState: nil)
+        let lifecycle = HandshakeSocketLifecycle {
+            let transport = activeLock.withLock { current -> (any RemoteFrameTransport)? in
+                defer { current = nil }
+                return current
+            }
+            transport?.close()
+            let conn = activeConnLock.withLock { current -> Connection? in
+                defer { current = nil }
+                return current
+            }
+            if transport == nil, let conn {
+                Task.detached(priority: .utility) {
+                    try? conn.close(errorCode: 0, reason: Data())
+                }
+            }
+        }
+        let timeout = candidate.timeout
+        let timer = Task.detached {
+            try? await Task.sleep(for: .seconds(timeout))
+            lifecycle.expire()
+        }
+        defer { timer.cancel() }
+
+        do {
+            let (transport, conn, channel, channelKeys) = try await withTaskCancellationHandler {
+                let conn = try await IrohEndpointManager.shared.connect(
+                    endpointID: endpointID,
+                    relayHint: relayHint
+                )
+                activeConnLock.withLock { $0 = conn }
+                try Task.checkCancellation()
+                let streamTransport = try await IrohEndpointManager.openFramedStream(
+                    on: conn,
+                    ownsConnection: true
+                )
+                activeLock.withLock { $0 = streamTransport }
+                let (channel, keys) = try await Self.performHandshake(
+                    transport: streamTransport,
+                    startTransport: {},
+                    devicePrivateKey: devicePrivateKey,
+                    hostPublicKey: hostPublicKey,
+                    deviceMLDSA65Seed: deviceMLDSA65Seed,
+                    hostPQPublicKey: hostPQPublicKey
+                )
+                return (streamTransport, conn, channel, keys)
+            } onCancel: {
+                lifecycle.close()
+            }
+            guard lifecycle.adopt() else {
+                throw lifecycle.didTimeOut ? RemoteClient.ConnectionError.timeout : CancellationError()
+            }
+            return Win(
+                frameTransport: transport,
+                irohConnection: conn,
+                channelID: channel,
+                secureChannel: channelKeys,
+                transport: .p2p,
+                localHint: nil
+            )
+        } catch {
+            lifecycle.close()
+            if lifecycle.didTimeOut { throw RemoteClient.ConnectionError.timeout }
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+    }
+
+    private func runWebSocket() async throws -> Win {
         guard let url = candidate.url else {
             throw RemoteClient.ConnectionError.handshakeFailed("连接地址无效")
         }
@@ -410,9 +564,9 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
         // Default URLSessionWebSocketTask limit is 1 MiB, which triggers
         // POSIX EMSGSIZE (40) on multi-megabyte media.image / media.file frames.
         task.maximumMessageSize = 16 * 1024 * 1024
+        let wsTransport = WebSocketFrameTransport(webSocket: task, urlSession: session)
         let lifecycle = HandshakeSocketLifecycle {
-            task.cancel(with: .goingAway, reason: nil)
-            session.invalidateAndCancel()
+            wsTransport.close()
         }
 
         let localHint: String? = {
@@ -432,7 +586,8 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
         do {
             let (channel, channelKeys) = try await withTaskCancellationHandler {
                 try await Self.performHandshake(
-                    task: task,
+                    transport: wsTransport,
+                    startTransport: { task.resume() },
                     devicePrivateKey: devicePrivateKey,
                     hostPublicKey: hostPublicKey,
                     deviceMLDSA65Seed: deviceMLDSA65Seed,
@@ -446,8 +601,8 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
                 throw lifecycle.didTimeOut ? RemoteClient.ConnectionError.timeout : CancellationError()
             }
             return Win(
-                webSocket: task,
-                urlSession: session,
+                frameTransport: wsTransport,
+                irohConnection: nil,
                 channelID: channel,
                 secureChannel: channelKeys,
                 transport: candidate.transport,
@@ -462,7 +617,8 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
     }
 
     private static func performHandshake(
-        task: URLSessionWebSocketTask,
+        transport: any RemoteFrameTransport,
+        startTransport: @Sendable () -> Void,
         devicePrivateKey: Data,
         hostPublicKey: Data,
         deviceMLDSA65Seed: Data? = nil,
@@ -470,8 +626,8 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
     ) async throws -> (channel: Data, keys: SecureChannel) {
         try Task.checkCancellation()
         // 先挂接收再 resume，避免开发机立刻发来的通道分配被丢掉后一直等。
-        async let opened = Self.receiveBinary(task)
-        task.resume()
+        async let opened = transport.receiveFrame()
+        startTransport()
         let openRaw = try await opened
         let (openType, channel, _) = try WireFrame.decode(openRaw)
         guard openType == WireProtocol.frameDeviceOpen else {
@@ -500,12 +656,12 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
                 channelID: channel,
                 payload: initPayload
             )
-            try await task.send(.data(initFrame))
+            try await transport.sendFrame(initFrame, timeout: PlaneIO.sendTimeout)
 
             // Msg 2: Host -> Device v3 host hello (X-Wing pk + ML-DSA-65 sig)
             let hostHelloRaw: Data
             do {
-                hostHelloRaw = try await Self.receiveBinary(task)
+                hostHelloRaw = try await transport.receiveFrame()
             } catch {
                 if !(error is CancellationError) {
                     throw RemoteClient.ConnectionError.handshakeRejectedByPeer
@@ -538,12 +694,12 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
                 channelID: channel,
                 payload: finishPayload
             )
-            try await task.send(.data(finishFrame))
+            try await transport.sendFrame(finishFrame, timeout: PlaneIO.sendTimeout)
 
             // Msg 4: Host -> Device v3 ACK
             let ackRaw: Data
             do {
-                ackRaw = try await Self.receiveBinary(task)
+                ackRaw = try await transport.receiveFrame()
             } catch {
                 if !(error is CancellationError) {
                     throw RemoteClient.ConnectionError.handshakeRejectedByPeer
@@ -563,11 +719,11 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
             channelID: channel,
             payload: handshake.helloPayload
         )
-        try await task.send(.data(helloOut))
+        try await transport.sendFrame(helloOut, timeout: PlaneIO.sendTimeout)
 
         let helloRaw: Data
         do {
-            helloRaw = try await Self.receiveBinary(task)
+            helloRaw = try await transport.receiveFrame()
         } catch {
             if !(error is CancellationError) {
                 throw RemoteClient.ConnectionError.handshakeRejectedByPeer
@@ -586,24 +742,5 @@ nonisolated final class HandshakeRace: @unchecked Sendable {
             hostEphemeral: helloPayload
         )
         return (channel, channelKeys)
-    }
-
-    /// Completion-handler receive：async `receive()` 会占住协作线程，抢答超时与其它候选一起饿死。
-    private static func receiveBinary(_ task: URLSessionWebSocketTask) async throws -> Data {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            let gate = OneShotThrowingContinuation(continuation)
-            task.receive { result in
-                switch result {
-                case let .success(.data(data)):
-                    gate.resume(returning: data)
-                case let .success(.string(text)):
-                    gate.resume(returning: Data(text.utf8))
-                case .success:
-                    gate.resume(throwing: RemoteClient.ConnectionError.invalidResponse)
-                case let .failure(error):
-                    gate.resume(throwing: error)
-                }
-            }
-        }
     }
 }

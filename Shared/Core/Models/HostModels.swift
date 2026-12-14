@@ -15,6 +15,10 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
     var localHints: [String]
     /// Last LAN endpoint that actually won a race (`ip:port`). Tried first next time.
     var lastLocalHint: String?
+    /// Optional `iroh` P2P EndpointId for zero-config NAT traversal.
+    var p2pEndpointID: String?
+    /// Optional `iroh` relay hint URL (custom self-hosted or live home relay) for fast cold dials.
+    var p2pRelayURL: String?
     var pairedAt: Date
 
     /// 界面实际显示的开发机名：本地别名优先，否则用开发机下发的默认名。
@@ -67,6 +71,8 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
         relayURL: String? = nil,
         localHints: [String] = [],
         lastLocalHint: String? = nil,
+        p2pEndpointID: String? = nil,
+        p2pRelayURL: String? = nil,
         pairedAt: Date = .now
     ) {
         self.hostID = hostID
@@ -77,6 +83,8 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
         self.relayURL = relayURL
         self.localHints = localHints
         self.lastLocalHint = lastLocalHint
+        self.p2pEndpointID = p2pEndpointID
+        self.p2pRelayURL = p2pRelayURL
         self.pairedAt = pairedAt
     }
 
@@ -89,6 +97,8 @@ nonisolated struct HostInfo: Codable, Sendable, Identifiable, Equatable, Hashabl
         relayURL = pairing.relayURL
         localHints = pairing.localHints
         lastLocalHint = pairing.localHints.first
+        p2pEndpointID = pairing.p2pEndpointID
+        p2pRelayURL = pairing.p2pRelayURL
         self.pairedAt = pairedAt
     }
 
@@ -134,6 +144,10 @@ nonisolated struct HelloResponse: Codable, Sendable {
     /// 开发机当前局域网直连提示（如 `["192.168.1.5:8737"]`）。未配对也返回。
     /// 缺字段为 nil；坏元素在解码时跳过。
     let localHints: [String]?
+    /// Built-in `iroh` P2P NAT traversal metadata returned by host `hello`.
+    let p2pEnabled: Bool?
+    let p2pEndpointID: String?
+    let p2pRelayURL: String?
     /// Active runtimes reported by the host in `hello`, if present.
     let runtimes: [RuntimeEntry]?
     /// Host-advertised feature flags from hello `capabilities` (unknown keys ignored).
@@ -152,6 +166,9 @@ nonisolated struct HelloResponse: Codable, Sendable {
         case relayEnabled = "relay_enabled"
         case localEnabled = "local_enabled"
         case localHints = "local_hints"
+        case p2pEnabled = "p2p_enabled"
+        case p2pEndpointID = "p2p_endpoint_id"
+        case p2pRelayURL = "p2p_relay_url"
         case runtimes
         case hostPQPublicKey = "host_pq_public_key"
         case capabilities
@@ -197,6 +214,27 @@ nonisolated struct HelloResponse: Codable, Sendable {
             localHints = hints.isEmpty ? nil : hints
         } else {
             localHints = nil
+        }
+        if container.contains(.p2pEnabled) {
+            p2pEnabled = container.decodeFlexibleBool(forKey: .p2pEnabled)
+        } else {
+            p2pEnabled = nil
+        }
+        if let ep = container.decodeFlexibleOptionalString(forKey: .p2pEndpointID)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !ep.isEmpty
+        {
+            p2pEndpointID = ep
+        } else {
+            p2pEndpointID = nil
+        }
+        if let pr = container.decodeFlexibleOptionalString(forKey: .p2pRelayURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !pr.isEmpty
+        {
+            p2pRelayURL = pr
+        } else {
+            p2pRelayURL = nil
         }
         if container.contains(.runtimes),
            let raw = try? container.decodeIfPresent([FailableDecodable<RuntimeEntry>].self, forKey: .runtimes) {

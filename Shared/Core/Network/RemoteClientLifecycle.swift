@@ -24,14 +24,11 @@ import Foundation
         dataRebindTask?.cancel()
         dataRebindTask = nil
         dataPlaneRebindAttempt = 0
-        webSocket?.cancel(with: .goingAway, reason: nil)
-        webSocket = nil
-        urlSession?.invalidateAndCancel()
-        urlSession = nil
-        dataWebSocket?.cancel(with: .goingAway, reason: nil)
-        dataWebSocket = nil
-        dataURLSession?.invalidateAndCancel()
-        dataURLSession = nil
+        controlTransport?.close()
+        controlTransport = nil
+        controlIrohConnection = nil
+        dataTransport?.close()
+        dataTransport = nil
         hostPublicKey = nil
         compressionEnabled = false
         channelID = WireProtocol.zeroChannel
@@ -160,7 +157,7 @@ import Foundation
         if isControl {
             handleReceiveFailure()
         } else {
-            guard dataPlane != nil || dataWebSocket != nil else { return }
+            guard dataPlane != nil || dataTransport != nil else { return }
             teardownDataPlane()
             dataPlaneRebindAttempt = 0
             Task { await self.rebindDataPlane() }
@@ -233,16 +230,31 @@ import Foundation
         guard !candidates.isEmpty || reconnectIncludeLocal else {
             throw ConnectionError.handshakeFailed("没有可用的连接地址")
         }
-        // 与第一条相同的抢答规则；不复用上次胜出的具体 URL。
+        // 与第一条相同的抢答规则；控制面已走 P2P 时直接复用同一条 QUIC 连接开第二条流。
         // Run off MainActor via Task.detached so UI layout never stalls the data-plane handshake.
         let deviceKey = devicePrivateKey
+        let devicePQSeed = deviceMLDSA65Seed
+        let hostPQPK = host.pqPublicKeyData
         let discoveryHost = reconnectIncludeLocal ? host : nil
         let discover = addressDiscovery
+        let sharedIrohConn = (activeTransport == .p2p) ? controlIrohConnection : nil
         let dataRace = Task.detached(priority: .userInitiated) {
-            try await Self.raceHandshakes(
+            if let sharedIrohConn {
+                return try await HandshakeRace.openMultiplexedIrohStream(
+                    on: sharedIrohConn,
+                    devicePrivateKey: deviceKey,
+                    hostPublicKey: publicKey,
+                    deviceMLDSA65Seed: devicePQSeed,
+                    hostPQPublicKey: hostPQPK,
+                    timeout: PathRaceBudget.overallTimeout
+                )
+            }
+            return try await Self.raceHandshakes(
                 candidates: candidates,
                 devicePrivateKey: deviceKey,
                 hostPublicKey: publicKey,
+                deviceMLDSA65Seed: devicePQSeed,
+                hostPQPublicKey: hostPQPK,
                 overallTimeout: PathRaceBudget.overallTimeout,
                 discoveryHost: discoveryHost,
                 discover: discover
@@ -260,8 +272,7 @@ import Foundation
             throw CancellationError()
         }
         teardownDataPlane()
-        dataWebSocket = win.webSocket
-        dataURLSession = win.urlSession
+        dataTransport = win.frameTransport
         dataChannelID = win.channelID
         let adoptedPlane = PlaneIO(win: win)
         dataPlane = adoptedPlane
@@ -293,8 +304,7 @@ import Foundation
 
     func adoptPrewarmedDataPlane(_ attached: LaunchHandshakePrewarmer.AuthenticatedDataPlane) {
         teardownDataPlane()
-        dataWebSocket = attached.win.webSocket
-        dataURLSession = attached.win.urlSession
+        dataTransport = attached.win.frameTransport
         dataChannelID = attached.win.channelID
         dataPlane = attached.plane
         startReceiveLoop(plane: attached.plane, isControl: false)
@@ -314,10 +324,8 @@ import Foundation
         dataKeepaliveTask = nil
         dataReceiveTask?.cancel()
         dataReceiveTask = nil
-        dataWebSocket?.cancel(with: .goingAway, reason: nil)
-        dataWebSocket = nil
-        dataURLSession?.invalidateAndCancel()
-        dataURLSession = nil
+        dataTransport?.close()
+        dataTransport = nil
         dataChannelID = WireProtocol.zeroChannel
         dataPlane?.stop()
         dataPlane = nil
@@ -412,9 +420,10 @@ import Foundation
             fatalError("The fixed test socket URL is invalid")
         }
         let socket = session.webSocketTask(with: url)
+        let wsTransport = WebSocketFrameTransport(webSocket: socket, urlSession: session)
         let plane = PlaneIO(win: HandshakeRace.Win(
-            webSocket: socket,
-            urlSession: session,
+            frameTransport: wsTransport,
+            irohConnection: nil,
             channelID: WireProtocol.zeroChannel,
             secureChannel: SecureChannel(
                 sendKey: Data(repeating: 0, count: 32),
@@ -426,14 +435,12 @@ import Foundation
         ))
         if isControl {
             teardownSocket(keepSubscriptions: true)
-            webSocket = socket
-            urlSession = session
+            controlTransport = wsTransport
             controlPlane = plane
             state = .ready
         } else {
             teardownDataPlane()
-            dataWebSocket = socket
-            dataURLSession = session
+            dataTransport = wsTransport
             dataPlane = plane
         }
         return PlaneCallbacksForTesting(

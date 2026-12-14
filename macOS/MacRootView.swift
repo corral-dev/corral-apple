@@ -397,6 +397,11 @@ struct MacRootView: View {
             guard subswapPluginAvailable else { return }
             showQuotas = true
         }
+        .onChange(of: commands.copyDiagnosticsRequest) { _, _ in
+            Task { @MainActor in
+                await workspace.copyDiagnostics()
+            }
+        }
         .onChange(of: notifications.openQuotasRequest) { _, _ in
             guard subswapPluginAvailable else { return }
             showQuotas = true
@@ -1336,6 +1341,7 @@ private struct MacTransientFeedbackOverlay: View {
         case .copiedCorralID: Text("session.actions.copied_corral_id")
         case .copiedPrompt: Text("prompts.feedback.copied")
         case .copiedAllPrompts: Text("prompts.feedback.copied_all")
+        case .copiedDiagnostics: Text("mac.help.diagnostics_copied")
         case .stopping: Text("sessions.status.stopping")
         case .stopped: Text("sessions.status.stopped")
         case .stoppingBatch(let count): Text("mac.sessions.stopping \(count)")

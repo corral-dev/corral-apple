@@ -57,6 +57,7 @@ struct SessionPrincipalHeader: View {
         case .connected:
             switch transport {
             case .local: "connection.connected_local"
+            case .p2p: "connection.connected_p2p"
             case .relay: "connection.connected_relay"
             case nil: "connection.connected"
             }

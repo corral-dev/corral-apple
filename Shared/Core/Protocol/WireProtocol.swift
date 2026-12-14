@@ -28,6 +28,7 @@ nonisolated enum WireProtocol {
 
     static let mHello = "hello"
     static let mPair = "pair"
+    static let mHostDiagnose = "host.diagnose"
     static let mPushRegister = "push.register"
 
     static let mSessionsList = "sessions.list"

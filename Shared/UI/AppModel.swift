@@ -380,6 +380,7 @@ final class AppModel {
                 Self.saveCachedRuntimes(runtimes, for: host.hostID)
             }
             applyHelloRelayIfNeeded(hello, hostID: host.hostID)
+            applyHelloP2PIfNeeded(hello, hostID: host.hostID)
             applyHelloLocalHintsIfNeeded(hello, hostID: host.hostID)
             applyHelloHostNameIfNeeded(hello, hostID: host.hostID)
             applyConnectionPresentation(
@@ -392,7 +393,7 @@ final class AppModel {
             )
             suppressPathReconnectUntil = nil
             if deferredPathCheck { deferredPathCheck = false; handleSceneBecameActive() }
-            if remote.activeTransport == .relay {
+            if remote.activeTransport == .relay || remote.activeTransport == .p2p {
                 Task { [weak remote, weak self] in
                     await remote?.tryUpgradeToLocalIfNeeded()
                     guard let self, let remote, self.client === remote else { return }
@@ -795,6 +796,32 @@ final class AppModel {
         stored.relayURL = relay
         hostStore.upsertHost(stored)
         refreshHosts()
+    }
+
+    /// hello 带回 `iroh` P2P 端点与中继提示时写回 Host，已配对旧设备无需重扫即可跨网 P2P 直连。
+    private func applyHelloP2PIfNeeded(_ hello: HelloResponse, hostID: String) {
+        guard var stored = hostStore.host(for: hostID) else { return }
+        var changed = false
+        if hello.p2pEnabled == false {
+            if stored.p2pEndpointID != nil || stored.p2pRelayURL != nil {
+                stored.p2pEndpointID = nil
+                stored.p2pRelayURL = nil
+                changed = true
+            }
+        } else if let ep = hello.p2pEndpointID, !ep.isEmpty {
+            if stored.p2pEndpointID != ep {
+                stored.p2pEndpointID = ep
+                changed = true
+            }
+            if let pr = hello.p2pRelayURL, !pr.isEmpty, stored.p2pRelayURL != pr {
+                stored.p2pRelayURL = pr
+                changed = true
+            }
+        }
+        guard changed else { return }
+        hostStore.upsertHost(stored)
+        refreshHosts()
+        client?.refreshReconnectHostFromStore()
     }
 
     /// hello 带回 `local_hints` 时合并写回 Host（有变化才写盘 + 刷新）。

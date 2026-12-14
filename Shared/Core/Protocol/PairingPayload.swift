@@ -1,6 +1,6 @@
 import Foundation
 
-/// 解析 `corral://pair?v=2&n=&k=&c=&r=&l=` 配对链接。
+/// 解析 `corral://pair?v=2&n=&k=&c=&r=&l=&p=&pr=` 配对链接。
 ///
 /// 二维码里不含任何私钥；路由标识由开发机 X25519 公钥派生，不再带 `h`。
 nonisolated struct PairingPayload: Codable, Sendable, Equatable {
@@ -13,6 +13,10 @@ nonisolated struct PairingPayload: Codable, Sendable, Equatable {
     let relayURL: String?
     /// 局域网直连提示，形如 `192.168.1.5:8737,10.0.0.3:8737`。
     let localHints: [String]
+    /// 可选 `iroh` P2P EndpointId（64 字符十六进制）。
+    let p2pEndpointID: String?
+    /// 可选 `iroh` P2P 默认/自建中继提示 URL，用于跳过冷启动 DNS 查找。
+    let p2pRelayURL: String?
 
     enum CodingKeys: String, CodingKey {
         case version = "v"
@@ -22,6 +26,8 @@ nonisolated struct PairingPayload: Codable, Sendable, Equatable {
         case pairingCode = "c"
         case relayURL = "r"
         case localHints = "l"
+        case p2pEndpointID = "p"
+        case p2pRelayURL = "pr"
     }
 
     init(
@@ -31,7 +37,9 @@ nonisolated struct PairingPayload: Codable, Sendable, Equatable {
         hostPublicKey: Data,
         pairingCode: String,
         relayURL: String? = nil,
-        localHints: [String] = []
+        localHints: [String] = [],
+        p2pEndpointID: String? = nil,
+        p2pRelayURL: String? = nil
     ) {
         self.version = version
         self.hostID = hostID
@@ -40,6 +48,8 @@ nonisolated struct PairingPayload: Codable, Sendable, Equatable {
         self.pairingCode = pairingCode
         self.relayURL = relayURL
         self.localHints = localHints
+        self.p2pEndpointID = p2pEndpointID
+        self.p2pRelayURL = p2pRelayURL
     }
 
     init(from decoder: Decoder) throws {
@@ -64,6 +74,12 @@ nonisolated struct PairingPayload: Codable, Sendable, Equatable {
         } else {
             localHints = []
         }
+        let ep = try container.decodeIfPresent(String.self, forKey: .p2pEndpointID)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        p2pEndpointID = (ep?.isEmpty == false) ? ep : nil
+        let pr = try container.decodeIfPresent(String.self, forKey: .p2pRelayURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        p2pRelayURL = (pr?.isEmpty == false) ? pr : nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -77,6 +93,8 @@ nonisolated struct PairingPayload: Codable, Sendable, Equatable {
         if !localHints.isEmpty {
             try container.encode(localHints.joined(separator: ","), forKey: .localHints)
         }
+        try container.encodeIfPresent(p2pEndpointID, forKey: .p2pEndpointID)
+        try container.encodeIfPresent(p2pRelayURL, forKey: .p2pRelayURL)
     }
 }
 
@@ -119,6 +137,8 @@ nonisolated extension PairingPayload {
         let relay = value("r")
         let hintsRaw = value("l") ?? ""
         let hints = hintsRaw.isEmpty ? [] : hintsRaw.split(separator: ",").map(String.init)
+        let p2pID = value("p")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p2pRelay = value("pr")?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return PairingPayload(
             version: version,
@@ -127,7 +147,9 @@ nonisolated extension PairingPayload {
             hostPublicKey: hostPublicKey,
             pairingCode: code,
             relayURL: relay?.isEmpty == true ? nil : relay,
-            localHints: hints
+            localHints: hints,
+            p2pEndpointID: (p2pID?.isEmpty == false) ? p2pID : nil,
+            p2pRelayURL: (p2pRelay?.isEmpty == false) ? p2pRelay : nil
         )
     }
 

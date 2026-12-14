@@ -1,4 +1,5 @@
 import Foundation
+import IrohLib
 
 /// WebSocket 远程客户端：中继或直连、握手、RPC、按通道多播事件、断线重连。
 ///
@@ -129,14 +130,13 @@ final class RemoteClient: NSObject {
         return age >= RemoteKeepalive.idleTimeout
     }
 
-    var webSocket: URLSessionWebSocketTask?
-    var urlSession: URLSession?
+    var controlTransport: (any RemoteFrameTransport)?
+    var controlIrohConnection: Connection?
     var hostPublicKey: Data?
     var compressionEnabled = false
 
-    /// 数据面第二条物理连接。未附着时全部 RPC 仍走上面的唯一 socket。
-    var dataWebSocket: URLSessionWebSocketTask?
-    var dataURLSession: URLSession?
+    /// 数据面第二条物理连接或复用的 QUIC 流。未附着时全部 RPC 仍走控制面。
+    var dataTransport: (any RemoteFrameTransport)?
     var dataChannelID: Data = WireProtocol.zeroChannel
     var dataPlane: PlaneIO?
     var dataPlaneConfirmed = false
@@ -212,6 +212,10 @@ final class RemoteClient: NSObject {
     var reconnectAttempt = 0
     var consecutiveHandshakeRejections = 0
     var allowReconnect = true
+    #if DEBUG
+    /// Optional inspection-only filter restricting handshake races to one transport.
+    var forcedTransportFilter: ConnectionTransport?
+    #endif
 
     init(
         devicePrivateKey: Data,
@@ -326,7 +330,7 @@ final class RemoteClient: NSObject {
     }
 
     /// 抢答前从 HostStore 拉最新 Host（含 hello 已刷新的 localHints）。
-    private func refreshReconnectHostFromStore() {
+    func refreshReconnectHostFromStore() {
         guard let id = reconnectHost?.hostID,
               let fresh = HostStore.shared.host(for: id)
         else { return }
@@ -341,14 +345,25 @@ final class RemoteClient: NSObject {
         guard let publicKey = raceHost.publicKeyData else {
             throw ConnectionError.handshakeFailed("开发机公钥无效")
         }
-        let candidates = raceHost.connectCandidates(
+        var candidates = raceHost.connectCandidates(
             includeLocal: includeLocal,
             defaultRelay: Self.defaultRelayURL,
             bonjourHints: bonjourHints,
             round: candidateRound
         )
+        #if DEBUG
+        if let filter = forcedTransportFilter {
+            candidates = candidates.filter { $0.transport == filter }
+        }
+        #endif
         candidateRound += 1
-        guard !candidates.isEmpty || includeLocal else {
+        let allowBonjourDiscovery: Bool = {
+            #if DEBUG
+            if let filter = forcedTransportFilter, filter != .local { return false }
+            #endif
+            return includeLocal
+        }()
+        guard !candidates.isEmpty || allowBonjourDiscovery else {
             throw ConnectionError.handshakeFailed("没有可用的连接地址")
         }
 
@@ -367,8 +382,8 @@ final class RemoteClient: NSObject {
         diagnose(.raceStarted)
         let deviceKey = devicePrivateKey
         let pqSeed = deviceMLDSA65Seed
-        let hostPQPK = host.pqPublicKeyData
-        let discoveryHost = includeLocal ? raceHost : nil
+        let hostPQPK = raceHost.pqPublicKeyData
+        let discoveryHost = allowBonjourDiscovery ? raceHost : nil
         let discover = addressDiscovery
         let race = Task.detached(priority: .userInitiated) {
             try await Self.raceHandshakes(
@@ -470,12 +485,12 @@ final class RemoteClient: NSObject {
         candidateRound = 1
         allowReconnect = true
         hostPublicKey = (reconnectHost ?? host).publicKeyData
-        if webSocket != nil || dataWebSocket != nil {
+        if controlTransport != nil || dataTransport != nil {
             teardownSocket(keepSubscriptions: true)
         }
         diagnose(.raceStarted)
-        webSocket = boot.controlWin.webSocket
-        urlSession = boot.controlWin.urlSession
+        controlTransport = boot.controlWin.frameTransport
+        controlIrohConnection = boot.controlWin.irohConnection
         channelID = boot.controlWin.channelID
         activeTransport = boot.controlWin.transport
         state = .ready
@@ -514,12 +529,12 @@ final class RemoteClient: NSObject {
         }
         // 绝不覆盖一条还开着的 socket：被覆盖的那条会在开发机侧一直算「在线」
         // 并占住通道名额，直到 App 被杀。
-        if webSocket != nil || dataWebSocket != nil {
+        if controlTransport != nil || dataTransport != nil {
             teardownSocket(keepSubscriptions: true)
         }
         let wasReconnect = hasBeenReady || state == .reconnecting
-        webSocket = win.webSocket
-        urlSession = win.urlSession
+        controlTransport = win.frameTransport
+        controlIrohConnection = win.irohConnection
         channelID = win.channelID
         activeTransport = win.transport
         state = .ready
@@ -557,7 +572,7 @@ final class RemoteClient: NSObject {
     /// 已在中继上但手里有局域网地址时，花几百毫秒试一次直连；成功就无感换路。
     /// 失败保持中继，绝不把界面打回 Connecting。
     func tryUpgradeToLocalIfNeeded() async {
-        guard state == .ready, activeTransport == .relay, reconnectIncludeLocal,
+        guard state == .ready, activeTransport == .relay || activeTransport == .p2p, reconnectIncludeLocal,
               let source = controlPlane else { return }
         lastLocalUpgradeAttemptAt = Date()
         refreshReconnectHostFromStore()
@@ -578,7 +593,7 @@ final class RemoteClient: NSObject {
                 discoveryHost: host,
                 discover: addressDiscovery
             )
-            guard state == .ready, activeTransport == .relay,
+            guard state == .ready, activeTransport == .relay || activeTransport == .p2p,
                   isCurrentPlane(source, isControl: true), !Task.isCancelled else {
                 win.close()
                 return

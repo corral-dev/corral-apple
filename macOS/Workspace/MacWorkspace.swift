@@ -124,6 +124,7 @@ final class MacWorkspace {
         case copiedCorralID(String)
         case copiedPrompt(String)
         case copiedAllPrompts(String)
+        case copiedDiagnostics
         case stopping(String)
         case stopped(String)
         case stoppingBatch(Int)
@@ -132,7 +133,7 @@ final class MacWorkspace {
         var isBusy: Bool {
             switch self {
             case .exporting, .stopping, .stoppingBatch: true
-            case .copied, .copiedCorralID, .copiedPrompt, .copiedAllPrompts, .stopped, .stoppedBatch: false
+            case .copied, .copiedCorralID, .copiedPrompt, .copiedAllPrompts, .copiedDiagnostics, .stopped, .stoppedBatch: false
             }
         }
     }
@@ -770,6 +771,7 @@ final class MacWorkspace {
     /// headers cannot follow a session that is not on screen.
     func focus(_ key: String) {
         guard isShownPane(key) else { return }
+        acknowledgeUnreadIfNeeded(for: key)
         paneFocusSerial &+= 1
         guard focusedKey != key else { return }
         focusedKey = key
@@ -777,6 +779,17 @@ final class MacWorkspace {
         guard paneKeys.count >= 2, layout.group(containing: key) != nil else { return }
         let project = projectPath(of: key)
         scheduleLayout(WireProtocol.mLayoutSetFocus, ["key": key, "project": project])
+    }
+
+    /// Clicking or focusing an already-open/split pane clears any unread dot
+    /// locally and sends `session.markRead` to the host even when `MacPaneView`
+    /// does not remount or re-present.
+    private func acknowledgeUnreadIfNeeded(for key: String) {
+        let canonical = canonicalPaneKey(key)
+        guard !PendingPane.isPending(canonical), !ProjectShell.isShellKey(canonical) else { return }
+        guard feed?.listStore.markReadLocally(key: canonical) == true else { return }
+        guard let client = appModel?.client else { return }
+        Task { _ = try? await client.call(WireProtocol.mSessionMarkRead, params: ["key": canonical]) }
     }
 
     func isShownPane(_ key: String) -> Bool {
@@ -1442,6 +1455,18 @@ final class MacWorkspace {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(cleaned, forType: .string)
         showTransientFeedback(.copiedAllPrompts(canonicalPaneKey(key)))
+    }
+
+    func copyDiagnostics() async {
+        let text: String
+        if let client = appModel?.client {
+            text = await client.collectDiagnosticsJSON()
+        } else {
+            text = "{\"client\":{\"state\":{\"connection\":\"disconnected\"}},\"host\":{\"available\":false,\"error_code\":\"not_connected\"}}"
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        showTransientFeedback(.copiedDiagnostics)
     }
 
     func exportSession(_ key: String) async {

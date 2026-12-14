@@ -117,15 +117,31 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         let preferences = CompletionNotificationPreferences.shared
+        let tokenHex = token.map { String(format: "%02x", $0) }.joined()
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        var params: [String: Any] = [
+            "token": tokenHex,
+            "env": environment.rawValue,
+            "notify_completed": preferences.completed,
+            "notify_aborted": preferences.aborted,
+            "notify_transient": preferences.transient,
+            "notify_quota_recovered": preferences.quotaRecovered,
+        ]
+        if !bundleID.isEmpty {
+            params["bundle_id"] = bundleID
+        }
+        if let gatewayConfig = PushGatewayConfig.fromBundle(),
+           let grant = await PushGatewayClient.shared.resolveGrant(
+               config: gatewayConfig,
+               tokenHex: tokenHex,
+               env: environment.rawValue,
+               bundleID: bundleID
+           ) {
+            params["push_gateway_url"] = grant.gatewayURL
+            params["push_grant"] = grant.grant
+        }
         do {
-            _ = try await client.call(WireProtocol.mPushRegister, params: [
-                "token": token.map { String(format: "%02x", $0) }.joined(),
-                "env": environment.rawValue,
-                "notify_completed": preferences.completed,
-                "notify_aborted": preferences.aborted,
-                "notify_transient": preferences.transient,
-                "notify_quota_recovered": preferences.quotaRecovered,
-            ])
+            _ = try await client.call(WireProtocol.mPushRegister, params: params)
             preferences.registrationError = nil
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-CorralInspectNotifications") {

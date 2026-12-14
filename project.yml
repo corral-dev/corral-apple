@@ -4,7 +4,7 @@ options:
   bundleIdPrefix: com.example
   developmentLanguage: en
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "17.5"
     macOS: "26.0"
   xcodeVersion: "26.0"
   defaultConfig: Debug
@@ -29,6 +29,10 @@ packages:
   SwiftMath:
     url: https://github.com/mgriebling/SwiftMath.git
     exactVersion: 1.8.0
+  # Built-in zero-config P2P NAT traversal (QUIC hole punching + stateless relay fallback; owner decision 2026-12-13).
+  IrohLib:
+    url: https://github.com/n0-computer/iroh-ffi
+    exactVersion: 1.2.0
 
 settings:
   base:
@@ -69,6 +73,9 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_ENTITLEMENTS: iOS/Corral.entitlements
+        CORRAL_PUSH_GATEWAY_URL: ""
+        CORRAL_PUSH_REGISTER_KEY: ""
+        CORRAL_P2P_RELAY_URL: ""
       configs:
         Debug:
           APS_ENVIRONMENT: development
@@ -92,6 +99,9 @@ targets:
         NSMicrophoneUsageDescription: Corral uses the microphone for real-time voice input to your assistant sessions and terminal.
         NSLocalNetworkUsageDescription: Corral uses the local network to connect directly to your computer without a public relay.
         ITSAppUsesNonExemptEncryption: false
+        CorralPushGatewayURL: $(CORRAL_PUSH_GATEWAY_URL)
+        CorralPushRegisterKey: $(CORRAL_PUSH_REGISTER_KEY)
+        CorralP2PRelayURL: $(CORRAL_P2P_RELAY_URL)
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UIBackgroundModes:
@@ -115,6 +125,7 @@ targets:
       # Project terminal screen only (owner request 2026-10-07).
       - package: SwiftTerm
       - package: SwiftMath
+      - package: IrohLib
       - package: SubswapKit
         product: SubswapQuotaCore
       - package: SubswapKit
@@ -187,6 +198,7 @@ targets:
     dependencies:
       - package: SwiftTerm
       - package: SwiftMath
+      - package: IrohLib
       - package: Sparkle
       - package: SubswapKit
         product: SubswapQuotaCore
@@ -196,8 +208,9 @@ targets:
       base:
         PRODUCT_NAME: Corral
         PRODUCT_BUNDLE_IDENTIFIER: com.example.corral
-        MARKETING_VERSION: "1.0.31"
-        CURRENT_PROJECT_VERSION: "235"
+        ARCHS: arm64
+        MARKETING_VERSION: "1.0.32"
+        CURRENT_PROJECT_VERSION: "236"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES
@@ -206,6 +219,7 @@ targets:
         CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
         COMBINE_HIDPI_IMAGES: YES
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        CORRAL_P2P_RELAY_URL: ""
     info:
       path: macOS/Info.plist
       properties:
@@ -221,6 +235,7 @@ targets:
         NSBonjourServices:
           - _corral._tcp.
         NSLocalNetworkUsageDescription: Corral uses the local network to connect directly to your computer without a public relay.
+        CorralP2PRelayURL: $(CORRAL_P2P_RELAY_URL)
         NSMicrophoneUsageDescription: Corral uses the microphone for real-time voice input to your assistant sessions and terminal.
         CFBundleURLTypes:
           - CFBundleURLName: com.example.corral
@@ -249,6 +264,7 @@ targets:
     dependencies:
       - package: SwiftTerm
       - package: SwiftMath
+      - package: IrohLib
       - package: SubswapKit
         product: SubswapQuotaCore
       - package: SubswapKit
@@ -257,8 +273,9 @@ targets:
       base:
         PRODUCT_NAME: Corral
         PRODUCT_BUNDLE_IDENTIFIER: com.example.corral
-        MARKETING_VERSION: "1.0.31"
-        CURRENT_PROJECT_VERSION: "235"
+        ARCHS: arm64
+        MARKETING_VERSION: "1.0.32"
+        CURRENT_PROJECT_VERSION: "236"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES
@@ -266,6 +283,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
         COMBINE_HIDPI_IMAGES: YES
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        CORRAL_P2P_RELAY_URL: ""
     info:
       path: macOS/Store-Info.plist
       properties:
@@ -279,6 +297,7 @@ targets:
         NSBonjourServices:
           - _corral._tcp.
         NSLocalNetworkUsageDescription: Corral uses the local network to connect directly to your computer without a public relay.
+        CorralP2PRelayURL: $(CORRAL_P2P_RELAY_URL)
         NSMicrophoneUsageDescription: Corral uses the microphone for real-time voice input to your assistant sessions and terminal.
         CFBundleURLTypes:
           - CFBundleURLName: com.example.corral

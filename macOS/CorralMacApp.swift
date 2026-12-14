@@ -228,6 +228,7 @@ final class MacCommandCenter {
     var openInSplitRequest = 0
     var toggleVoiceInputRequest = 0
     var showQuotasRequest = 0
+    var copyDiagnosticsRequest = 0
     var openSettingsRequest = 0
     var requestedSettingsPane: MacSettingsPane?
 
@@ -345,6 +346,10 @@ struct MacCommands: Commands {
                 .disabled(!center.canShowQuotas)
         }
         SidebarCommands()
+        CommandGroup(after: .help) {
+            Divider()
+            Button("mac.help.copy_diagnostics") { center.copyDiagnosticsRequest += 1 }
+        }
     }
 
     private var toggleViewTitle: LocalizedStringKey {
