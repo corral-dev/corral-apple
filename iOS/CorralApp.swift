@@ -45,6 +45,16 @@ struct CorralApp: App {
                     MarkdownFileViewerInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectDeletion") {
                     SessionDeletionInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSessionListLayout") {
+                    SessionListLayoutInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectComposerPopover") {
+                    ComposerPopoverLayoutInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectComposerCompletions") {
+                    ComposerCompletionLayoutInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectTerminalStrip") {
+                    TerminalShortcutStripInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSettingsTextSize") {
+                    SettingsTextSizeLayoutInspection()
                 } else {
                     SessionSplitRoot()
                 }

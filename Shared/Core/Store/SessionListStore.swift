@@ -427,6 +427,60 @@ final class SessionListStore {
         rebuildSections()
     }
 
+    /// Reconciles authoritative live/attention/marker state received on a
+    /// `session.watch` baseline or session watch event back into the shared
+    /// session record. Keeps compact detail views accurate even while the
+    /// sidebar feed is deactivated offscreen.
+    func reconcileConversationState(
+        for key: String,
+        live: Bool?,
+        attention: AttentionKind?,
+        marker: String?
+    ) {
+        let resolved = resolvedKey(key)
+        guard let current = recordsByKey[resolved] else { return }
+        let nextLive = live ?? current.live
+        let nextAttention = attention ?? current.attention
+        let nextMarker: String?
+        if let marker {
+            nextMarker = marker
+        } else if let attention {
+            switch attention {
+            case .working:
+                nextMarker = "working"
+            case .waiting:
+                nextMarker = "waiting"
+            case .unread:
+                nextMarker = "unread"
+            case .none:
+                let currentRaw = current.marker?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                if currentRaw == "working" || currentRaw == "waiting" || currentRaw == "unread" {
+                    nextMarker = ""
+                } else {
+                    nextMarker = current.marker
+                }
+            }
+        } else {
+            nextMarker = current.marker
+        }
+        var updated = current.reconcilingConversationState(
+            live: nextLive,
+            attention: nextAttention,
+            marker: nextMarker
+        )
+        if let readAt = locallyReadMtime[resolved], updated.isUnread, updated.mtime <= readAt {
+            updated = updated.clearingUnread()
+        }
+        guard updated != current else { return }
+        recordsByKey[resolved] = updated
+        bumpSessionSlot(for: resolved, also: key)
+        metadataEpoch &+= 1
+        persistIfNeeded()
+        rebuildSections()
+    }
+
     func patchSession(_ session: SessionSummary, revision: UInt64? = nil) {
         let key = resolvedKey(session.key)
         let normalized = session.key == key ? session : session.replacingKey(key)
@@ -941,6 +995,25 @@ private extension SessionSummary {
             sizeKB: sizeKB, status: status, live: live, hosted: hosted,
             attention: attention,
             lastUser: text, lastAgent: lastAgent, lastMessageRole: "user",
+            rich: rich, group: group,
+            pinned: pinned, marker: marker,
+            needsAttention: needsAttention, completionID: completionID,
+            loopCount: loopCount
+        )
+    }
+
+    func reconcilingConversationState(
+        live: Bool,
+        attention: AttentionKind,
+        marker: String?
+    ) -> SessionSummary {
+        SessionSummary(
+            key: key, runtime: runtime, sessionID: sessionID, shortID: shortID,
+            corralID: corralID,
+            title: title, cwd: cwd, cwdDisplay: cwdDisplay, mtime: mtime, time: time,
+            sizeKB: sizeKB, status: status, live: live, hosted: hosted,
+            attention: attention,
+            lastUser: lastUser, lastAgent: lastAgent, lastMessageRole: lastMessageRole,
             rich: rich, group: group,
             pinned: pinned, marker: marker,
             needsAttention: needsAttention, completionID: completionID,

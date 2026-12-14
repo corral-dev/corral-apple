@@ -159,6 +159,11 @@ SCENARIOS = {
         "timeout": 30,
         "validator": validate_media_cancel,
     },
+    "sidebar-selection": {
+        "description": "Headless SwiftUI List + NativeSidebarSelection regression gate (unselected-row emphasis suppression, batch selection, activation clicks; self-contained)",
+        "script": ROOT / "scripts/test_mac_sidebar_selection.py",
+        "timeout": 45,
+    },
     "sidebar-switches": {
         "description": "Real sidebar section/session switching without pointer or focus interference (requires connected host)",
         "args": ["-CorralInspectSidebarSwitches"],
@@ -223,8 +228,61 @@ def terminate_pids(pids: set[int]) -> None:
             pass
 
 
+def run_script_scenario(name: str, spec: dict, timeout: float | None) -> dict:
+    script_path = Path(spec["script"])
+    if not script_path.is_file():
+        return {
+            "ok": False,
+            "scenario": name,
+            "elapsed_s": 0.0,
+            "report_path": "",
+            "errors": [f"Verification script not found: {script_path}"],
+            "snapshots": [],
+            "cases": 0,
+        }
+    started = time.monotonic()
+    budget = float(timeout if timeout is not None else spec["timeout"])
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script_path)],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=budget,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "scenario": name,
+            "elapsed_s": round(time.monotonic() - started, 2),
+            "report_path": "",
+            "errors": [f"Timed out after {budget:.0f}s running {script_path.name}"],
+            "snapshots": [],
+            "cases": 0,
+        }
+    elapsed = round(time.monotonic() - started, 2)
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    pass_lines = [line for line in lines if line.startswith("PASS ")]
+    errors: list[str] = []
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip().splitlines()[-5:]
+        errors.append(f"{script_path.name} exited {proc.returncode}: {' | '.join(detail)}")
+    return {
+        "ok": proc.returncode == 0,
+        "scenario": name,
+        "script": str(script_path),
+        "elapsed_s": elapsed,
+        "report_path": "",
+        "errors": errors,
+        "snapshots": [],
+        "cases": len(pass_lines) if pass_lines else (1 if proc.returncode == 0 else 0),
+    }
+
+
 def run_scenario(name: str, app_path: Path, timeout: float | None, keep_running: bool, dark: bool) -> dict:
     spec = SCENARIOS[name]
+    if "script" in spec:
+        return run_script_scenario(name, spec, timeout)
     binary = app_path / "Contents/MacOS/Corral"
     if not binary.is_file():
         return {
@@ -339,7 +397,10 @@ def main(argv: list[str]) -> int:
 
     if args.list or not args.scenario:
         if args.json:
-            print(json.dumps({k: {"description": v["description"], "report": v["report"]} for k, v in SCENARIOS.items()}, indent=2))
+            print(json.dumps({
+                k: {"description": v["description"], "report": v.get("report", ""), "script": str(v["script"]) if "script" in v else ""}
+                for k, v in SCENARIOS.items()
+            }, indent=2))
         else:
             print("Available CorralMac verification scenarios:")
             for k, v in SCENARIOS.items():

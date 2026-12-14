@@ -1074,79 +1074,24 @@ struct SessionListView: View {
                 in: section.sessions,
                 surface: .inline(isExpanded: isSectionExpanded(section))
             )
-        let label = Group {
-            if isSmartSection {
-                HStack(alignment: .center, spacing: 7) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(Palette.accent)
-                        .frame(width: 3, height: 15)
-                    Text(verbatim: title)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Palette.inkHeading)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    HStack(alignment: .center, spacing: 4) {
-                        if let statusMarker {
-                            Circle()
-                                .fill(Palette.statusDotColor(for: statusMarker))
-                                .frame(width: 7, height: 7)
-                                .accessibilityLabel(Text(Palette.statusDotLabel(for: statusMarker)))
-                        }
-                        Text(count)
-                            .font(Typography.sessionMeta)
-                            .foregroundStyle(Palette.inkTertiary)
-                            .monospacedDigit()
-                            .fixedSize()
-                    }
-                    .fixedSize()
-                }
-            } else {
-                HStack(alignment: .center, spacing: Space.xs) {
-                    Text(title)
-                        .font(Typography.sectionHeader)
-                        .foregroundStyle(Palette.inkSecondary)
-                    HStack(alignment: .center, spacing: 4) {
-                        if let statusMarker {
-                            Circle()
-                                .fill(Palette.statusDotColor(for: statusMarker))
-                                .frame(width: 7, height: 7)
-                                .accessibilityLabel(Text(Palette.statusDotLabel(for: statusMarker)))
-                        }
-                        Text(count)
-                            .font(Typography.sessionMeta)
-                            .foregroundStyle(Palette.inkTertiary)
-                            .monospacedDigit()
-                            .fixedSize()
-                    }
-                    .fixedSize()
-                }
+        let expansion: Binding<Bool>? = section.id == "waiting" ? nil : Binding(
+            get: { isSectionExpanded(section) },
+            set: { expanded in
+                sectionExpansion.setExpanded(
+                    expanded,
+                    for: section.id,
+                    hasActiveScope: hasActiveScope
+                )
             }
-        }
-        if section.id != "waiting" {
-            let expansion = Binding(
-                get: { isSectionExpanded(section) },
-                set: { expanded in
-                    sectionExpansion.setExpanded(
-                        expanded,
-                        for: section.id,
-                        hasActiveScope: hasActiveScope
-                    )
-                }
-            )
-            DisclosureGroup(isExpanded: expansion) {
-                EmptyView()
-            } label: {
-                label
-            }
-            .disclosureGroupStyle(SessionDateDisclosureStyle())
-            .listRowInsets(SessionListLayout.sectionHeaderInsets)
-            .accessibilityLabel(Text(title))
-            .accessibilityValue(Text(count))
-        } else {
-            label
-                .frame(maxWidth: .infinity, minHeight: SessionListLayout.sectionHeaderHeight, alignment: .leading)
-                .listRowInsets(SessionListLayout.sectionHeaderInsets)
-        }
+        )
+        SessionListSectionHeader(
+            sectionID: section.id,
+            title: title,
+            count: count,
+            isSmartSection: isSmartSection,
+            statusMarker: statusMarker,
+            isExpanded: expansion
+        )
     }
 
     private func bootstrap() async {
@@ -1417,25 +1362,214 @@ struct SessionListView: View {
     }
 }
 
+#if DEBUG
+/// Lightweight sub-element frame probe used only by `#if DEBUG` layout verification fixtures.
+struct SessionSectionHeaderGeometryProbe {
+    let onFrame: @MainActor (_ part: String, _ globalFrame: CGRect) -> Void
+}
+
+private struct SectionHeaderFrameReporter: ViewModifier {
+    let part: String
+    let probe: SessionSectionHeaderGeometryProbe?
+
+    func body(content: Content) -> some View {
+        if let probe {
+            content.onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { rect in
+                probe.onFrame(part, rect)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Reads the enclosing `UICollectionReusableView` frame in window coordinates so
+/// sticky-header vertical centering tests measure the true UIKit header container
+/// (including `listRowInsets` and system minimum height), not only the inner button.
+private struct EnclosingHeaderCellFrameProbe: UIViewRepresentable {
+    let onFrame: @MainActor (CGRect) -> Void
+
+    final class ProbeView: UIView {
+        var onFrame: (@MainActor (CGRect) -> Void)?
+        private var lastRect: CGRect = .null
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            report()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            report()
+        }
+
+        func report() {
+            guard window != nil else { return }
+            var cursor: UIView? = superview
+            var cell: UIView?
+            while let view = cursor {
+                if view is UICollectionReusableView || view is UITableViewHeaderFooterView {
+                    cell = view
+                    break
+                }
+                cursor = view.superview
+            }
+            let target = cell ?? self
+            let rect = target.convert(target.bounds, to: nil)
+            guard !rect.isNull, rect.width > 0, rect.height > 0 else { return }
+            if abs(rect.minY - lastRect.minY) > 0.25 || abs(rect.height - lastRect.height) > 0.25 || abs(rect.width - lastRect.width) > 0.25 {
+                lastRect = rect
+                onFrame?(rect)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.onFrame = onFrame
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        uiView.onFrame = onFrame
+        uiView.report()
+    }
+}
+#endif
+
+/// Production iOS session-list section header shared by `SessionListView` and
+/// offline `#if DEBUG` layout regression fixtures so tests exercise the exact view.
+struct SessionListSectionHeader: View {
+    let sectionID: String
+    let title: String
+    let count: String
+    let isSmartSection: Bool
+    let statusMarker: SessionPresentation.StatusMarker?
+    let isExpanded: Binding<Bool>?
+    #if DEBUG
+    var geometryProbe: SessionSectionHeaderGeometryProbe? = nil
+    #endif
+
+    var body: some View {
+        let trailingMeta = HStack(alignment: .center, spacing: 5) {
+            if let statusMarker {
+                Circle()
+                    .fill(Palette.statusDotColor(for: statusMarker))
+                    .frame(width: 7, height: 7)
+                    .accessibilityLabel(Text(Palette.statusDotLabel(for: statusMarker)))
+            }
+            Text(count)
+                .font(Typography.sessionMeta)
+                .foregroundStyle(Palette.inkTertiary)
+                .monospacedDigit()
+                .fixedSize()
+                #if DEBUG
+                .modifier(SectionHeaderFrameReporter(part: "count", probe: geometryProbe))
+                #endif
+        }
+        .fixedSize()
+
+        let label = HStack(alignment: .center, spacing: Space.xs) {
+            if isSmartSection {
+                HStack(alignment: .center, spacing: 7) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(Palette.accent)
+                        .frame(width: 3, height: 15)
+                        #if DEBUG
+                        .modifier(SectionHeaderFrameReporter(part: "bar", probe: geometryProbe))
+                        #endif
+                    Text(verbatim: title)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Palette.inkHeading)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        #if DEBUG
+                        .modifier(SectionHeaderFrameReporter(part: "title", probe: geometryProbe))
+                        #endif
+                }
+            } else {
+                Text(title)
+                    .font(Typography.sectionHeader)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    #if DEBUG
+                    .modifier(SectionHeaderFrameReporter(part: "title", probe: geometryProbe))
+                    #endif
+            }
+            Spacer(minLength: Space.xs)
+            trailingMeta
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        let disclosureStyle: SessionDateDisclosureStyle = {
+            #if DEBUG
+            return SessionDateDisclosureStyle(geometryProbe: geometryProbe)
+            #else
+            return SessionDateDisclosureStyle()
+            #endif
+        }()
+        Group {
+            if let isExpanded {
+                DisclosureGroup(isExpanded: isExpanded) {
+                    EmptyView()
+                } label: {
+                    label
+                }
+                .disclosureGroupStyle(disclosureStyle)
+                .accessibilityIdentifier("session.section.header.\(sectionID)")
+                .accessibilityLabel(Text(title))
+                .accessibilityValue(Text(count))
+            } else {
+                label
+                    .frame(maxWidth: .infinity, minHeight: SessionListLayout.sectionHeaderHeight, alignment: .leading)
+                    .accessibilityIdentifier("session.section.header.\(sectionID)")
+            }
+        }
+        #if DEBUG
+        .background {
+            if let geometryProbe {
+                EnclosingHeaderCellFrameProbe { rect in
+                    geometryProbe.onFrame("cell", rect)
+                }
+            }
+        }
+        #endif
+        .listRowInsets(SessionListLayout.sectionHeaderInsets)
+    }
+}
+
 /// Date sections are quiet dividers. The list's default disclosure style draws a
 /// full row with a primary-weight chevron; this public `DisclosureGroupStyle`
 /// keeps the native expansion binding while the whole compact header row toggles
 /// and the chevron stays small and tertiary.
 private struct SessionDateDisclosureStyle: DisclosureGroupStyle {
+    #if DEBUG
+    var geometryProbe: SessionSectionHeaderGeometryProbe? = nil
+    #endif
+
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.isExpanded.toggle()
         } label: {
-            HStack(spacing: Space.xs) {
+            HStack(spacing: 6) {
                 configuration.label
-                Spacer(minLength: Space.xs)
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Palette.inkTertiary)
                     .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                    .fixedSize()
+                    #if DEBUG
+                    .modifier(SectionHeaderFrameReporter(part: "chevron", probe: geometryProbe))
+                    #endif
             }
             .frame(maxWidth: .infinity, minHeight: SessionListLayout.sectionHeaderHeight, alignment: .leading)
             .contentShape(Rectangle())
+            #if DEBUG
+            .modifier(SectionHeaderFrameReporter(part: "content", probe: geometryProbe))
+            #endif
         }
         .buttonStyle(PressableButtonStyle(pressedScale: 1))
     }
@@ -1488,10 +1622,10 @@ nonisolated enum SessionListLayout {
     static var rowInsets: EdgeInsets {
         EdgeInsets(top: 0, leading: rowHorizontal, bottom: 0, trailing: rowHorizontal)
     }
-    /// Date headers are compact dividers; the full-width row stays the toggle target.
-    static let sectionHeaderHeight: CGFloat = 32
+    /// Date and smart headers stay vertically centered both inline and when pinned as sticky headers.
+    static let sectionHeaderHeight: CGFloat = 36
     static var sectionHeaderInsets: EdgeInsets {
-        EdgeInsets(top: 4, leading: rowHorizontal, bottom: 0, trailing: rowHorizontal)
+        EdgeInsets(top: 0, leading: rowHorizontal, bottom: 0, trailing: rowHorizontal)
     }
 }
 

@@ -105,11 +105,13 @@ final class SessionPresentationTests: XCTestCase {
         let recent = try RemoteJSONDecoder.decode(SessionSummary.self, from: [
             "key": "claude:b", "live": true, "attention": "none", "marker": "recent",
         ])
-        XCTAssertEqual(SessionPresentation.statusMarker(for: recent), .recent)
+        XCTAssertNil(SessionPresentation.statusMarker(for: recent), "legacy recent marker must never render a green dot")
+        XCTAssertNil(SessionPresentation.activityMarker(for: recent), "legacy recent marker must never render a green activity dot")
         let working = try RemoteJSONDecoder.decode(SessionSummary.self, from: [
             "key": "claude:c", "attention": "working", "marker": "working",
         ])
         XCTAssertEqual(SessionPresentation.statusMarker(for: working), .working)
+        XCTAssertEqual(SessionPresentation.activityMarker(for: working), .working)
     }
 
     func testStatusMarkerFallsBackToAttentionForOlderHosts() throws {
@@ -209,7 +211,7 @@ final class SessionPresentationTests: XCTestCase {
         XCTAssertTrue(SessionPresentation.hasStatusDot(for: unreadDot))
         XCTAssertTrue(SessionPresentation.hasStatusDot(for: workingDot))
         XCTAssertTrue(SessionPresentation.hasStatusDot(for: waitingDot))
-        XCTAssertTrue(SessionPresentation.hasStatusDot(for: recentDot))
+        XCTAssertFalse(SessionPresentation.hasStatusDot(for: recentDot))
 
         let all = [plain1, plain2, plain3, unreadDot, plain5, workingDot];
         let preview = SessionPresentation.smartGroupPreviewItems(all, previewLimit: 3, session: { $0 })
@@ -247,7 +249,7 @@ final class SessionPresentationTests: XCTestCase {
 
         XCTAssertNil(SessionPresentation.dominantStatusMarker(in: []))
         XCTAssertNil(SessionPresentation.dominantStatusMarker(in: [plain]))
-        XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [plain, recent]), .working)
+        XCTAssertNil(SessionPresentation.dominantStatusMarker(in: [plain, recent]))
         XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [plain, working]), .working)
         XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [working, waiting, recent]), .waiting)
         XCTAssertEqual(SessionPresentation.dominantStatusMarker(in: [plain, fallbackWaiting, working]), .waiting)

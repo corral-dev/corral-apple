@@ -82,6 +82,7 @@ One-command public build: `bash scripts/build-public-client.sh mac`. It preserve
 
 - SwiftTerm ships a build plugin; command-line builds must pass `-skipPackagePluginValidation` or they stall on plugin trust. If the first build reports a missing Metal toolchain, run `xcodebuild -downloadComponent MetalToolchain`.
 - Design (desktop-first: TUI-style split panes and shared session groups, chat/terminal switching), per-round scope and Debug acceptance launch arguments: [Native macOS client design](docs/design/MACOS_CLIENT_DESIGN.md#desktop-first-redesign-owner-requirement-2026-10-04-round-2). Same pointer rule: open the screen with launch arguments, then verify with a window capture.
+- Automated UI verification gates live in `scripts/mac_verify.py` (macOS scenarios and headless sidebar selection checks) and `scripts/ios_verify.py` (offline iOS layout geometry UITests in `UITests/IOSLayoutContractUITests.swift`).
 
 Official Mac and iPhone releases run through the terminal repository's [release runbook](https://github.com/corral-dev/corral-tui/blob/main/docs/RELEASE_RUNBOOK.md) and `scripts/release.py`; do not replace that workflow with a one-off publisher or installation script. The public local-build commands above remain available to contributors without maintainer signing or publication configuration. Store builds must exclude the direct-download updater; a Store target is not exposed yet.
 

@@ -124,7 +124,7 @@ struct ComposerModelPickerPopover: View {
         let clamped = min(max(rowCount, 4), 9)
         let extraSearch: CGFloat = catalog.models.count > 10 ? 34 : 0
         #if os(iOS)
-        return CGFloat(clamped) * 34 + 44 + extraSearch
+        return min(CGFloat(clamped) * 34 + 44 + extraSearch, 280)
         #else
         return (CGFloat(clamped) * 28 + 38 + extraSearch) * interfaceScale
         #endif

@@ -279,6 +279,7 @@ struct ComposerBar: View {
             focused = true
             #endif
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer.surface")
         // Arbitrary files & images dragged in attach like picked ones.
         .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in
@@ -334,6 +335,7 @@ struct ComposerBar: View {
         .background { MacComposerInputAnchor() }
         #else
         TextField("composer.placeholder", text: $text, axis: .vertical)
+            .accessibilityIdentifier("composer.input")
             .sessionFont(.bubbleBody)
             .textFieldStyle(.plain)
             .lineLimit(1 ... Self.maxInputLines)
@@ -508,6 +510,16 @@ struct ComposerBar: View {
         .contentShape(Rectangle())
 
         if canOpenModelMenu, let catalog = modelCatalog {
+            #if os(iOS)
+            // On iOS, `arrowEdge` sets `UIPopoverArrowDirection` (the edge of the popover
+            // carrying the arrow): `.bottom` puts the arrow at the bottom so the popover
+            // opens upward above the composer and system keyboard.
+            let modelPopoverArrowEdge: Edge = .bottom
+            #else
+            // On macOS, `arrowEdge` sets the edge of the attachment anchor: `.top` opens
+            // the popover above the composer bar.
+            let modelPopoverArrowEdge: Edge = .top
+            #endif
             Button {
                 showModelPicker.toggle()
             } label: {
@@ -516,8 +528,7 @@ struct ComposerBar: View {
             .buttonStyle(.plain)
             .disabled(isBusy || isSwitchingModel)
             .opacity(isSwitchingModel ? 0.55 : 1)
-            .accessibilityIdentifier("composer.model_label")
-            .popover(isPresented: $showModelPicker, arrowEdge: .top) {
+            .popover(isPresented: $showModelPicker, arrowEdge: modelPopoverArrowEdge) {
                 ComposerModelPickerPopover(
                     catalog: catalog,
                     currentModelRaw: effectiveModelKey,
@@ -535,6 +546,7 @@ struct ComposerBar: View {
                 )
                 .presentationCompactAdaptation(.popover)
             }
+            .accessibilityIdentifier("composer.model_label")
         } else {
             label
                 .accessibilityIdentifier("composer.model_label")

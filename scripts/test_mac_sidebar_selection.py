@@ -37,10 +37,14 @@ struct Fixture: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(.interaction, Rectangle())
                         .allowsWindowActivationEvents(state.acceptsActivationClicks ? true : nil)
-                        .background(NativeSidebarSelection(selectedState: {
-                            guard state.rows.contains(key) else { return nil }
-                            return state.selection.contains(key)
-                        }, debugKey: key))
+                        .background(NativeSidebarSelection(
+                            isSelected: state.selection.contains(key),
+                            selectedState: {
+                                guard state.rows.contains(key) else { return nil }
+                                return state.selection.contains(key)
+                            },
+                            debugKey: key
+                        ))
                         .tag(key)
                 }
             }
@@ -94,7 +98,34 @@ struct Fixture: View {
                          "Expected acceptsFirstMouse=\(accepted) on mounted cells; got \(results)")
             print("PASS mounted native row hit targets accept activation clicks: \(accepted)")
         }
+        func rowView(for key: String) -> NSTableRowView {
+            let marker = descendants(host).compactMap { $0 as? NativeSidebarSelection.SelectionAppearanceView }
+                .first { $0.debugKey == key }!
+            let idx = marker.debugRowState()!.row
+            return table().rowView(atRow: idx, makeIfNecessary: false)!
+        }
+        func expectUnemphasized(_ label: String) {
+            for key in state.rows {
+                let row = rowView(for: key)
+                precondition(!row.isEmphasized, "\(label): row \(key) was already emphasized")
+                row.isEmphasized = true
+                precondition(!row.isEmphasized, "\(label): row \(key) allowed AppKit emphasis (Pine-green regression)")
+            }
+            print("PASS \(label): all rows suppress synchronous emphasis")
+        }
         expect("initial current session", ["b"])
+        expectUnemphasized("initial mounted rows (selected and unselected)")
+        // Simulate AppKit's synchronous mouseDown / long-press tracking on an
+        // unselected row before SwiftUI reconciles `isSelected`.
+        let pressedRow = rowView(for: "c")
+        let pressedIndex = table().row(for: pressedRow)
+        table().selectRowIndexes(IndexSet(integer: pressedIndex), byExtendingSelection: false)
+        pressedRow.isEmphasized = true
+        precondition(!pressedRow.isEmphasized, "long-press on unselected row c turned emphasized before SwiftUI settled")
+        print("PASS synchronous long-press on unselected row suppresses emphasis before settle")
+        state.selection = ["b"]
+        state.navigation = 0
+        expect("restore initial selection after press probe", ["b"])
         expectActivationClicks(false)
         state.acceptsActivationClicks = true
         state.generation += 1
@@ -115,6 +146,7 @@ struct Fixture: View {
         expect("mounted list replacement preserves batch", ["a", "b", "c"])
         state.rows.reverse()
         expect("row reordering preserves identity", ["a", "b", "c"])
+        expectUnemphasized("reordered mounted rows")
         state.selection = ["b"]
         expect("clear batch returns to current", ["b"])
         table().selectRowIndexes(indexes(["d"]), byExtendingSelection: false)

@@ -189,10 +189,19 @@ final class ConversationStore {
         onSessionMetadata = { summary, revision in
             metadataStore.applySessionEvent(summary, revision: revision)
         }
+        onSessionStateSync = { sessionKey, live, attention, marker in
+            metadataStore.reconcileConversationState(
+                for: sessionKey,
+                live: live,
+                attention: attention,
+                marker: marker
+            )
+        }
         onLocalPromptEnqueued = { sessionKey, text, timestamp in
             metadataStore.recordLocalUserPrompt(for: sessionKey, text: text, timestamp: timestamp)
         }
     }
+    @ObservationIgnored private var onSessionStateSync: ((String, Bool?, AttentionKind?, String?) -> Void)?
     /// 本地气泡从 -1 递减，永不使用 0（merge 会与缺 seq 的解码默认值撞车）。
     @ObservationIgnored private var nextLocalSeq = -1
     @ObservationIgnored private var attentionRevision = 0
@@ -636,6 +645,7 @@ final class ConversationStore {
               page.newestSeq > newestSequence,
               newestSequence == 0 || generation == page.generation else { return }
         applySnapshot(page)
+        applyAuthoritativeHostState(live: page.live, attention: page.attention, marker: page.marker)
         extractOptionsFromMessages()
         appliedWarmedTail = true
     }
@@ -952,6 +962,22 @@ final class ConversationStore {
             if now.timeIntervalSince(since) >= Self.provisionalIdleGrace {
                 cancelProvisionalWorking()
             }
+        }
+    }
+
+    private func applyAuthoritativeHostState(
+        live: Bool?,
+        attention nextAttention: AttentionKind?,
+        marker: String?
+    ) {
+        if let live, live != isLive {
+            isLive = live
+        }
+        if let nextAttention {
+            applyAuthoritativeAttention(nextAttention)
+        }
+        if live != nil || nextAttention != nil || marker != nil {
+            onSessionStateSync?(sessionKey, live, nextAttention, marker)
         }
     }
 
@@ -1463,8 +1489,11 @@ final class ConversationStore {
             guard !hasStopped, lifecycle == lifecycleRevision,
                   requestRevision == snapshotRevision else { return }
             if attentionRevision == stateRevision {
-                if let current = watch.attention { applyAuthoritativeAttention(current) }
-                if let current = watch.live, current != isLive { isLive = current }
+                applyAuthoritativeHostState(
+                    live: watch.live,
+                    attention: watch.attention,
+                    marker: watch.marker
+                )
             }
             let applied = applySnapshot(watch, updateStaleStreams: closedStreamEpoch)
             if closedStreamEpoch && !applied {
@@ -1882,6 +1911,14 @@ final class ConversationStore {
                 return
             case let .historyReset(snapshot):
                 if snapshot.generation > generation {
+                    if snapshot.attention != nil {
+                        attentionRevision += 1
+                    }
+                    applyAuthoritativeHostState(
+                        live: snapshot.live,
+                        attention: snapshot.attention,
+                        marker: snapshot.marker
+                    )
                     clearStreamingDrafts()
                     applySnapshot(snapshot)
                     if let client { refreshSessionPrompts(client) }
@@ -1893,7 +1930,11 @@ final class ConversationStore {
             case let .stream(streamEvent):
                 applyStreamEvent(streamEvent)
                 return
-            case let .messages(incoming, fromSeq):
+            case let .messages(incoming, fromSeq, live, attention, marker):
+                if attention != nil {
+                    attentionRevision += 1
+                }
+                applyAuthoritativeHostState(live: live, attention: attention, marker: marker)
                 guard !incoming.isEmpty else { return }
                 if let fromSeq, newestSequence > 0, fromSeq > newestSequence + 1 {
                     if let client {
@@ -1956,6 +1997,14 @@ final class ConversationStore {
         if kind == "history_reset" {
             if let snapshot = try? RemoteJSONDecoder.decode(SessionMessagesResponse.self, from: event.data),
                snapshot.generation > generation {
+                if snapshot.attention != nil {
+                    attentionRevision += 1
+                }
+                applyAuthoritativeHostState(
+                    live: snapshot.live,
+                    attention: snapshot.attention,
+                    marker: snapshot.marker
+                )
                 clearStreamingDrafts()
                 applySnapshot(snapshot)
                 if let client { refreshSessionPrompts(client) }
@@ -1991,6 +2040,15 @@ final class ConversationStore {
                 }
             }
         }
+        let deltaLive = event.data["live"] as? Bool
+        let deltaAttention = (event.data["attention"] as? String)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .flatMap(AttentionKind.init(rawValue:))
+        let deltaMarker = event.data["marker"] as? String
+        if deltaAttention != nil {
+            attentionRevision += 1
+        }
+        applyAuthoritativeHostState(live: deltaLive, attention: deltaAttention, marker: deltaMarker)
         guard !incoming.isEmpty else { return }
         if let fromSequence = event.data["from_seq"] as? Int,
            newestSequence > 0,
@@ -2114,23 +2172,25 @@ final class ConversationStore {
     }
 
     private func applyAttention(from data: [String: Any]) {
-        if let liveFlag = data["live"] as? Bool, liveFlag != isLive {
-            isLive = liveFlag
-        }
+        let liveFlag = data["live"] as? Bool
         let raw = ((data["attention"] as? String) ?? "none")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         let value = AttentionKind(rawValue: raw) ?? .none
+        let marker = data["marker"] as? String
         // Host hint right after input was injected: not an authoritative state, so it
         // neither bumps the snapshot guard nor overwrites `attention`.
         if (data["provisional"] as? Bool) == true {
+            if let liveFlag, liveFlag != isLive {
+                isLive = liveFlag
+            }
             if value == .working, attention != .working, attention != .waiting {
                 beginProvisionalWorking()
             }
             return
         }
         attentionRevision += 1
-        applyAuthoritativeAttention(value)
+        applyAuthoritativeHostState(live: liveFlag, attention: value, marker: marker)
         if attention == .waiting {
             schedulePromptRefresh()
         }
@@ -2537,7 +2597,7 @@ private nonisolated enum DecodedConversationWireEvent: Sendable {
     case historyReset(SessionMessagesResponse)
     case metadata(SessionSummary, UInt64?)
     case stream(WireStreamEvent)
-    case messages([RichMessage], fromSeq: Int?)
+    case messages([RichMessage], fromSeq: Int?, live: Bool?, attention: AttentionKind?, marker: String?)
     case fallback
 }
 
@@ -2545,6 +2605,9 @@ private nonisolated struct ConversationEventPayload: Decodable, Sendable {
     let resync: Bool
     let session: String?
     let kind: String?
+    let live: Bool?
+    let attention: AttentionKind?
+    let marker: String?
     let summary: SessionSummary?
     let revision: UInt64?
     let fromSeq: Int?
@@ -2561,7 +2624,7 @@ private nonisolated struct ConversationEventPayload: Decodable, Sendable {
     let timestamp: Double?
 
     enum CodingKeys: String, CodingKey {
-        case resync, session, kind, summary, revision, epoch
+        case resync, session, kind, live, attention, marker, summary, revision, epoch
         case fromSeq = "from_seq"
         case message, messages
         case streamID = "stream_id"
@@ -2575,6 +2638,11 @@ private nonisolated struct ConversationEventPayload: Decodable, Sendable {
         resync = container.decodeFlexibleBool(forKey: .resync)
         session = container.decodeFlexibleOptionalString(forKey: .session)
         kind = container.decodeFlexibleOptionalString(forKey: .kind)
+        live = container.contains(.live) ? container.decodeFlexibleBool(forKey: .live) : nil
+        attention = container.decodeFlexibleOptionalString(forKey: .attention)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .flatMap(AttentionKind.init(rawValue:))
+        marker = container.contains(.marker) ? container.decodeFlexibleString(forKey: .marker) : nil
         summary = try? container.decodeIfPresent(SessionSummary.self, forKey: .summary)
         if container.contains(.revision) {
             revision = UInt64(max(0, container.decodeFlexibleDouble(forKey: .revision)))
@@ -2649,10 +2717,22 @@ private extension ConversationStore {
             return .ignored
         default:
             if let single = payload.message, single.seq > 0 {
-                return .messages([single], fromSeq: payload.fromSeq)
+                return .messages(
+                    [single],
+                    fromSeq: payload.fromSeq,
+                    live: payload.live,
+                    attention: payload.attention,
+                    marker: payload.marker
+                )
             }
             if !payload.messages.isEmpty {
-                return .messages(payload.messages, fromSeq: payload.fromSeq)
+                return .messages(
+                    payload.messages,
+                    fromSeq: payload.fromSeq,
+                    live: payload.live,
+                    attention: payload.attention,
+                    marker: payload.marker
+                )
             }
             return .ignored
         }

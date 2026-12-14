@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Path-scoped pre-push regression gate for corral-apple (chained after global leakgate).
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if [ "${CORRAL_SKIP_PUSH_GATE:-0}" = "1" ]; then
+  echo "==> Skipping corral-apple pre-push gate (CORRAL_SKIP_PUSH_GATE=1)"
+  exit 0
+fi
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+CHANGED_FILES=""
+
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ -z "${local_sha:-}" ] && continue
+  # Deleting a remote ref needs no source gate.
+  if [ "$local_sha" = "$ZERO_SHA" ]; then
+    continue
+  fi
+  if [ "$remote_sha" = "$ZERO_SHA" ]; then
+    base="$(git merge-base origin/main "$local_sha" 2>/dev/null || true)"
+    if [ -n "$base" ] && [ "$base" != "$local_sha" ]; then
+      files="$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)"
+    else
+      files="$(git diff-tree --no-commit-id --name-only -r "$local_sha" 2>/dev/null || true)"
+    fi
+  else
+    files="$(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null || true)"
+  fi
+  if [ -n "$files" ]; then
+    CHANGED_FILES="${CHANGED_FILES}"$'\n'"${files}"
+  fi
+done
+
+if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(macOS/Sidebar/|macOS/Settings/MacSettingsView\.swift$|scripts/test_mac_sidebar_selection\.py$)'; then
+  echo "==> Pre-push gate (Mac sidebar selection & emphasis): scripts/test_mac_sidebar_selection.py"
+  python3 "$ROOT/scripts/test_mac_sidebar_selection.py"
+fi

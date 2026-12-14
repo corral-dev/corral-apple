@@ -47,9 +47,9 @@ import Foundation
             precondition(mode == .active)
             precondition(mode.titleKey == "sessions.filter.active")
             precondition(mode.apply(sessions: sessions).map(\.key) == [
-                "claude:working", "codex:waiting", "pi:recent", "claude:dual",
+                "claude:working", "codex:waiting", "claude:dual",
             ])
-            precondition(mode.count(sessions: sessions) == 4)
+            precondition(mode.count(sessions: sessions) == 3)
             mode.advance()
             precondition(mode == .all)
             print("PASS full three-click cycle \(cycle + 1)")

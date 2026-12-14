@@ -16,7 +16,7 @@ final class ChatActivityStateTests: XCTestCase {
 
     func testGreenDotShowsWorkingEvenWithoutConversationAttention() {
         XCTAssertEqual(resolve(marker: .working), .working)
-        XCTAssertEqual(resolve(marker: .recent), .working)
+        XCTAssertNil(resolve(marker: .recent), "legacy recent marker must never show Working")
     }
 
     func testYellowDotShowsWaiting() {

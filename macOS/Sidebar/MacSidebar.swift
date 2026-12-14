@@ -489,33 +489,36 @@ struct MacSidebar: View {
                                 previewLimit: Self.smartGroupPreviewLimit,
                                 session: \.session
                             )
-                        HStack(spacing: 4 * interfaceScale) {
-                            Image(systemName: isShowingAll ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9 * interfaceScale, weight: .semibold))
-                            if isShowingAll {
-                                Text("sessions.smart.show_less")
-                            } else {
-                                Text(String(format: String(localized: "sessions.smart.show_more"), hiddenCount))
-                                if let hiddenMarker {
-                                    Circle()
-                                        .fill(Palette.statusDotColor(for: hiddenMarker))
-                                        .frame(width: 6 * interfaceScale, height: 6 * interfaceScale)
-                                        .accessibilityLabel(Text(Palette.statusDotLabel(for: hiddenMarker)))
-                                }
-                            }
-                        }
-                        .font(.system(size: 11 * interfaceScale, weight: .medium))
-                        .foregroundStyle(Palette.inkSecondary)
-                        .padding(.vertical, 4 * interfaceScale)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
+                        Button {
                             if isShowingAll {
                                 expandedSmartGroupFullIDs.remove(section.id)
                             } else {
                                 expandedSmartGroupFullIDs.insert(section.id)
                             }
+                        } label: {
+                            HStack(spacing: 4 * interfaceScale) {
+                                Image(systemName: isShowingAll ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9 * interfaceScale, weight: .semibold))
+                                if isShowingAll {
+                                    Text("sessions.smart.show_less")
+                                } else {
+                                    Text(String(format: String(localized: "sessions.smart.show_more"), hiddenCount))
+                                    if let hiddenMarker {
+                                        Circle()
+                                            .fill(Palette.statusDotColor(for: hiddenMarker))
+                                            .frame(width: 6 * interfaceScale, height: 6 * interfaceScale)
+                                            .accessibilityLabel(Text(Palette.statusDotLabel(for: hiddenMarker)))
+                                    }
+                                }
+                            }
+                            .font(.system(size: 11 * interfaceScale, weight: .medium))
+                            .foregroundStyle(Palette.inkSecondary)
+                            .padding(.vertical, 4 * interfaceScale)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.interaction, Rectangle())
                         }
+                        .buttonStyle(SidebarBoundsTrackingButtonStyle())
+                        .allowsWindowActivationEvents(true)
                         .selectionDisabled(true)
                         .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 2, trailing: 10))
                     }
@@ -1727,5 +1730,39 @@ struct MachineSwitcher: View {
         .menuIndicator(.hidden)
         .help(Text("mac.machine_switcher"))
         .accessibilityLabel(Text("mac.machine_switcher"))
+    }
+}
+
+private struct SidebarBoundsTrackingButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        SidebarBoundsTrackingButtonBody(configuration: configuration)
+    }
+}
+
+private struct SidebarBoundsTrackingButtonBody: View {
+    let configuration: PrimitiveButtonStyleConfiguration
+    @State private var controlSize: CGSize = .zero
+
+    var body: some View {
+        configuration.label
+            .contentShape(.interaction, Rectangle())
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { newSize in
+                controlSize = newSize
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onEnded { value in
+                        let bounds = CGRect(origin: .zero, size: controlSize)
+                        guard bounds.width > 0, bounds.height > 0, bounds.contains(value.location) else {
+                            return
+                        }
+                        configuration.trigger()
+                    }
+            )
+            .accessibilityAction {
+                configuration.trigger()
+            }
     }
 }

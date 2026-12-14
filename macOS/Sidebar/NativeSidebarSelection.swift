@@ -65,7 +65,6 @@ struct NativeSidebarSelection: NSViewRepresentable {
         let previous = nsView.lastKnownSelected
         if previous != isSelected {
             nsView.lastKnownSelected = isSelected
-            nsView.syncEmphasisObservation(selected: isSelected)
             // Unselected rows mounted on initial launch do not need an async
             // table-selection pass unless the row was previously selected or
             // is becoming selected.
@@ -73,7 +72,6 @@ struct NativeSidebarSelection: NSViewRepresentable {
                 nsView.reconcileSelection()
             }
         } else if boundNewRow && isSelected {
-            nsView.syncEmphasisObservation(selected: true)
             nsView.reconcileSelection()
         }
     }
@@ -97,13 +95,22 @@ struct NativeSidebarSelection: NSViewRepresentable {
             self.table = table
             self.tableID = ObjectIdentifier(table)
             super.init()
-            let notification = table is NSOutlineView
+            let didChangeNotification = table is NSOutlineView
                 ? NSOutlineView.selectionDidChangeNotification
                 : NSTableView.selectionDidChangeNotification
+            let isChangingNotification = table is NSOutlineView
+                ? NSOutlineView.selectionIsChangingNotification
+                : NSTableView.selectionIsChangingNotification
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(selectionIsChanging(_:)),
+                name: isChangingNotification,
+                object: table
+            )
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(selectionDidChange(_:)),
-                name: notification,
+                name: didChangeNotification,
                 object: table
             )
         }
@@ -186,7 +193,23 @@ struct NativeSidebarSelection: NSViewRepresentable {
             }
         }
 
+        private static func suppressSelectionEmphasis(in table: NSTableView) {
+            table.selectedRowIndexes.forEach { index in
+                if let row = table.rowView(atRow: index, makeIfNecessary: false), row.isEmphasized {
+                    row.isEmphasized = false
+                }
+            }
+        }
+
+        @objc private func selectionIsChanging(_ notification: Notification) {
+            guard let table else { return }
+            Self.suppressSelectionEmphasis(in: table)
+        }
+
         @objc private func selectionDidChange(_ notification: Notification) {
+            if let table {
+                Self.suppressSelectionEmphasis(in: table)
+            }
             guard !NativeSidebarSelection.isReconcilingSelection, !reconcilePending else { return }
             reconcilePending = true
             DispatchQueue.main.async { [weak self] in
@@ -233,6 +256,7 @@ struct NativeSidebarSelection: NSViewRepresentable {
         @discardableResult
         func bindRow() -> Bool {
             if let existing = row, existing.window != nil, isDescendant(of: existing) {
+                if existing.isEmphasized { existing.isEmphasized = false }
                 return false
             }
             var ancestor = superview
@@ -244,28 +268,20 @@ struct NativeSidebarSelection: NSViewRepresentable {
             unbindRow()
             guard let enclosingRow else { return false }
             row = enclosingRow
-            syncEmphasisObservation(selected: lastKnownSelected == true)
-            if let table = enclosingScrollView?.documentView as? NSTableView {
-                selectionHub = TableSelectionHub.register(self, for: table)
-            }
-            return true
-        }
-
-        /// Avoids Objective-C KVO ISA-swizzling on the ~99% of scrolled rows that
-        /// are unselected (an unselected `NSTableRowView` never draws selection emphasis).
-        func syncEmphasisObservation(selected: Bool) {
-            guard selected, let enclosingRow = row else {
-                observation?.invalidate()
-                observation = nil
-                return
-            }
+            // Observe every mounted row (selected and unselected alike): during
+            // mouseDown / long-press / drag tracking, AppKit sets `isEmphasized = true`
+            // synchronously on unselected rows inside NSEventTrackingRunLoopMode before
+            // SwiftUI updates `isSelected`. Keeping KVO attached prevents Pine-green flashes.
             enclosingRow.isEmphasized = false
-            guard observation == nil else { return }
             observation = enclosingRow.observe(\.isEmphasized, options: [.new]) { row, _ in
                 MainActor.assumeIsolated {
                     if row.isEmphasized { row.isEmphasized = false }
                 }
             }
+            if let table = enclosingScrollView?.documentView as? NSTableView {
+                selectionHub = TableSelectionHub.register(self, for: table)
+            }
+            return true
         }
 
         func unbindRow() {
@@ -290,7 +306,7 @@ struct NativeSidebarSelection: NSViewRepresentable {
             guard index >= 0, table.selectedRowIndexes.contains(index) != selected else { return }
             NativeSidebarSelection.isReconcilingSelection = true
             defer { NativeSidebarSelection.isReconcilingSelection = false }
-            syncEmphasisObservation(selected: selected)
+            if row.isEmphasized { row.isEmphasized = false }
             if selected {
                 table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: true)
             } else {

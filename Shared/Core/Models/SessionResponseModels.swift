@@ -121,6 +121,7 @@ nonisolated struct SessionMessagesResponse: Codable, Sendable {
     let resume: String
     let generation: Int
     let attention: AttentionKind?
+    let marker: String?
     let live: Bool?
     let model: String?
     let reasoningLevel: String?
@@ -128,7 +129,7 @@ nonisolated struct SessionMessagesResponse: Codable, Sendable {
     let activeStreams: [WireStreamDraft]?
 
     enum CodingKeys: String, CodingKey {
-        case messages, version, kind, resume, generation, attention, live, model
+        case messages, version, kind, resume, generation, attention, marker, live, model
         case reasoningLevel = "reasoning_level"
         case modelCatalog = "model_catalog"
         case oldestSeq = "oldest_seq"
@@ -153,6 +154,7 @@ nonisolated struct SessionMessagesResponse: Codable, Sendable {
         resume = resumeRaw == "replay" ? "replay" : "tail"
         generation = container.decodeFlexibleInt(forKey: .generation, default: 0)
         attention = try? container.decodeIfPresent(AttentionKind.self, forKey: .attention)
+        marker = container.contains(.marker) ? container.decodeFlexibleString(forKey: .marker) : nil
         live = try? container.decodeIfPresent(Bool.self, forKey: .live)
         model = container.decodeFlexibleOptionalString(forKey: .model)
         reasoningLevel = container.decodeFlexibleOptionalString(forKey: .reasoningLevel)

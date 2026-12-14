@@ -6,6 +6,24 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.34 (238) / iPhone 1.0.247 (284)
+
+### English
+
+- Fixed the Mac sidebar regression where long-pressing or dragging across an unselected session row flashed a dark Pine-green background, keeping native neutral gray selection across all mounted rows.
+- Restricted green activity dots and working indicators strictly to active agent turns on Mac and iPhone, ignoring legacy idle `recent` markers and reconciling authoritative status directly from `session.watch`.
+- Improved Mac Smart Session List interaction by tolerating slight pointer movement when clicking the group expand row.
+- Refined iPhone session list and composer layout with centered sticky section headers, count badges aligned beside disclosure chevrons, upward-opening model pickers, and Smart Session List organizing progress.
+- Brought built-in zero-config iroh P2P NAT traversal over QUIC and stateless HTTP push grant delivery to iPhone.
+
+### 简体中文
+
+- 修复 Mac 侧边栏长按或拖选未选中会话行时闪现深松绿背景的回归问题，确保所有已挂载行始终保持原生中性灰选中态。
+- Mac 与 iPhone 端统一收紧绿点与运行中指示器仅在 Agent 实际执行回合时展示，忽略旧版空闲 `recent` 标记，并从 `session.watch` 直接对齐权威状态。
+- 优化 Mac 智能会话列表的分组展开行点击体验，容忍按下至抬起期间的轻微指针位移。
+- 优化 iPhone 会话列表与输入栏布局：吸顶分组标题居中、计数紧贴折叠箭头、模型选择器向上弹出，并补齐智能会话列表整理进度显示。
+- 为 iPhone 端补齐内置免配置 iroh P2P（QUIC）NAT 穿透与无状态 HTTP 推送授权投递能力。
+
 ## Mac 1.0.33 (237)
 
 ### English

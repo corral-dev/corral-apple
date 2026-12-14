@@ -11,11 +11,12 @@ enum ChatActivityState: Equatable {
         hasPrompt: Bool, hasRunningTool: Bool,
         marker: SessionPresentation.StatusMarker? = nil
     ) -> Self? {
-        // The cue follows the activity dot: green (`working` or `recent`)
-        // shows Working, yellow shows the waiting cue. Red unread is an
-        // independent overlay and never drives (or suppresses) this cue.
-        let greenDot = marker == .working || marker == .recent
-        let working = attention == .working || greenDot
+        // The cue follows the activity dot: green (`working` only — legacy `recent`
+        // never paints green or Working, owner ruling 2026-12-14) or an active
+        // running tool shows Working, yellow shows the waiting cue. Red unread is
+        // an independent overlay.
+        let greenDot = marker == .working
+        let working = attention == .working || greenDot || hasRunningTool
         // Sending resumes an ended session, so fresh or provisional activity wins
         // over a stale not-live flag.
         let waiting = attention == .waiting || marker == .waiting

@@ -35,9 +35,9 @@ final class SessionQuickFilterTests: XCTestCase {
         XCTAssertEqual(SessionQuickFilter.all.count(sessions: sessions), 6)
         XCTAssertEqual(SessionQuickFilter.attention.count(sessions: sessions), 6)
         XCTAssertEqual(SessionQuickFilter.active.apply(sessions: sessions).map(\.key), [
-            "codex:working", "claude:waiting", "pi:recent", "codex:dual",
+            "codex:working", "claude:waiting", "codex:dual",
         ])
-        XCTAssertEqual(SessionQuickFilter.active.count(sessions: sessions), 4)
+        XCTAssertEqual(SessionQuickFilter.active.count(sessions: sessions), 3)
         let filtered = SessionQuickFilter.active.apply(
             sessions: sessions, runtimes: [.codex], projects: [.project(path: "/work/one")]
         )

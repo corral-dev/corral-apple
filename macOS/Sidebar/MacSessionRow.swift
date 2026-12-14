@@ -140,9 +140,7 @@ struct MacSessionRow: View, Equatable {
             dots.append((MacSidebarMetrics.color(for: .waiting), MacSidebarMetrics.label(for: .waiting)))
         case .working:
             dots.append((MacSidebarMetrics.color(for: .working), MacSidebarMetrics.label(for: .working)))
-        case .recent:
-            dots.append((MacSidebarMetrics.color(for: .recent), MacSidebarMetrics.label(for: .recent)))
-        case .unread, nil:
+        case .recent, .unread, nil:
             break
         }
         if SessionPresentation.hasUnread(for: session) {

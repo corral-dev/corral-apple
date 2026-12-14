@@ -58,6 +58,37 @@ class MacVerifyValidatorTests(unittest.TestCase):
         bad_data = {**ok_data, "revisitedSameSource": False}
         self.assertEqual(len(MOD.validate_media_cancel(bad_data, {})[0]), 1)
 
+    def test_sidebar_selection_script_scenario_registered_and_parses_results(self):
+        import subprocess
+        from unittest.mock import patch
+
+        self.assertIn("sidebar-selection", MOD.SCENARIOS)
+        spec = MOD.SCENARIOS["sidebar-selection"]
+        self.assertTrue(Path(spec["script"]).is_file())
+
+        ok_proc = subprocess.CompletedProcess(
+            ["python3", str(spec["script"])],
+            0,
+            stdout="PASS initial current session\nPASS unselected emphasis suppressed\n",
+            stderr="",
+        )
+        with patch.object(MOD.subprocess, "run", return_value=ok_proc):
+            res = MOD.run_scenario("sidebar-selection", Path("/nonexistent/Corral.app"), 30, False, False)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["cases"], 2)
+        self.assertEqual(res["errors"], [])
+
+        fail_proc = subprocess.CompletedProcess(
+            ["python3", str(spec["script"])],
+            1,
+            stdout="",
+            stderr="Fatal error: Pine-green regression",
+        )
+        with patch.object(MOD.subprocess, "run", return_value=fail_proc):
+            res = MOD.run_scenario("sidebar-selection", Path("/nonexistent/Corral.app"), 30, False, False)
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("Pine-green regression" in err for err in res["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()

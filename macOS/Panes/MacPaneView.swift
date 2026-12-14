@@ -790,8 +790,9 @@ struct MacPaneHeader: View {
     private func markerColor(_ marker: SessionPresentation.StatusMarker) -> Color {
         switch marker {
         case .waiting: Palette.attentionWaiting
-        case .working, .recent: Palette.attentionWorking
+        case .working: Palette.attentionWorking
         case .unread: Palette.attentionUnread
+        case .recent: .clear
         }
     }
 

@@ -144,15 +144,14 @@ enum SessionPresentation {
         return session.marker?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "unread"
     }
 
-    /// The activity dot (yellow waiting / green working+recent). Ignores the
-    /// red unread overlay: when `marker` says unread, the activity behind it
-    /// comes from `attention` (working/waiting); an emptied marker (locally
-    /// cleared red) falls back to `attention` the same way so clearing red
-    /// never kills a green/yellow dot. Pure red yields nil (red is not active).
-    /// Hosts without `marker` fall back to attention only.
+    /// The activity dot (yellow waiting / green working). Ignores the red unread
+    /// overlay and legacy `recent` marker from older hosts: green dots appear ONLY
+    /// while an agent is actively executing a turn (owner ruling 2026-12-14). When
+    /// `marker` says unread or recent (or is locally emptied), the activity behind
+    /// it falls back to `attention` (working/waiting). Pure red yields nil.
     static func activityMarker(for session: SessionSummary) -> StatusMarker? {
         if let raw = session.marker?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           !raw.isEmpty, raw != "unread", let marker = StatusMarker(rawValue: raw) {
+           !raw.isEmpty, raw != "unread", raw != "recent", let marker = StatusMarker(rawValue: raw) {
             return marker
         }
         switch session.attention {
@@ -164,10 +163,12 @@ enum SessionPresentation {
 
     /// Legacy single-dot projection (marker first, then attention). Kept for
     /// compat and existing tests; UI renders `activityMarker(for:)` plus the
-    /// independent `hasUnread(for:)` red dot instead of this.
+    /// independent `hasUnread(for:)` red dot instead of this. Never maps legacy
+    /// `recent` to a dot.
     static func statusMarker(for session: SessionSummary) -> StatusMarker? {
-        if let marker = session.marker {
-            return StatusMarker(rawValue: marker.lowercased())
+        if let raw = session.marker?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !raw.isEmpty, raw != "recent", let marker = StatusMarker(rawValue: raw) {
+            return marker
         }
         switch session.attention {
         case .waiting: return .waiting
@@ -177,7 +178,7 @@ enum SessionPresentation {
         }
     }
 
-    /// True when a session row renders any status dot (red unread, yellow waiting, or green working/recent).
+    /// True when a session row renders any status dot (red unread, yellow waiting, or green working).
     static func hasStatusDot(for session: SessionSummary) -> Bool {
         activityMarker(for: session) != nil || hasUnread(for: session)
     }
@@ -210,8 +211,7 @@ enum SessionPresentation {
     }
 
     /// Single rolled-up status dot for a collection of sessions (e.g. Smart List group header).
-    /// Precedence: red (`unread`) > yellow (`waiting`) > green (`working` / `recent`) > `nil`.
-    /// Normalizes `.recent` to `.working` because both represent the green activity dot.
+    /// Precedence: red (`unread`) > yellow (`waiting`) > green (`working`) > `nil`.
     static func dominantStatusMarker<S: Sequence>(
         in sessions: S
     ) -> StatusMarker? where S.Element == SessionSummary {
@@ -223,11 +223,11 @@ enum SessionPresentation {
             switch activityMarker(for: session) {
             case .waiting:
                 best = .waiting
-            case .working, .recent:
+            case .working:
                 if best == nil {
                     best = .working
                 }
-            case .unread, nil:
+            case .recent, .unread, nil:
                 break
             }
         }

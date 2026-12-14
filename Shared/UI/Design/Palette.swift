@@ -131,8 +131,9 @@ enum Palette {
     static func statusDotColor(for marker: SessionPresentation.StatusMarker) -> Color {
         switch marker {
         case .waiting: attentionWaiting
-        case .working, .recent: attentionWorking
+        case .working: attentionWorking
         case .unread: attentionUnread
+        case .recent: .clear
         }
     }
 
