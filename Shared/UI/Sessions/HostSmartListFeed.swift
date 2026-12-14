@@ -9,12 +9,14 @@ final class HostSmartListFeed {
     private(set) var isLoading = false
     private(set) var isRefreshing = false
     private(set) var isActive = false
+    var isOrganizing: Bool { isLoading || isRefreshing }
 
     @ObservationIgnored private weak var appModel: AppModel?
     @ObservationIgnored private var watchClient: RemoteClient?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var initialWatchTask: Task<Void, Never>?
     @ObservationIgnored private var unwatchTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var requestRevision = 0
     @ObservationIgnored private let watchRetryDelays: [Duration]
 
@@ -82,8 +84,24 @@ final class HostSmartListFeed {
         await initTask.value
     }
 
+    private func setRefreshing(_ active: Bool) {
+        isRefreshing = active
+        refreshTimeoutTask?.cancel()
+        refreshTimeoutTask = nil
+        guard active else { return }
+        // Bounded safety timer so a lost push frame never leaves the organizing indicator stuck.
+        refreshTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(90))
+            guard let self, !Task.isCancelled else { return }
+            self.isRefreshing = false
+            self.refreshTimeoutTask = nil
+        }
+    }
+
     func deactivate() {
         isActive = false
+        isLoading = false
+        setRefreshing(false)
         requestRevision &+= 1
         initialWatchTask?.cancel()
         initialWatchTask = nil
@@ -107,24 +125,29 @@ final class HostSmartListFeed {
         }
         guard !isRefreshing else { return }
         if !silent {
-            isRefreshing = true
-        }
-        defer {
-            if !silent {
-                isRefreshing = false
-            }
+            setRefreshing(true)
         }
 
         do {
             let response = try await client.smartlistRefresh(force: force, async: true)
             guard !Task.isCancelled,
                   appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
+                  appModel.connectedHostID == host.hostID else {
+                if !silent { setRefreshing(false) }
+                return
+            }
             if snapshot == nil || response.snapshot.revision >= (snapshot?.revision ?? 0) {
                 applySnapshot(response.snapshot)
             }
+            let stillRunning = (response.running ?? false) || response.snapshot.refreshing
+            if !silent {
+                setRefreshing(stillRunning)
+            }
         } catch {
             // Silent self-healing: keep the last valid snapshot visible without surfacing a failure banner.
+            if !silent {
+                setRefreshing(false)
+            }
         }
     }
 
@@ -148,10 +171,13 @@ final class HostSmartListFeed {
                       appModel.client === client,
                       appModel.connectedHostID == host.hostID else { return }
                 applySnapshot(snap)
+                if snap.refreshing {
+                    setRefreshing(true)
+                }
                 let isReadonly = SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
                 if !isReadonly && Self.needsInitialCatchUp(for: snap) {
                     Task { [weak self] in
-                        await self?.manualRefresh(force: false, silent: true)
+                        await self?.manualRefresh(force: false, silent: false)
                     }
                 }
                 return
@@ -186,9 +212,11 @@ final class HostSmartListFeed {
                 if let raw = event.rawEnvelopeData,
                    let envelope = try? JSONDecoder().decode(SmartListEventEnvelope.self, from: raw) {
                     self.applySnapshot(envelope.d)
+                    self.setRefreshing(envelope.d.refreshing)
                 } else if let data = try? JSONSerialization.data(withJSONObject: event.data),
                           let snap = try? JSONDecoder().decode(SmartListSnapshot.self, from: data) {
                     self.applySnapshot(snap)
+                    self.setRefreshing(snap.refreshing)
                 }
             }
         }

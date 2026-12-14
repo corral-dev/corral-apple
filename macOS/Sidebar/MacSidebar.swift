@@ -432,7 +432,7 @@ struct MacSidebar: View {
             smartAvailable: smartAvailable,
             smartEnabled: smartEnabled,
             smartCount: smartListFeed?.snapshot?.groups.count ?? 0,
-            smartRefreshing: smartListFeed?.isRefreshing ?? false,
+            smartRefreshing: smartListFeed?.isOrganizing ?? false,
             interfaceScale: interfaceScale,
             filterBinding: Binding(get: { filter }, set: updateFilter),
             quickFilterBinding: $quickFilter,
@@ -451,6 +451,27 @@ struct MacSidebar: View {
         .equatable()
         Divider()
             .opacity(0.55)
+        if isSmartModeActive,
+           let smartFeed = smartListFeed,
+           smartFeed.isOrganizing,
+           smartFeed.snapshot?.groups.isEmpty ?? true,
+           !sessions.isEmpty {
+            HStack(spacing: 6 * interfaceScale) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.72)
+                Text("sessions.smart.organizing_initial")
+                    .font(.system(size: 11.5 * interfaceScale, weight: .medium))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.md * interfaceScale)
+            .padding(.vertical, 6 * interfaceScale)
+            .accessibilityIdentifier("corral.smart.organizing-strip")
+            Divider()
+                .opacity(0.45)
+        }
         List(selection: selectionBinding(for: sections, expanded: expanded)) {
             ForEach(sections) { section in
                 let displayItems = visibleItems(for: section)
@@ -507,7 +528,8 @@ struct MacSidebar: View {
                         statusMarker: section.headerStatusDot(
                             surface: .inline(isExpanded: expanded.contains(section.id))
                         ),
-                        separatorListWidth: isSmartModeActive && section.id != sections.first?.id ? listWidth : nil,
+                        listWidth: listWidth,
+                        showsTopSeparator: isSmartModeActive && section.id != sections.first?.id,
                         action: { toggleSection(section) }
                     )
                     .help(sectionHelp(for: section))

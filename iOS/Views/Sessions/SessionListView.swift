@@ -137,7 +137,7 @@ struct SessionListView: View {
                 smartAvailable: smartAvailable,
                 smartEnabled: $smartEnabled,
                 smartCount: smartListFeed?.snapshot?.groups.count ?? 0,
-                smartRefreshing: smartListFeed?.isRefreshing ?? false
+                smartRefreshing: smartListFeed?.isOrganizing ?? false
             )
                 .padding(.top, Space.xs)
             SessionProjectFilterRow(
@@ -173,6 +173,25 @@ struct SessionListView: View {
                 smartListFeed?.deactivate()
             }
             Divider()
+            if isSmartModeActive,
+               let smartFeed = smartListFeed,
+               smartFeed.isOrganizing,
+               smartFeed.snapshot?.groups.isEmpty ?? true,
+               !windowSessions.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("sessions.smart.organizing_initial")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Space.md)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("corral.smart.organizing-strip")
+                Divider()
+            }
             if showsFulltext {
                 fulltextResults
             } else {

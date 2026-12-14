@@ -6,6 +6,18 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.0.33 (237)
+
+### English
+
+- Fixed Smart Session List first-section header trailing inset and displayed organizing progress cleanly on Mac and iPhone.
+- Synchronized with Corral CLI 1.0.33 (`tmux` upgrade self-healing and enhanced `host.diagnose` reporting).
+
+### 简体中文
+
+- 修复智能会话列表首个分组标题的右侧边距，并在 Mac 与 iPhone 端清晰展示整理进度。
+- 与 Corral CLI 1.0.33 版本同步（`tmux` 依赖升级自愈与增强版 `host.diagnose` 诊断上报）。
+
 ## Mac 1.0.32 (236)
 
 ### English

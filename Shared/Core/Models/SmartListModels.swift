@@ -115,6 +115,7 @@ nonisolated struct SmartListSnapshot: Codable, Equatable, Sendable {
     let fallbackRecent: [SmartListMember]
     let pinnedActive: [SmartListMember]
     let failureState: SmartListFailureState?
+    let refreshing: Bool
 
     var totalSessionCount: Int {
         stagingNew.count + pinnedActive.count + groups.reduce(0) { $0 + $1.sessions.count } + fallbackRecent.count
@@ -129,7 +130,7 @@ nonisolated struct SmartListSnapshot: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case revision, groups
+        case revision, groups, refreshing
         case schemaVersion = "schema_version"
         case generatedAt = "generated_at"
         case sessionTTLSeconds = "session_ttl_seconds"
@@ -150,6 +151,7 @@ nonisolated struct SmartListSnapshot: Codable, Equatable, Sendable {
         fallbackRecent = try c.decodeIfPresent([SmartListMember].self, forKey: .fallbackRecent) ?? []
         pinnedActive = try c.decodeIfPresent([SmartListMember].self, forKey: .pinnedActive) ?? []
         failureState = try c.decodeIfPresent(SmartListFailureState.self, forKey: .failureState)
+        refreshing = try c.decodeIfPresent(Bool.self, forKey: .refreshing) ?? false
     }
 }
 

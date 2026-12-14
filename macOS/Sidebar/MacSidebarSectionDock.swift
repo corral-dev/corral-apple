@@ -220,10 +220,12 @@ struct MacSidebarInlineSectionHeader: View {
     let interfaceScale: CGFloat
     let style: MacSidebarSectionHeaderContent.HeaderStyle
     var statusMarker: SessionPresentation.StatusMarker? = nil
-    var separatorListWidth: CGFloat?
+    let listWidth: CGFloat
+    let showsTopSeparator: Bool
     let action: () -> Void
 
     private final class WidthTracker {
+        var lastListWidth: CGFloat = 0
         var fullWidth: CGFloat = 0
     }
 
@@ -249,7 +251,7 @@ struct MacSidebarInlineSectionHeader: View {
             .padding(.trailing, trailingInset)
             // Keep vertical padding inside the button hit/hover region so hovering
             // near the top edge never drops out of hover state while the chevron is shown.
-            .padding(.vertical, separatorListWidth == nil ? 0 : 7 * interfaceScale)
+            .padding(.vertical, showsTopSeparator ? 7 * interfaceScale : 0)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -258,20 +260,29 @@ struct MacSidebarInlineSectionHeader: View {
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             guard width > 0 else { return }
+            if listWidth > 0, abs(widthTracker.lastListWidth - listWidth) > 0.5 {
+                widthTracker.lastListWidth = listWidth
+                widthTracker.fullWidth = width
+                if isChevronNarrowed { isChevronNarrowed = false }
+                return
+            }
             if widthTracker.fullWidth == 0 || width > widthTracker.fullWidth {
                 widthTracker.fullWidth = width
             }
-            let narrowed = (widthTracker.fullWidth - width) > 6
+            let delta = widthTracker.fullWidth - width
+            // AppKit's trailing disclosure chevron narrows the header by ~12-24 pt.
+            let narrowed = delta > 6 && delta < 30
             if isChevronNarrowed != narrowed {
                 isChevronNarrowed = narrowed
             }
         }
-        .onChange(of: separatorListWidth) { _, _ in
+        .onChange(of: listWidth) { _, newListWidth in
+            widthTracker.lastListWidth = newListWidth
             widthTracker.fullWidth = 0
             if isChevronNarrowed { isChevronNarrowed = false }
         }
         .overlay(alignment: .topLeading) {
-            if let listWidth = separatorListWidth, listWidth > 0 {
+            if showsTopSeparator, listWidth > 0 {
                 // The chevron can narrow the header's relative container too. The
                 // outer list measurement excludes that change; keep 14/16 pt margins.
                 Divider()
