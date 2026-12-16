@@ -41,6 +41,7 @@ struct MacTerminalPane: View {
                 TerminalEmulator(host: terminal.view, isFocusedPane: isFocused,
                                  isPresented: isPresented,
                                  usesIdentityBackground: SessionPresentation.titleIcon(in: session.title) != nil,
+                                 mapsCommandToControl: true,
                                  textScale: appModel.sessionTextSize.scale)
                     .chatReadableColumn()
             }

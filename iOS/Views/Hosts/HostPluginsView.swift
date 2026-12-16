@@ -512,7 +512,6 @@ struct HostPluginsView: View {
         case "a2a": "arrow.left.arrow.right"
         case "smartlist": "sparkles.rectangle.stack"
         case "subswap": "gauge.with.dots.needle.33percent"
-        case "workflow": "point.3.connected.trianglepath.dotted"
         default: "puzzlepiece.extension"
         }
     }

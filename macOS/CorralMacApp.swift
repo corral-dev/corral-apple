@@ -58,7 +58,6 @@ struct CorralMacApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var appModel: AppModel
     @State private var workspace: MacWorkspace
-    @State private var initialWorkflowFeed: HostWorkflowFeed?
     @State private var commands = MacCommandCenter()
     @State private var settingsState = MacSettingsState()
     @State private var zoom = MacInterfaceZoom()
@@ -78,17 +77,12 @@ struct CorralMacApp: App {
         // Install before launch finishes so a cold-launch notification tap is retained.
         UNUserNotificationCenter.current().delegate = MacNotifications.shared
         let ws = MacWorkspace()
-        var workflowFeed: HostWorkflowFeed?
         if let host = model.selectedHost {
             let (feed, _) = MacNotifications.shared.startSessionFeed(host: host, model: model)
             ws.selectHost(host.hostID)
             ws.feed = feed
-            if model.hostCapabilities.hasWorkflowPlugin {
-                workflowFeed = HostWorkflowFeed(host: host)
-            }
         }
         _workspace = State(initialValue: ws)
-        _initialWorkflowFeed = State(initialValue: workflowFeed)
     }
 
     var body: some Scene {
@@ -97,8 +91,7 @@ struct CorralMacApp: App {
                 MacRootView(
                     workspace: workspace,
                     initialHost: appModel.selectedHost,
-                    initialCapabilities: appModel.hostCapabilities,
-                    initialWorkflowFeed: initialWorkflowFeed
+                    initialCapabilities: appModel.hostCapabilities
                 )
             }
                 .modifier(MacZoomScope(zoom: zoom))
@@ -262,8 +255,8 @@ final class MacCommandCenter {
     var canGoForward = false
 }
 
-/// Command-key shortcuts (owner decision 2026-10-04): every Control
-/// combination stays with the agent in terminal view.
+/// Command-key shortcuts for CorralMac; physical Control combinations and
+/// unclaimed Command combinations in Agent TUI panes go to the agent.
 struct MacCommands: Commands {
     let center: MacCommandCenter
     let settingsState: MacSettingsState

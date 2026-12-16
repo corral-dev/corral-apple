@@ -6,6 +6,22 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.1.0 (239) / iPhone 1.1.0 (285)
+
+### English
+
+- Unified the Corral CLI, Mac, and iPhone version line at 1.1.0 for synchronized releases.
+- Adopted `MacKitUpdater` v0.8.1 with a Liquid Glass floating update prompt and widened composer trailing voice-to-send spacing.
+- Redesigned Mac Plugins settings row alignment (removing PATH extensions), mapped unclaimed Command keys to Control in Agent TUI, and handled `Cmd+V` paste directly.
+- Removed voice input surfaces from the iPhone Agent TUI and cleaned up retired workflow UI, models, RPCs, and localizations across Mac and iPhone.
+
+### 简体中文
+
+- 将 Corral CLI、Mac 与 iPhone 统一对齐至 1.1.0 版本线，实现三端同步发布。
+- 升级接入 `MacKitUpdater` v0.8.1 Liquid Glass 悬浮更新提示，并优化输入栏语音与发送按钮间距。
+- 重构 Mac 插件设置页行对齐并移除 PATH 扩展项，在 Agent TUI 中将未占用的 Command 快捷键映射为 Control 并直接处理 `Cmd+V` 粘贴。
+- 移除 iPhone 端 Agent TUI 语音输入入口，并同步清理 Mac 与 iPhone 端已下线的 workflow 界面、模型、RPC 与多语言文案。
+
 ## Mac 1.0.34 (238) / iPhone 1.0.247 (284)
 
 ### English

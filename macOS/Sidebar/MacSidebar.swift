@@ -10,7 +10,6 @@ struct MacSidebar: View {
     @Environment(MacWorkspace.self) var workspace
     @Environment(MacCommandCenter.self) private var commands
     let feed: HostSessionFeed
-    var workflowFeed: HostWorkflowFeed? = nil
     var onNewSession: () -> Void
     var onPair: () -> Void
 
@@ -814,16 +813,13 @@ struct MacSidebar: View {
     private func sessionRow(_ session: SessionSummary, split: DesktopGroup?) -> some View {
         let isRowSelected = selectedKeys.contains(session.key)
         let box = orderBox
-        let attachedWorkflow = workflowFeed?.primaryWorkflow(forSessionRef: session.key)
         let hoverItem = MacSessionHoverItem(
             session: session,
-            attachedWorkflow: attachedWorkflow,
             interfaceScale: interfaceScale
         )
         return MacSessionRow(
             session: session,
             splitHelp: split.map(splitHelp),
-            attachedWorkflow: attachedWorkflow,
             isSelected: isRowSelected,
             interfaceScale: interfaceScale,
             rowSize: rowSize,

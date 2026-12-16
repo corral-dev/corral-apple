@@ -3,11 +3,9 @@ import SwiftUI
 
 /// Data rendered inside the sidebar session hover preview card.
 /// Focuses exclusively on the hovered session: full title, full workspace path,
-/// explicit non-idle status, opening user prompt + recent multi-turn progress,
-/// and optional attached workflow progress.
+/// explicit non-idle status, and opening user prompt + recent multi-turn progress.
 struct MacSessionHoverItem: Equatable {
     let session: SessionSummary
-    let attachedWorkflow: WorkflowRunSummary?
     let interfaceScale: CGFloat
 
     var key: String { session.key }
@@ -386,14 +384,6 @@ struct MacSessionHoverCardView: View {
                     }
                 }
             }
-
-            // 3. Optional attached workflow progress (only when present)
-            if let wf = item.attachedWorkflow {
-                Divider()
-                    .opacity(0.32)
-
-                workflowStrip(wf)
-            }
         }
         .padding(.horizontal, 18 * scale)
         .padding(.vertical, 16 * scale)
@@ -468,42 +458,6 @@ struct MacSessionHoverCardView: View {
             return (MacSidebarMetrics.color(for: .unread), MacSidebarMetrics.label(for: .unread))
         }
         return nil
-    }
-
-    private func workflowStrip(_ wf: WorkflowRunSummary) -> some View {
-        let total = max(1, wf.counts.total)
-        let ratio = min(1, max(0, CGFloat(wf.counts.completed) / CGFloat(total)))
-        let tint = wf.isActive || wf.isProblem
-            ? MacWorkflowFormatting.statusColor(wf.status, counts: wf.counts)
-            : Palette.accent
-
-        return VStack(alignment: .leading, spacing: 5 * scale) {
-            HStack(spacing: Space.xs * scale) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 10.5 * scale, weight: .medium))
-                    .foregroundStyle(tint)
-                Text(verbatim: wf.name)
-                    .font(.system(size: 11.5 * scale, weight: .medium))
-                    .foregroundStyle(Palette.inkPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: Space.xs * scale)
-                Text(verbatim: "\(wf.counts.completed)/\(wf.counts.total)")
-                    .font(.system(size: 11 * scale).monospacedDigit())
-                    .foregroundStyle(Palette.inkSecondary)
-                    .fixedSize()
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08))
-                    Capsule()
-                        .fill(tint)
-                        .frame(width: max(ratio > 0 ? 4 : 0, geo.size.width * ratio))
-                }
-            }
-            .frame(height: 3.5 * scale)
-        }
     }
 }
 

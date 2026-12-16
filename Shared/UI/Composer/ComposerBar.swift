@@ -107,6 +107,10 @@ struct ComposerBar: View {
         "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff"
     ]
     private static let sendVisual: CGFloat = 32
+    /// Trailing gap between the voice control and send/stop circle: matches the
+    /// 44-point minimum hit-target pitch (`32 + 12`) so their expanded touch
+    /// targets never overlap and both idle and recording states breathe cleanly.
+    static let trailingActionSpacing: CGFloat = Space.md
     /// Recording capsule width: seven meter bars with even inner padding at the send height.
     private static let voiceRecordingWidth: CGFloat = 58
     static let maxInputLines = 10
@@ -422,11 +426,13 @@ struct ComposerBar: View {
 
             Spacer(minLength: 0)
 
-            if VoiceInputPluginRegistry.shared.isEnabled {
-                voiceButton
-            }
+            HStack(alignment: .center, spacing: Self.trailingActionSpacing * interfaceScale) {
+                if VoiceInputPluginRegistry.shared.isEnabled {
+                    voiceButton
+                }
 
-            sendButton
+                sendButton
+            }
         }
         .interfaceFrame(minHeight: Self.sendVisual)
     }

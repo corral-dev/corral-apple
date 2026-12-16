@@ -293,10 +293,6 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
     /// Enabled remote-aware plugins advertised in `hello.capabilities.plugins`.
     var plugins: [String: RemotePluginCapability] = [:]
 
-    var hasWorkflowPlugin: Bool {
-        plugins["workflow"] != nil || plugins.values.contains(where: { $0.namespaces.contains("workflow.") })
-    }
-
     var hasSmartlistPlugin: Bool {
         plugins["smartlist"] != nil || plugins.values.contains(where: { $0.namespaces.contains("smartlist.") })
     }

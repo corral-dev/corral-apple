@@ -143,14 +143,6 @@ nonisolated enum WireProtocol {
     static let mPluginRemove = "plugin.remove"
     static let mPluginDoctor = "plugin.doctor"
 
-    static let mWorkflowList = "workflow.list"
-    static let mWorkflowWatch = "workflow.watch"
-    static let mWorkflowUnwatch = "workflow.unwatch"
-    static let mWorkflowSubscribe = "workflow.subscribe"
-    static let mWorkflowUnsubscribe = "workflow.unsubscribe"
-    static let mWorkflowStepDetail = "workflow.step.detail"
-    static let mWorkflowControl = "workflow.control"
-
     static let mSmartlistSnapshot = "smartlist.snapshot"
     static let mSmartlistWatch = "smartlist.watch"
     static let mSmartlistUnwatch = "smartlist.unwatch"
@@ -162,13 +154,11 @@ nonisolated enum WireProtocol {
     static let chQuotas = "quotas"
     static let chPlugins = "plugins"
     static let chCapabilities = "capabilities"
-    static let chWorkflows = "workflows"
     static let chSmartlist = "smartlist"
 
     static func screenChannel(sessionKey: String) -> String { "screen:\(sessionKey)" }
     static func sessionChannel(sessionKey: String) -> String { "session:\(sessionKey)" }
     static func terminalChannel(sessionKey: String) -> String { "term:\(sessionKey)" }
-    static func workflowChannel(wfID: String) -> String { "workflow:\(wfID)" }
 
     // MARK: - 错误码
 

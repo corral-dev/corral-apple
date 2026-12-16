@@ -17,7 +17,6 @@ struct MacRootView: View {
     @State private var notifications = MacNotifications.shared
     let workspace: MacWorkspace
     @State private var feed: HostSessionFeed?
-    @State private var workflowFeed: HostWorkflowFeed?
     @State private var feedConnectionEpoch = 0
     @State private var feedClientIdentity: ObjectIdentifier?
     /// A session created here opens with the composer focused (new-session rule).
@@ -49,8 +48,7 @@ struct MacRootView: View {
     init(
         workspace: MacWorkspace = MacWorkspace(),
         initialHost: HostInfo? = nil,
-        initialCapabilities: HostCapabilities = .empty,
-        initialWorkflowFeed: HostWorkflowFeed? = nil
+        initialCapabilities: HostCapabilities = .empty
     ) {
         self.workspace = workspace
         let initialHostID = initialHost?.hostID
@@ -58,7 +56,6 @@ struct MacRootView: View {
         _feed = State(initialValue: initialFeed)
         _restoringHostID = State(initialValue: initialHostID)
         _shellSupported = State(initialValue: initialCapabilities.projectShell)
-        _workflowFeed = State(initialValue: initialWorkflowFeed)
     }
 
     var body: some View {
@@ -90,7 +87,6 @@ struct MacRootView: View {
             MacTransientFeedbackOverlay()
         }
         .environment(workspace)
-        .environment(workflowFeed)
         .environment(feed)
         .onChange(of: interfaceScale, initial: true) { _, scale in workspace.interfaceScale = scale }
         .sheet(isPresented: $showPairing) {
@@ -255,28 +251,6 @@ struct MacRootView: View {
                     showQuotas = true
                 }
             }
-            if arguments.contains("-CorralInspectWorkflows") || arguments.contains("-CorralInspectWorkflowsDemo") {
-                if let host = appModel.selectedHost {
-                    let wfFeed = ensureWorkflowFeed(for: host)
-                    if arguments.contains("-CorralInspectWorkflowsDemo") {
-                        // Wait briefly so the live session list hydrates and we can attach the demo
-                        // workflow directly to the active/first real session.
-                        for _ in 0..<20 {
-                            if workspace.focusedKey != nil || !(feed?.listStore.windowSessions.isEmpty ?? true) {
-                                break
-                            }
-                            try? await Task.sleep(for: .milliseconds(150))
-                        }
-                        let anchorKey = workspace.focusedKey ?? feed?.listStore.windowSessions.first?.key
-                        if let anchorKey, workspace.focusedKey == nil {
-                            workspace.open(anchorKey, sessions: feed?.listStore.windowSessions ?? [], takeKeys: false)
-                        }
-                        wfFeed.loadInspectionDemoGraph(attachedSessionRef: anchorKey)
-                    } else {
-                        await wfFeed.activate(appModel: appModel)
-                    }
-                }
-            }
         }
         #endif
     }
@@ -286,7 +260,6 @@ struct MacRootView: View {
             if let feed {
                 MacSidebar(
                     feed: feed,
-                    workflowFeed: workflowFeed,
                     onNewSession: startNewSession,
                     onPair: { showPairing = true }
                 )
@@ -417,15 +390,6 @@ struct MacRootView: View {
         }
         .onChange(of: appModel.selectedHost?.hostID) { _, _ in
             if shellSupported { shellSupported = false }
-            workflowFeed?.deactivate()
-            workflowFeed = nil
-            syncWorkflowFeedActivation()
-        }
-        .onChange(of: workflowPluginAvailable, initial: true) { _, _ in
-            syncWorkflowFeedActivation()
-        }
-        .onChange(of: appModel.clientIdentity) { _, _ in
-            syncWorkflowFeedActivation()
         }
         .onChange(of: commands.pinRequest) { _, _ in
             if let key = workspace.focusedKey { Task { await workspace.togglePin(key) } }
@@ -765,42 +729,6 @@ struct MacRootView: View {
 
     private var subswapPluginAvailable: Bool {
         appModel.selectedHost != nil && appModel.hostCapabilities.hasSubswapPlugin
-    }
-
-    private var workflowPluginAvailable: Bool {
-        if appModel.hostCapabilities.hasWorkflowPlugin {
-            return true
-        }
-        #if DEBUG
-        let args = ProcessInfo.processInfo.arguments
-        if args.contains("-CorralInspectWorkflows") || args.contains("-CorralInspectWorkflowsDemo") {
-            return true
-        }
-        #endif
-        return false
-    }
-
-    private func ensureWorkflowFeed(for host: HostInfo) -> HostWorkflowFeed {
-        if let existing = workflowFeed, existing.host.hostID == host.hostID {
-            return existing
-        }
-        let created = HostWorkflowFeed(host: host)
-        workflowFeed = created
-        return created
-    }
-
-    private func syncWorkflowFeedActivation() {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-CorralInspectWorkflowsDemo") {
-            return
-        }
-        #endif
-        guard workflowPluginAvailable, let host = appModel.selectedHost else {
-            workflowFeed?.deactivate()
-            return
-        }
-        let wfFeed = ensureWorkflowFeed(for: host)
-        Task { await wfFeed.activate(appModel: appModel) }
     }
 
     private var runtimeChoices: [RuntimeEntry] {

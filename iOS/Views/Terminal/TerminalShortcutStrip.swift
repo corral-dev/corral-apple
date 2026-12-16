@@ -144,7 +144,8 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
     @objc func refreshState() {
         guard let terminal else { return }
         if let micButton = modifiers[.mic] {
-            let shouldInclude = VoiceInputPluginRegistry.shared.isEnabled
+            let isAgentTerminal = (terminal as? ShellTerminalHost)?.isAgentTerminal == true
+            let shouldInclude = VoiceInputPluginRegistry.shared.isEnabled && !isAgentTerminal
             let currentlyIncluded = row.arrangedSubviews.contains(micButton)
             if shouldInclude && !currentlyIncluded {
                 let insertIdx = modifiers[.touch].flatMap { row.arrangedSubviews.firstIndex(of: $0) } ?? row.arrangedSubviews.count
@@ -180,7 +181,7 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
             terminal.controlModifier.toggle()
             refreshState()
         case .mic:
-            if let host = terminal as? ShellTerminalHost {
+            if let host = terminal as? ShellTerminalHost, !host.isAgentTerminal {
                 VoiceInputPluginRegistry.shared.requestTerminalToggle(sessionKey: host.stream?.sessionKey)
             }
         case .touch:

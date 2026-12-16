@@ -9,7 +9,6 @@ struct MacPaneView: View {
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(AppModel.self) private var appModel
     @Environment(MacWorkspace.self) private var workspace
-    @Environment(HostWorkflowFeed.self) private var workflowFeed: HostWorkflowFeed?
     @Environment(HostSessionFeed.self) private var sessionFeed: HostSessionFeed?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.macPaneLifetime) private var lifetime
@@ -20,7 +19,6 @@ struct MacPaneView: View {
     private let retainedPaneWidth: CGFloat
 
     @State private var store: ConversationStore?
-    @State private var showingWorkflowID: String?
     @State private var measuredCardFit: Bool?
     @State private var terminalVisited = false
     @State private var terminalPromptRequest: TerminalPromptRequest?
@@ -226,84 +224,49 @@ struct MacPaneView: View {
         )
     }
 
-    private var attachedWorkflows: [WorkflowRunSummary] {
-        workflowFeed?.workflows(forSessionRef: session.key) ?? []
-    }
-
     var body: some View {
         let threshold = cardBesideThreshold
         let usesNativeMount = lifetime != nil
-        let sessionWorkflows = attachedWorkflows
         VStack(spacing: 0) {
-            if let wfID = showingWorkflowID, let wfFeed = workflowFeed {
-                MacWorkflowsDetailView(
-                    feed: wfFeed,
-                    wfID: wfID,
-                    sessionFeed: sessionFeed,
-                    isReadonly: SessionActionsMenu.isReadonly(access: appModel.connectedAccess),
-                    onOpenSession: { sessionRef in
-                        showingWorkflowID = nil
-                        if sessionRef != session.key,
-                           let target = sessionFeed?.listStore.session(for: sessionRef) {
-                            workspace.open(target.key, sessions: sessionFeed?.listStore.windowSessions ?? [], takeKeys: true)
-                        }
-                    }
-                )
-                .id("\(wfFeed.host.hostID):\(wfID)")
+            content
+                // Beside the conversation the card takes the trailing margin and
+                // either presentation shifts aside; elsewhere it floats over content.
+                // Animated only when the person opens or closes the card (its
+                // buttons use withAnimation). A split change that makes the card
+                // stop fitting must not interpolate the reading width: that
+                // reflowed every visible message on every frame of the change.
+                .interfacePadding(.trailing, reservesCardMargin ? cardReserve : 0)
                 .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                content
-                    // Beside the conversation the card takes the trailing margin and
-                    // either presentation shifts aside; elsewhere it floats over content.
-                    // Animated only when the person opens or closes the card (its
-                    // buttons use withAnimation). A split change that makes the card
-                    // stop fitting must not interpolate the reading width: that
-                    // reflowed every visible message on every frame of the change.
-                    .interfacePadding(.trailing, reservesCardMargin ? cardReserve : 0)
-                    .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
-                    // The strip behind the floating card is pane background too:
-                    // terminal keeps its emulator black, chat keeps grouped gray.
-                    .background(mode == .terminal ? Color(nsColor: TerminalAppearance.background) : Color(.systemGroupedBackground))
-                    .overlay(alignment: .topTrailing) { promptsCard }
-                    .overlay {
-                        if mode == .chat, store != nil {
-                            MacPaneLightboxOverlayHost(
-                                loader: retainedImageLoader(for: workspace.paneSurfaces.entry(for: session.key))
-                            )
-                        }
+                // The strip behind the floating card is pane background too:
+                // terminal keeps its emulator black, chat keeps grouped gray.
+                .background(mode == .terminal ? Color(nsColor: TerminalAppearance.background) : Color(.systemGroupedBackground))
+                .overlay(alignment: .topTrailing) { promptsCard }
+                .overlay {
+                    if mode == .chat, store != nil {
+                        MacPaneLightboxOverlayHost(
+                            loader: retainedImageLoader(for: workspace.paneSurfaces.entry(for: session.key))
+                        )
                     }
-                    .onGeometryChange(for: Bool.self) { $0.size.width >= threshold } action: { fits in
+                }
+                .onGeometryChange(for: Bool.self) { $0.size.width >= threshold } action: { fits in
+                    if fits != cardFitsBeside { measuredCardFit = fits }
+                }
+                .onChange(of: threshold) { _, nextThreshold in
+                    let paneWidth = workspace.paneFrames[session.key]?.width ?? retainedPaneWidth
+                    if paneWidth > 0 {
+                        let fits = paneWidth >= nextThreshold
                         if fits != cardFitsBeside { measuredCardFit = fits }
                     }
-                    .onChange(of: threshold) { _, nextThreshold in
-                        let paneWidth = workspace.paneFrames[session.key]?.width ?? retainedPaneWidth
-                        if paneWidth > 0 {
-                            let fits = paneWidth >= nextThreshold
-                            if fits != cardFitsBeside { measuredCardFit = fits }
-                        }
-                    }
-            }
+                }
             MacPaneHeader(
                 session: liveSession,
                 isFocused: false,
                 focusSignal: workspace.paneSignal(for: session.key),
                 allowsClose: allowsClose,
-                cardReserve: showingWorkflowID == nil && reservesCardMargin ? cardReserve : 0,
-                attachedWorkflows: sessionWorkflows,
-                showingWorkflowID: $showingWorkflowID,
-                onSelectWorkflow: { showingWorkflowID = $0 }
+                cardReserve: reservesCardMargin ? cardReserve : 0
             )
             .background(Palette.pageCanvas)
         }
-        #if DEBUG
-        .onChange(of: sessionWorkflows.first?.wfID, initial: true) { _, firstWF in
-            if ProcessInfo.processInfo.arguments.contains("-CorralInspectWorkflowsDemo"),
-               showingWorkflowID == nil,
-               let firstWF {
-                showingWorkflowID = firstWF
-            }
-        }
-        #endif
         .overlay {
             if !usesNativeMount {
                 // A retained host has its own global coordinates; its AppKit
@@ -535,9 +498,6 @@ struct MacPaneHeader: View {
     /// (mirrors the content's reserve so the title column tracks the reading
     /// column, not the full pane). Zero when the card floats or is closed.
     var cardReserve: CGFloat = 0
-    var attachedWorkflows: [WorkflowRunSummary] = []
-    var showingWorkflowID: Binding<String?> = .constant(nil)
-    var onSelectWorkflow: ((String?) -> Void)? = nil
 
     @State private var hovering = false
 
@@ -562,10 +522,6 @@ struct MacPaneHeader: View {
                         .fixedSize()
                 } else {
                     statusDotsView
-                }
-                if let primaryWF = attachedWorkflows.first {
-                    workflowToggleControl(primary: primaryWF)
-                        .interfacePadding(.leading, Space.sm)
                 }
                 Spacer(minLength: Space.sm)
             }
@@ -671,63 +627,6 @@ struct MacPaneHeader: View {
     private func focusPane() {
         workspace.focus(session.key)
         workspace.requestKeyFocus(session.key)
-    }
-
-    @ViewBuilder
-    private func workflowToggleControl(primary: WorkflowRunSummary) -> some View {
-        let isShowing = showingWorkflowID.wrappedValue != nil
-        if attachedWorkflows.count > 1 && !isShowing {
-            Menu {
-                ForEach(attachedWorkflows) { run in
-                    Button {
-                        focusPane()
-                        onSelectWorkflow?(run.wfID)
-                    } label: {
-                        Text(verbatim: "\(run.name) (\(run.counts.completed)/\(run.counts.total))")
-                    }
-                }
-            } label: {
-                workflowCapsuleLabel(run: primary, isShowing: false)
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-        } else {
-            Button {
-                focusPane()
-                onSelectWorkflow?(isShowing ? nil : primary.wfID)
-            } label: {
-                workflowCapsuleLabel(run: primary, isShowing: isShowing)
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-        }
-    }
-
-    private func workflowCapsuleLabel(run: WorkflowRunSummary, isShowing: Bool) -> some View {
-        HStack(spacing: 5 * interfaceScale) {
-            Image(systemName: isShowing ? "bubble.left.and.bubble.right" : "point.3.connected.trianglepath.dotted")
-                .interfaceFont(.system(size: 11, weight: .semibold))
-            Text(isShowing ? "workflows.pane.back_to_chat" : "workflows.pane.toggle_workflow")
-                .interfaceFont(.system(size: 11, weight: .medium))
-            if !isShowing, run.isActive || run.isProblem {
-                Circle()
-                    .fill(MacWorkflowFormatting.statusColor(run.status, counts: run.counts))
-                    .interfaceFrame(width: 6, height: 6)
-            }
-        }
-        .foregroundStyle(isShowing ? Palette.accent : Color(nsColor: .secondaryLabelColor))
-        .interfacePadding(.horizontal, 8)
-        .interfacePadding(.vertical, 3)
-        .background(
-            (isShowing ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.06)),
-            in: Capsule()
-        )
-        .overlay(
-            Capsule().strokeBorder(
-                isShowing ? Palette.accent.opacity(0.35) : Color.primary.opacity(0.10),
-                lineWidth: 0.75
-            )
-        )
     }
 
     /// Attention dots follow the title text, so the title itself never moves.

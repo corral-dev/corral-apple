@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Metal
 import SwiftTerm
 
@@ -56,6 +57,7 @@ struct TerminalSelectionProbe {
         verifyPromptNavigation()
         verifyResyncViewport()
         verifyBackingStorePolicy()
+        verifyCommandToControlAndPaste()
         let arguments = Array(CommandLine.arguments.dropFirst())
         if let index = arguments.firstIndex(of: "--prompt-snapshot"), arguments.indices.contains(index + 1) {
             verifyPromptSnapshot(arguments[index + 1])
@@ -318,6 +320,236 @@ struct TerminalSelectionProbe {
 
     @MainActor private static func feed(_ view: StreamTerminalView, _ text: String) {
         view.feedFromHost(Data(text.utf8))
+    }
+
+    @MainActor
+    private final class CapturingDelegate: NSObject, TerminalViewDelegate {
+        var sent: [[UInt8]] = []
+        func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+        func setTerminalTitle(source: TerminalView, title: String) {}
+        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+        func send(source: TerminalView, data: ArraySlice<UInt8>) { sent.append(Array(data)) }
+        func scrolled(source: TerminalView, position: Double) {}
+        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+        func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+        func clipboardCopy(source: TerminalView, content: Data) {}
+    }
+
+    @MainActor
+    private final class MenuTarget: NSObject, NSMenuItemValidation {
+        var fired: [String] = []
+        @objc func toggleView(_ sender: Any?) { fired.append("toggleView") }
+        @objc func search(_ sender: Any?) { fired.append("search") }
+        @objc func disabledSplit(_ sender: Any?) { fired.append("disabledSplit") }
+        @objc func disabledZoomIn(_ sender: Any?) { fired.append("disabledZoomIn") }
+        func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+            menuItem.action != #selector(disabledSplit(_:))
+                && menuItem.action != #selector(disabledZoomIn(_:))
+        }
+    }
+
+    @MainActor
+    private static func keyEvent(
+        _ type: NSEvent.EventType = .keyDown,
+        window: NSWindow,
+        chars: String,
+        ignoring: String? = nil,
+        mods: NSEvent.ModifierFlags,
+        keyCode: UInt16
+    ) -> NSEvent {
+        guard let event = NSEvent.keyEvent(
+            with: type,
+            location: .zero,
+            modifierFlags: mods,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: chars,
+            charactersIgnoringModifiers: ignoring ?? chars,
+            isARepeat: false,
+            keyCode: keyCode
+        ) else { preconditionFailure("failed creating key event") }
+        return event
+    }
+
+    @MainActor
+    private static func verifyCommandToControlAndPaste() {
+        let view = makeView()
+        view.resize(cols: 80, rows: 24)
+        feed(view, "Select this agent output")
+        guard let window = view.window else { preconditionFailure("missing window") }
+        require(window.makeFirstResponder(view), "terminal accepts first responder")
+
+        let delegate = CapturingDelegate()
+        view.terminalDelegate = delegate
+        let target = MenuTarget()
+        let mainMenu = NSMenu()
+        let editTop = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.autoenablesItems = true
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redo)
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let search = NSMenuItem(title: "Search", action: #selector(MenuTarget.search(_:)), keyEquivalent: "f")
+        search.target = target
+        editMenu.addItem(search)
+        editTop.submenu = editMenu
+        mainMenu.addItem(editTop)
+
+        let sessionTop = NSMenuItem(title: "Session", action: nil, keyEquivalent: "")
+        let sessionMenu = NSMenu(title: "Session")
+        sessionMenu.autoenablesItems = true
+        let toggle = NSMenuItem(title: "Switch View", action: #selector(MenuTarget.toggleView(_:)), keyEquivalent: "e")
+        toggle.target = target
+        sessionMenu.addItem(toggle)
+        let split = NSMenuItem(title: "Open in Split", action: #selector(MenuTarget.disabledSplit(_:)), keyEquivalent: "d")
+        split.target = target
+        sessionMenu.addItem(split)
+        let zoomIn = NSMenuItem(title: "Zoom In", action: #selector(MenuTarget.disabledZoomIn(_:)), keyEquivalent: "+")
+        zoomIn.target = target
+        zoomIn.keyEquivalentModifierMask = .command
+        sessionMenu.addItem(zoomIn)
+        sessionTop.submenu = sessionMenu
+        mainMenu.addItem(sessionTop)
+
+        view.commandMenuProvider = { mainMenu }
+        view.mapsCommandToControl = true
+
+        var pasted: [String] = []
+        view.onPaste = { pasted.append($0) }
+
+        let pasteboard = NSPasteboard.general
+        let saved = (pasteboard.pasteboardItems ?? []).map { item in
+            let snapshot = NSPasteboardItem()
+            for type in item.types { if let data = item.data(forType: type) { snapshot.setData(data, forType: type) } }
+            return snapshot
+        }
+        defer { pasteboard.clearContents(); if !saved.isEmpty { pasteboard.writeObjects(saved) } }
+
+        @MainActor
+        func dispatchKey(_ event: NSEvent) -> Bool {
+            guard let delivered = view.interceptKeyEvent(event) else { return true }
+            if delivered === event {
+                if mainMenu.performKeyEquivalent(with: delivered) { return true }
+                return false
+            }
+            if delivered.type == .keyDown {
+                view.keyDown(with: delivered)
+            } else if delivered.type == .keyUp {
+                view.keyUp(with: delivered)
+            }
+            return true
+        }
+
+        // 1. Direct ⌘V and ⌥⇧⌘V paste in Agent TUI.
+        pasteboard.clearContents()
+        pasteboard.setString("pasted-agent-text", forType: .string)
+        require(dispatchKey(keyEvent(window: window, chars: "v", mods: .command, keyCode: UInt16(kVK_ANSI_V))),
+                "⌘V is handled directly by StreamTerminalView")
+        require(pasted == ["pasted-agent-text"] && delegate.sent.isEmpty,
+                "⌘V triggers onPaste without sending Ctrl+V")
+        require(dispatchKey(keyEvent(window: window, chars: "v", mods: [.command, .option, .shift], keyCode: UInt16(kVK_ANSI_V))),
+                "⌥⇧⌘V is handled directly by StreamTerminalView")
+        require(pasted == ["pasted-agent-text", "pasted-agent-text"] && delegate.sent.isEmpty,
+                "⌥⇧⌘V triggers onPaste")
+
+        // 2. ⌘C copies when text is selected, and maps to Ctrl+C (0x03) when nothing is selected.
+        select(view, start: Position(col: 0, row: 0), end: Position(col: 6, row: 0))
+        require(view.selectionActive, "selection active before ⌘C copy")
+        require(dispatchKey(keyEvent(window: window, chars: "c", mods: .command, keyCode: UInt16(kVK_ANSI_C))),
+                "⌘C handled when selection active")
+        require(pasteboard.string(forType: .string) == "Select" && delegate.sent.isEmpty,
+                "⌘C copies selection without sending Ctrl+C")
+
+        view.selectNone()
+        require(!view.selectionActive, "selection cleared")
+        require(dispatchKey(keyEvent(window: window, chars: "c", mods: .command, keyCode: UInt16(kVK_ANSI_C))),
+                "⌘C without selection handled in Agent TUI")
+        require(delegate.sent == [[0x03]], "⌘C without selection sends Ctrl+C (0x03)")
+        delegate.sent.removeAll()
+
+        // 3. Unclaimed ⌘ chords & disabled Edit items remap to Control in legacy mode.
+        require(dispatchKey(keyEvent(window: window, chars: "o", mods: .command, keyCode: UInt16(kVK_ANSI_O))),
+                "⌘O remapped in Agent TUI")
+        require(delegate.sent == [[0x0f]], "⌘O sends Ctrl+O (0x0f)")
+        delegate.sent.removeAll()
+
+        require(dispatchKey(keyEvent(window: window, chars: "x", mods: .command, keyCode: UInt16(kVK_ANSI_X))),
+                "⌘X (disabled Cut) remapped in Agent TUI")
+        require(delegate.sent == [[0x18]], "⌘X sends Ctrl+X (0x18)")
+        delegate.sent.removeAll()
+
+        require(dispatchKey(keyEvent(window: window, chars: "z", mods: .command, keyCode: UInt16(kVK_ANSI_Z))),
+                "⌘Z (disabled Undo) remapped in Agent TUI")
+        require(delegate.sent == [[0x1a]], "⌘Z sends Ctrl+Z (0x1a)")
+        delegate.sent.removeAll()
+
+        // 4. Enabled Corral shortcuts stay with the menu; disabled Corral shortcuts stay reserved.
+        require(dispatchKey(keyEvent(window: window, chars: "e", mods: .command, keyCode: UInt16(kVK_ANSI_E))),
+                "⌘E stays with Session menu")
+        require(dispatchKey(keyEvent(window: window, chars: "f", mods: .command, keyCode: UInt16(kVK_ANSI_F))),
+                "⌘F stays with Edit menu")
+        require(target.fired == ["toggleView", "search"] && delegate.sent.isEmpty,
+                "enabled Corral shortcuts fire menu actions instead of Ctrl bytes")
+
+        let disabledD = keyEvent(window: window, chars: "d", mods: .command, keyCode: UInt16(kVK_ANSI_D))
+        require(view.interceptKeyEvent(disabledD) === disabledD,
+                "disabled ⌘D Open in Split passes through untouched instead of remapping to Ctrl+D")
+        let disabledPlus = keyEvent(window: window, chars: "+", mods: [.command, .shift], keyCode: UInt16(kVK_ANSI_Equal))
+        require(view.interceptKeyEvent(disabledPlus) === disabledPlus,
+                "disabled ⌘+ Zoom In passes through untouched")
+        let sysChord = keyEvent(window: window, chars: "s", mods: [.command, .control], keyCode: UInt16(kVK_ANSI_S))
+        require(view.interceptKeyEvent(sysChord) === sysChord,
+                "⌃⌘S system chord is never remapped")
+        require(delegate.sent.isEmpty && !target.fired.contains("disabledSplit") && !target.fired.contains("disabledZoomIn"),
+                "reserved/system shortcuts send no bytes and fire no disabled actions")
+
+        // 5. Kitty keyboard protocol (disambiguate + report events): ⌘O and ⌘C send Ctrl (mod 5), not Super (mod 9).
+        feed(view, "\u{1b}[>3u")
+        require(dispatchKey(keyEvent(window: window, chars: "o", mods: .command, keyCode: UInt16(kVK_ANSI_O))),
+                "⌘O handled in Kitty mode")
+        _ = dispatchKey(keyEvent(.keyUp, window: window, chars: "o", mods: .command, keyCode: UInt16(kVK_ANSI_O)))
+        let kittyO = delegate.sent.map { String(decoding: $0, as: UTF8.self) }
+        require(kittyO == ["\u{1b}[111;5u", "\u{1b}[111;5:3u"],
+                "Kitty ⌘O press+release encode Ctrl (5), got \(kittyO)")
+        delegate.sent.removeAll()
+
+        require(dispatchKey(keyEvent(window: window, chars: "c", mods: .command, keyCode: UInt16(kVK_ANSI_C))),
+                "⌘C handled in Kitty mode")
+        let kittyC = delegate.sent.map { String(decoding: $0, as: UTF8.self) }
+        require(kittyC == ["\u{1b}[99;5u"], "Kitty ⌘C encodes Ctrl+C (5), got \(kittyC)")
+        delegate.sent.removeAll()
+
+        require(dispatchKey(keyEvent(window: window, chars: "F", mods: [.command, .shift], keyCode: UInt16(kVK_ANSI_F))),
+                "⇧⌘F handled in Kitty mode")
+        let kittyShiftF = delegate.sent.map { String(decoding: $0, as: UTF8.self) }
+        require(kittyShiftF.count == 1 && kittyShiftF[0].contains(";6u"),
+                "Kitty ⇧⌘F encodes Ctrl+Shift (6), got \(kittyShiftF)")
+        delegate.sent.removeAll()
+        feed(view, "\u{1b}[<u")
+
+        // 6. Project Shell (mapsCommandToControl = false): ⌘V still pastes, ⌘O / ⌘C(no sel) are NOT remapped.
+        view.mapsCommandToControl = false
+        pasted.removeAll()
+        pasteboard.clearContents()
+        pasteboard.setString("shell-paste", forType: .string)
+        require(dispatchKey(keyEvent(window: window, chars: "v", mods: .command, keyCode: UInt16(kVK_ANSI_V))),
+                "⌘V still pastes directly in Project Shell")
+        require(pasted == ["shell-paste"], "Project Shell ⌘V invokes onPaste")
+        let shellO = keyEvent(window: window, chars: "o", mods: .command, keyCode: UInt16(kVK_ANSI_O))
+        let shellC = keyEvent(window: window, chars: "c", mods: .command, keyCode: UInt16(kVK_ANSI_C))
+        require(view.interceptKeyEvent(shellO) === shellO,
+                "Project Shell does not remap ⌘O")
+        require(view.interceptKeyEvent(shellC) === shellC,
+                "Project Shell does not remap ⌘C without selection")
+        require(delegate.sent.isEmpty, "Project Shell sends no remapped Ctrl bytes")
+
+        print("PASS Agent TUI Command->Control mapping (legacy + Kitty), reserved shortcuts, Project Shell isolation, and direct Cmd+V paste")
     }
     private static func require(_ condition: Bool, _ message: String) { precondition(condition, message) }
 }

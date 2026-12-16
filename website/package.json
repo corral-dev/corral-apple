@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@x0c/ui": "https://github.com/x0c/web-ui-kit/releases/download/v0.5.2/x0c-ui-0.5.2.tgz",
+    "@x0c/ui": "https://github.com/x0c/web-ui-kit/releases/download/v0.5.5/x0c-ui-0.5.5.tgz",
     "lucide-react": "^1.78.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

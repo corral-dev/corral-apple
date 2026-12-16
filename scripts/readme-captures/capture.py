@@ -61,7 +61,6 @@ CAPTURE_ROOT = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
 MAC_SHOTS = {
     "split": {"indexes": [0, 1], "extra_args": ["-CorralInspectChat", "-CorralInspectPromptsOpen"]},
     "terminal": {"indexes": [0, 1], "extra_args": ["-CorralInspectTerminal", "-CorralInspectPromptsClosed"]},
-    "workflows": {"indexes": [0], "extra_args": ["-CorralInspectChat", "-CorralInspectWorkflowsDemo", "-CorralInspectPromptsClosed"]},
     "quotas": {"indexes": [0, 1], "extra_args": ["-CorralInspectChat", "-CorralInspectPromptsClosed", "-CorralInspectQuotas"]},
     "smartlist": {"indexes": [0, 1], "extra_args": ["-sessions.smartlist.enabled", "YES"]},
 }

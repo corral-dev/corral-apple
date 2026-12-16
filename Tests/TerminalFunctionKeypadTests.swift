@@ -49,6 +49,19 @@ final class TerminalFunctionKeypadTests: XCTestCase {
         micButton.sendActions(for: .primaryActionTriggered)
         XCTAssertEqual(VoiceInputPluginRegistry.shared.terminalToggleRequest, beforeReq + 1)
 
+        // Mobile Agent TUI omits the mic shortcut even while the voice plugin is enabled.
+        let agentTerminal = ShellTerminalHost(frame: CGRect(x: 0, y: 0, width: 390, height: 600), fontSize: ShellTerminalHost.fontSize, isAgent: true)
+        let agentStrip = try XCTUnwrap(agentTerminal.inputAccessoryView as? TerminalShortcutStrip)
+        XCTAssertEqual(buttons(in: agentStrip).count, 11)
+        XCTAssertFalse(buttons(in: agentStrip).contains { $0.accessibilityIdentifier == "terminal.shortcut.mic" })
+
+        terminal.configure(presented: true, allowsInput: true, isAgent: true)
+        XCTAssertEqual(buttons(in: strip).count, 11)
+        XCTAssertFalse(buttons(in: strip).contains { $0.accessibilityIdentifier == "terminal.shortcut.mic" })
+
+        terminal.configure(presented: true, allowsInput: true, isAgent: false)
+        XCTAssertEqual(buttons(in: strip).count, 12)
+
         stub.isUserEnabled = false
         strip.refreshState()
         XCTAssertEqual(buttons(in: strip).count, 11)

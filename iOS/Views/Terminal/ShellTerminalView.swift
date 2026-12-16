@@ -148,11 +148,13 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
     var isShown: Bool { window != nil && presented && !isHidden }
     var isInFront: Bool { presented && sceneActive }
     var canPinchZoom: Bool { presented && !isHidden }
+    var isAgentTerminal: Bool { isAgent }
     var currentBackgroundRGB: TerminalRGB? { lastReportedBackground }
 
-    init(frame: CGRect, fontSize: CGFloat) {
+    init(frame: CGRect, fontSize: CGFloat, isAgent: Bool = false) {
         let clamped = CGFloat(MobileZoomPreferences.clampTerminalFontSize(Double(fontSize)))
         self.currentFontSize = clamped
+        self.isAgent = isAgent
         super.init(frame: frame, font: UIFont.monospacedSystemFont(ofSize: clamped, weight: .regular))
         terminalDelegate = self
         inputAccessoryView = TerminalShortcutStrip(terminal: self)
@@ -247,7 +249,11 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
         let revealed = !self.presented && presented
         self.sceneActive = sceneActive
         self.allowsInput = allowsInput
+        let agentChanged = self.isAgent != isAgent
         self.isAgent = isAgent
+        if agentChanged {
+            (inputAccessoryView as? TerminalShortcutStrip)?.refreshState()
+        }
         setPresented(presented)
 
         let targetFontSize = CGFloat(MobileZoomPreferences.clampTerminalFontSize(Double(fontSize)))

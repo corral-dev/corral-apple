@@ -4,7 +4,8 @@ import SwiftUI
 
 /// The agent's own TUI in a pane: SwiftTerm's AppKit terminal fed by the
 /// host's raw stream. Scrollback, selection and copy are local; keys, input
-/// methods and mouse reports go to the agent; ⌘ shortcuts stay with the app.
+/// methods and mouse reports go to the agent; app/system ⌘ shortcuts stay with
+/// the app while unclaimed ⌘ chords map to Control in Agent TUI panes.
 /// The terminal belongs to `MacTerminalSessions`, not to this pane: the pane
 /// only lends it a place, so hiding or rebuilding the pane keeps its screen.
 struct TerminalEmulator: NSViewRepresentable {
@@ -12,6 +13,7 @@ struct TerminalEmulator: NSViewRepresentable {
     let isFocusedPane: Bool
     let isPresented: Bool
     var usesIdentityBackground = false
+    var mapsCommandToControl = false
     var textScale: CGFloat = 1
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.conversationScrollReadAction) private var acknowledgeRead
@@ -35,6 +37,7 @@ struct TerminalEmulator: NSViewRepresentable {
             slot.adopt(host)
         }
         host.setIdentityBackgroundEnabled(usesIdentityBackground)
+        host.setMapsCommandToControl(mapsCommandToControl)
         host.onManualScroll = acknowledgeRead
         host.updateScale(interfaceScale: interfaceScale, textScale: textScale)
         host.setPresented(isPresented)
@@ -344,6 +347,10 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
         applyPalette()
     }
 
+    func setMapsCommandToControl(_ enabled: Bool) {
+        terminal.mapsCommandToControl = enabled
+    }
+
     /// Light or dark with the window; the host learns the colours so agents
     /// that query the terminal background pick the matching theme.
     private func applyPalette() {
@@ -539,6 +546,7 @@ final class TerminalHostView: NSView, TerminalStreamSink, TerminalViewDelegate {
         frontObservers.forEach(NotificationCenter.default.removeObserver)
         frontObservers = []
         removeReadScrollMonitor()
+        terminal.stopKeyMonitor()
         onManualScroll = nil
         stream?.sink = nil
         stream = nil

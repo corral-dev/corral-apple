@@ -286,7 +286,6 @@ class MacPaneHostingView: NSHostingView<AnyView>, MacSessionContextMenuProviding
 struct MacPaneSurface: NSViewRepresentable {
     @Environment(AppModel.self) private var appModel
     @Environment(MacWorkspace.self) private var workspace
-    @Environment(HostWorkflowFeed.self) private var workflowFeed: HostWorkflowFeed?
     @Environment(HostSessionFeed.self) private var sessionFeed: HostSessionFeed?
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.colorScheme) private var colorScheme
@@ -312,7 +311,6 @@ struct MacPaneSurface: NSViewRepresentable {
         let sessionCwd: String
         let client: ObjectIdentifier?
         let metadata: ObjectIdentifier?
-        let workflowFeed: ObjectIdentifier?
         let sessionFeed: ObjectIdentifier?
         let allowsClose: Bool
         let autoFocusComposer: Bool
@@ -448,7 +446,7 @@ struct MacPaneSurface: NSViewRepresentable {
             sessionKey: session.key, sessionRuntime: session.runtime, sessionCwd: session.cwd,
             client: appModel.clientIdentity,
             metadata: metadataStore.map(ObjectIdentifier.init),
-            workflowFeed: workflowFeed.map(ObjectIdentifier.init), sessionFeed: sessionFeed.map(ObjectIdentifier.init),
+            sessionFeed: sessionFeed.map(ObjectIdentifier.init),
             allowsClose: allowsClose, autoFocusComposer: autoFocusComposer,
             interfaceScale: interfaceScale, colorScheme: colorScheme,
             locale: locale, calendar: calendar, timeZone: timeZone, layoutDirection: layoutDirection,
@@ -478,7 +476,6 @@ struct MacPaneSurface: NSViewRepresentable {
                     retainedPaneWidth: initialWidth)
             .environment(appModel)
             .environment(workspace)
-            .environment(workflowFeed)
             .environment(sessionFeed)
             .environment(\.macPaneLifetime, entry.lifetime)
             .environment(\.interfaceScale, interfaceScale)

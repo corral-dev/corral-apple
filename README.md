@@ -5,7 +5,7 @@
 <p align="center"><strong>Keep your coding agents moving, wherever you are.</strong></p>
 <p align="center">
   Native Apple clients for <a href="https://github.com/corral-dev/corral-tui">Corral</a>.<br>
-  Organize active work across repos and runtimes with Smart Session Lists, switch between rich Markdown chat and live Metal agent terminals, jump straight to any turn via Your Prompts, inspect multi-step workflow graphs, monitor account quotas, and answer prompts from your phone.
+  Organize active work across repos and runtimes with Smart Session Lists, switch between rich Markdown chat and live Metal agent terminals, jump straight to any turn via Your Prompts, monitor account quotas, and answer prompts from your phone.
 </p>
 
 <p align="center">
@@ -71,21 +71,6 @@ Jump across long conversations cleanly: expand the floating **Your prompts** car
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-split-dark.png">
     <img src="docs/screenshots/mac-split-light.png" alt="Corral for Mac showing two conversations side by side with expanded Your prompts outline cards and copyable rounded code blocks" width="100%">
-  </picture>
-</td>
-</tr>
-<tr>
-<td width="46%" valign="middle">
-
-### Live Workflow Graph & Quota Fallback
-
-Monitor multi-phase `corral workflow` runs right inside a workspace pane. Track completed, running, waiting, and failed steps across assistants, inspect structured JSON step outputs, see automatic quota fallback routing (`claude` → `codex`), and resume from a specific step.
-
-</td>
-<td width="54%">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-workflows-dark.png">
-    <img src="docs/screenshots/mac-workflows-light.png" alt="Corral for Mac live 24-module workflow DAG graph alongside JSON output inspector and Resume from This Step" width="100%">
   </picture>
 </td>
 </tr>
@@ -242,7 +227,7 @@ To use your own stateless `iroh-relay` for P2P, pass `corral remote on --p2p-rel
 
 | Repository | Description |
 | :--- | :--- |
-| **[corral-tui](https://github.com/corral-dev/corral-tui)** | Local-first terminal cockpit, live TUI host, A2A messaging, workflows, and CLI. |
+| **[corral-tui](https://github.com/corral-dev/corral-tui)** | Local-first terminal cockpit, live TUI host, A2A messaging, and CLI. |
 | **[corral-relay](https://github.com/corral-dev/corral-relay)** | Self-hosted, end-to-end encrypted relay and APNs bridge for connecting Corral across networks. |
 | **[subswap](https://github.com/x0c/subswap)** | Check remaining quota and switch Claude Code, Codex, Cursor, Kimi Code, OpenCode, Command Code, and Antigravity accounts without logging out. |
 | **[agentsync](https://github.com/x0c/agentsync)** | Sync `AGENTS.md`, `CLAUDE.md`, skills, and MCP configs across coding agents from one local source of truth. |

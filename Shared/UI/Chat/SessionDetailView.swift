@@ -243,12 +243,8 @@ struct SessionDetailView: View {
             selectDisplayMode(pane.toggled)
         } : nil)
         .focusedSceneValue(\.corralFocusedSessionMode, canShowAgentTerminal ? pane : nil)
-        .focusedSceneValue(\.corralToggleVoiceInput, !isReadOnly ? CorralCommandAction(id: "voice-\(sessionKey)") {
-            if isShowingAgentTerminal {
-                VoiceInputPluginRegistry.shared.requestTerminalToggle(sessionKey: sessionKey)
-            } else {
-                VoiceInputPluginRegistry.shared.composerToggleRequest += 1
-            }
+        .focusedSceneValue(\.corralToggleVoiceInput, (!isReadOnly && !isShowingAgentTerminal) ? CorralCommandAction(id: "voice-\(sessionKey)") {
+            VoiceInputPluginRegistry.shared.composerToggleRequest += 1
         } : nil)
         #if DEBUG
         // `-CorralInspectProjectTerminal`: open the project terminal once the host allows it.

@@ -5,7 +5,7 @@
 <p align="center"><strong>无论身在何处，让你的 AI 编程助手持续推进。</strong></p>
 <p align="center">
   配套 <a href="https://github.com/corral-dev/corral-tui">Corral</a> 的原生 Apple 客户端。<br>
-  通过智能会话列表跨仓库、跨助手自动按工作领域归类，在精排 Pine Slate 对话视图与原生 Metal 实时 Agent 终端间自由切换，通过 Your Prompts 秒级跳转任意历史轮次，可视化跟踪工作流拓扑，随时查看配额余量并在手机端推进任务。
+  通过智能会话列表跨仓库、跨助手自动按工作领域归类，在精排 Pine Slate 对话视图与原生 Metal 实时 Agent 终端间自由切换，通过 Your Prompts 秒级跳转任意历史轮次，随时查看配额余量并在手机端推进任务。
 </p>
 
 <p align="center">
@@ -71,21 +71,6 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-split-dark.png">
     <img src="docs/screenshots/mac-split-light.png" alt="Corral Mac 多栏分屏：左右并排展开 Your prompts 列表、圆角语法高亮代码块与侧栏会话过滤" width="100%">
-  </picture>
-</td>
-</tr>
-<tr>
-<td width="46%" valign="middle">
-
-### 实时工作流 DAG 拓扑与配额降级视图
-
-在工作区窗格内直接查看 `corral workflow` 多阶段编排图：掌握已完成、运行中、等待确认及失败节点，审查结构化 JSON 输出与自动配额降级路线（如 `claude` → `codex`），并支持从指定节点断点续跑。
-
-</td>
-<td width="54%">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-workflows-dark.png">
-    <img src="docs/screenshots/mac-workflows-light.png" alt="Corral Mac 工作流视图：展示 24 节点并行审计图、单步 JSON 详情与断点续跑按钮" width="100%">
   </picture>
 </td>
 </tr>
@@ -241,7 +226,7 @@ corral remote pair
 
 | 仓库 | 说明 |
 | :--- | :--- |
-| **[corral-tui](https://github.com/corral-dev/corral-tui)** | 终端工作台、实时 TUI 托管、A2A 协同、工作流与宿主 CLI。 |
+| **[corral-tui](https://github.com/corral-dev/corral-tui)** | 终端工作台、实时 TUI 托管、A2A 协同与宿主 CLI。 |
 | **[corral-relay](https://github.com/corral-dev/corral-relay)** | 可自建的端到端加密 WebSocket 中继及 APNs 推送桥接服务。 |
 | **[subswap](https://github.com/x0c/subswap)** | 无需退出登录，一站式查看剩余额度并切换 Claude Code、Codex、Cursor、Kimi Code、OpenCode、Command Code 与 Antigravity 账号。 |
 | **[agentsync](https://github.com/x0c/agentsync)** | 从单一真实来源向各编程助手统一同步 `AGENTS.md`、`CLAUDE.md`、Skills 与 MCP 配置。 |

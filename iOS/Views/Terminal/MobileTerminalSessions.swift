@@ -21,7 +21,7 @@ final class MobileTerminalSessions {
 
         fileprivate init(key: String, client: RemoteClient, fontSize: CGFloat) {
             self.key = key
-            view = ShellTerminalHost(frame: .zero, fontSize: fontSize)
+            view = ShellTerminalHost(frame: .zero, fontSize: fontSize, isAgent: true)
             // Start unpresented until a slot adopts this host so first adoption
             // runs the full reveal + fit + claimSize path.
             view.setPresented(false)

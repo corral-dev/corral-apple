@@ -9,8 +9,6 @@ struct MacSessionRow: View, Equatable {
     let session: SessionSummary
     /// Present for every host split member, even when its peers are filtered out.
     var splitHelp: String?
-    /// Primary workflow run initiated by this session, when present.
-    var attachedWorkflow: WorkflowRunSummary? = nil
     var isSelected = false
     /// Passed explicitly so `.equatable()` can short-circuit all unchanged
     /// sidebar rows when selection moves between two sessions.
@@ -45,17 +43,6 @@ struct MacSessionRow: View, Equatable {
                             .imageScale(.small)
                             .help(Text(verbatim: splitHelp))
                             .accessibilityLabel(Text("mac.session.in_split"))
-                    }
-                    if let wf = attachedWorkflow {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .imageScale(.small)
-                            .foregroundStyle(
-                                wf.isActive || wf.isProblem
-                                    ? MacWorkflowFormatting.statusColor(wf.status, counts: wf.counts)
-                                    : Palette.inkSecondary
-                            )
-                            .help(Text(verbatim: "\(wf.name) · \(wf.counts.completed)/\(wf.counts.total)"))
-                            .accessibilityLabel(Text("workflows.section.workflows"))
                     }
                     secondaryLine(preview: preview)
                         .truncationMode(.tail)

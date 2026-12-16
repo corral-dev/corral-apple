@@ -159,6 +159,33 @@ nonisolated final class IOSLayoutContractUITests: XCTestCase {
             "Composer model button should sit above keyboard obstacle"
         )
 
+        let voiceBtn = app.descendants(matching: .any)["composer.voice"].firstMatch
+        XCTAssertTrue(voiceBtn.waitForExistence(timeout: 5), "composer.voice not found")
+        let sendBtn = app.descendants(matching: .any)["composer.send"].firstMatch
+        XCTAssertTrue(sendBtn.waitForExistence(timeout: 5), "composer.send not found")
+        attachScreenshot(app, name: "composer-bar-spacing")
+
+        let voiceFrame = voiceBtn.frame
+        let sendFrame = sendBtn.frame
+        let visualGap = sendFrame.minX - voiceFrame.maxX
+        let centerPitch = sendFrame.midX - voiceFrame.midX
+        XCTAssertGreaterThanOrEqual(
+            centerPitch, 43.0,
+            "Voice and send buttons are too crowded (centerPitch=\(centerPitch), voice=\(voiceFrame), send=\(sendFrame))"
+        )
+        XCTAssertLessThanOrEqual(
+            centerPitch, 52.0,
+            "Voice and send buttons drifted too far apart (centerPitch=\(centerPitch), voice=\(voiceFrame), send=\(sendFrame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            visualGap, 0.0,
+            "Voice and send button frames overlap (gap=\(visualGap), voice=\(voiceFrame), send=\(sendFrame))"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(voiceFrame.midY - sendFrame.midY), 2.0,
+            "Voice and send buttons not vertically aligned (voice=\(voiceFrame), send=\(sendFrame))"
+        )
+
         modelBtn.tap()
 
         let popover = app.descendants(matching: .any)["composer.model_picker.popover"].firstMatch
@@ -252,6 +279,14 @@ nonisolated final class IOSLayoutContractUITests: XCTestCase {
         let ctrl = app.buttons["Control"].firstMatch
         XCTAssertTrue(esc.waitForExistence(timeout: 5), "Terminal Escape key missing")
         XCTAssertTrue(ctrl.waitForExistence(timeout: 5), "Terminal Control key missing")
+        XCTAssertFalse(
+            app.buttons["terminal.shortcut.mic"].exists,
+            "Mobile Agent TUI shortcut strip must not expose a microphone key"
+        )
+        XCTAssertFalse(
+            app.buttons["terminal.voice.trigger"].exists,
+            "Mobile Agent TUI must not expose a floating voice input trigger"
+        )
 
         attachScreenshot(app, name: "terminal-shortcut-strip")
 

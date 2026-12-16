@@ -128,7 +128,6 @@ let package = Package(
                 "TerminalColorSchemeTests.swift",
                 "TerminalInputPassiveTests.swift",
                 "ClientPerformanceTests.swift",
-                "WorkflowGraphLayoutTests.swift",
                 "LegacyDefaultsMigrationTests.swift",
                 "NearbyHostDiscoveryTests.swift",
                 "MarkdownConformanceAndTortureTests.swift",

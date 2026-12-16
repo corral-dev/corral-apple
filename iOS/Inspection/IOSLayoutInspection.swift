@@ -181,12 +181,40 @@ struct SessionListLayoutInspection: View {
 /// `ComposerModelPickerPopover` above a 336 pt simulated keyboard obstacle so
 /// XCUITests verify upward popover presentation (`arrowEdge: .bottom` on iOS)
 /// and height clamping even when UIKit has abundant window space below the composer.
+/// Minimal debug-only stub ensuring offline composer layout fixtures always
+/// exercise the trailing voice button beside send, even in open-source builds.
+@MainActor
+private final class InspectionVoiceInputPluginStub: VoiceInputPlugin {
+    let id = "inspection.voice.stub"
+    let name = "voice"
+    let version = "0.0.0"
+    let isAvailable = true
+    var isUserEnabled = true
+    let isEntitled = true
+    let statusSummary = ""
+    let snapshot = VoiceInputSnapshot()
+
+    func startDictation(
+        contextSummary: String?,
+        onChange: @escaping @MainActor (VoiceInputSnapshot) -> Void,
+        onCommit: @escaping @MainActor (String) -> Void
+    ) {}
+
+    func stopDictation() {}
+    func cancelDictation() {}
+
+    func makeSettingsSheet() -> AnyView {
+        AnyView(EmptyView())
+    }
+}
+
 struct ComposerPopoverLayoutInspection: View {
     @State private var draft = ""
     @State private var images: [DraftImageAttachment] = []
     @State private var files: [DraftFileAttachment] = []
     @State private var currentModel = "gemini-4-neon"
     @State private var currentEffort = "high"
+    @State private var restoredVoicePlugin: (any VoiceInputPlugin)?
 
     private let catalog = SessionModelsResponse(
         currentModel: "gemini-4-neon",
@@ -258,6 +286,18 @@ struct ComposerPopoverLayoutInspection: View {
             .background(Palette.pageCanvas.ignoresSafeArea())
             .navigationTitle("Fixture Chat")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if !VoiceInputPluginRegistry.shared.isEnabled {
+                    restoredVoicePlugin = VoiceInputPluginRegistry.shared.plugin
+                    VoiceInputPluginRegistry.shared.register(InspectionVoiceInputPluginStub())
+                }
+            }
+            .onDisappear {
+                if let restoredVoicePlugin {
+                    VoiceInputPluginRegistry.shared.register(restoredVoicePlugin)
+                    self.restoredVoicePlugin = nil
+                }
+            }
         }
     }
 }
@@ -329,28 +369,49 @@ struct ComposerCompletionLayoutInspection: View {
     }
 }
 
-private struct TerminalShortcutStripHost: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        let terminal = TerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 240))
-        let strip = TerminalShortcutStrip(terminal: terminal)
+private final class AgentTerminalStripContainerView: UIView {
+    let terminal: ShellTerminalHost
+    let strip: TerminalShortcutStrip
+
+    override init(frame: CGRect) {
+        let host = ShellTerminalHost(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 240),
+            fontSize: ShellTerminalHost.fontSize,
+            isAgent: true
+        )
+        terminal = host
+        strip = TerminalShortcutStrip(terminal: host)
+        super.init(frame: frame)
         strip.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(strip)
+        addSubview(strip)
         NSLayoutConstraint.activate([
-            strip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            strip.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            strip.topAnchor.constraint(equalTo: container.topAnchor),
-            strip.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            strip.leadingAnchor.constraint(equalTo: leadingAnchor),
+            strip.trailingAnchor.constraint(equalTo: trailingAnchor),
+            strip.topAnchor.constraint(equalTo: topAnchor),
+            strip.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        return container
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {}
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+private struct TerminalShortcutStripHost: UIViewRepresentable {
+    func makeUIView(context: Context) -> AgentTerminalStripContainerView {
+        AgentTerminalStripContainerView()
+    }
+
+    func updateUIView(_ uiView: AgentTerminalStripContainerView, context: Context) {
+        uiView.strip.refreshState()
+    }
 }
 
 /// Offline `#if DEBUG` fixture hosting the real UIKit `TerminalShortcutStrip`
-/// directly above a simulated keyboard obstacle to verify key fit and hittability.
+/// bound to an Agent TUI `ShellTerminalHost` directly above a simulated keyboard
+/// obstacle to verify key fit, hittability, and absence of the voice mic key.
 struct TerminalShortcutStripInspection: View {
+    @State private var restoredVoicePlugin: (any VoiceInputPlugin)?
+
     var body: some View {
         NavigationStack {
             GeometryReader { proxy in
@@ -378,6 +439,18 @@ struct TerminalShortcutStripInspection: View {
             }
             .navigationTitle("Terminal Fixture")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if !VoiceInputPluginRegistry.shared.isEnabled {
+                    restoredVoicePlugin = VoiceInputPluginRegistry.shared.plugin
+                    VoiceInputPluginRegistry.shared.register(InspectionVoiceInputPluginStub())
+                }
+            }
+            .onDisappear {
+                if let restoredVoicePlugin {
+                    VoiceInputPluginRegistry.shared.register(restoredVoicePlugin)
+                    self.restoredVoicePlugin = nil
+                }
+            }
         }
     }
 }
