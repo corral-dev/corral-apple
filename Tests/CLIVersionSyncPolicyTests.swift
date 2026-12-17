@@ -168,13 +168,13 @@ struct CLIVersionSyncPolicyTests {
             Welcome to zsh
             __CORRAL_PATH_BEGIN__/stale/path__CORRAL_PATH_END__
             initializing nvm
-            __CORRAL_PATH_BEGIN__/home/.local/share/nodejs/current-v22/bin:/opt/homebrew/bin__CORRAL_PATH_END__
+            __CORRAL_PATH_BEGIN__/opt/test-fixtures/nodejs/current-v22/bin:/opt/homebrew/bin__CORRAL_PATH_END__
             done
             """.utf8
         )
         #expect(
             HostShellPathPolicy.extractSentinelPath(from: noisy)
-                == "/home/.local/share/nodejs/current-v22/bin:/opt/homebrew/bin"
+                == "/opt/test-fixtures/nodejs/current-v22/bin:/opt/homebrew/bin"
         )
         #expect(HostShellPathPolicy.extractSentinelPath(from: Data("plain output".utf8)) == nil)
         #expect(HostShellPathPolicy.probeCommand(forShell: "/opt/homebrew/bin/fish").contains("string join : $PATH"))
