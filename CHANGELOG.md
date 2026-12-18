@@ -6,6 +6,16 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.1.2 (241) / iPhone 1.1.2 (287)
+
+### English
+
+- Synchronized version 1.1.2 with Corral CLI (previously 1.1.1), with no standalone code changes.
+
+### 简体中文
+
+- 与 Corral CLI 同步发布 1.1.2 版本（上一版本为 1.1.1），本端无独立代码改动。
+
 ## Mac 1.1.1 (240) / iPhone 1.1.1 (286)
 
 ### English
