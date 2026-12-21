@@ -27,7 +27,7 @@ struct MacSidebar: View {
     @State private var clock = SessionClock()
     @State var selectedKeys: Set<String> = []
     @State var sectionDock = MacSidebarSectionDockState()
-    @State private var sessionListWidth: CGFloat = 0
+    @State private var listWidthBox = MacSidebarListWidthBox()
     @State private var revealedPulseKey: String?
     @State private var revealedPulseSerial = 0
     @State private var hoverPreview = MacSessionHoverPreviewController()
@@ -404,11 +404,11 @@ struct MacSidebar: View {
     }
 
     private var list: some View {
-        let listWidth = sessionListWidth
         let sections = sidebarSections
         let expanded = expandedIDs(in: sections)
         let visible = visibleKeys(in: sections, expanded: expanded)
         let descriptors = dockDescriptors(for: sections, expanded: expanded)
+        let structure = structureSignature(for: sections, expanded: expanded)
         let batchSelectedKeys = selectedKeys.count > 1 ? selectedKeys : []
         let _ = {
             orderBox.liveVisibleKeys = visible
@@ -530,7 +530,8 @@ struct MacSidebar: View {
                         statusMarker: section.headerStatusDot(
                             surface: .inline(isExpanded: expanded.contains(section.id))
                         ),
-                        listWidth: listWidth,
+                        listWidth: 0,
+                        listWidthBox: listWidthBox,
                         showsTopSeparator: isSmartModeActive && section.id != sections.first?.id,
                         action: { toggleSection(section) }
                     )
@@ -540,9 +541,13 @@ struct MacSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-            if abs(sessionListWidth - width) >= 0.5 {
-                sessionListWidth = width
+        .sessionListStructureAnimation(
+            signature: structure,
+            context: structureAnimationContext
+        )
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width.rounded() }) { width in
+            if abs(listWidthBox.width - width) >= 1 {
+                listWidthBox.width = width
             }
         }
         .onDisappear {
@@ -940,6 +945,9 @@ struct MacSidebar: View {
                     default: false
                     }
                 },
+                isStagingSection: { section in
+                    if case .smartStagingNew = section.kind { true } else { false }
+                },
                 sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
                 items: \.items,
                 itemKey: \.session.key,
@@ -1165,6 +1173,31 @@ struct MacSidebar: View {
         guard case .smartGroup = section.kind, !hasActiveScope,
               section.items.count > Self.smartGroupPreviewLimit else { return false }
         return displayed < section.items.count || expandedSmartGroupFullIDs.contains(section.id)
+    }
+
+    private var structureAnimationContext: String {
+        let mode = isSmartModeActive ? "smart" : "date"
+        let snapshot = isSmartModeActive && smartListFeed?.snapshot != nil ? "ready" : "pending"
+        return "\(feed.host.hostID)|\(mode)|\(snapshot)"
+    }
+
+    /// Stable ordered identities of visible sections and rows. Content-only
+    /// updates (title, preview, time, status, count) leave this unchanged.
+    private func structureSignature(
+        for sections: [DesktopSidebarProjection.Section],
+        expanded: Set<String>
+    ) -> SessionListStructureSignature {
+        SessionListStructureSignature(sections: sections.map { section in
+            guard expanded.contains(section.id) else {
+                return SessionListStructureSignature.Section(id: section.id, rowIDs: [])
+            }
+            let displayed = visibleItems(for: section)
+            var rowIDs = displayed.map(\.session.key)
+            if hasPreviewControl(section, displayed: displayed.count) {
+                rowIDs.append("control:\(section.id)")
+            }
+            return SessionListStructureSignature.Section(id: section.id, rowIDs: rowIDs)
+        })
     }
 
     private func headerStyle(for section: DesktopSidebarProjection.Section) -> MacSidebarSectionHeaderContent.HeaderStyle {

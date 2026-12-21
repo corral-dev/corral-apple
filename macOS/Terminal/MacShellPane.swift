@@ -69,12 +69,32 @@ struct MacShellPane: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 HStack(alignment: .firstTextBaseline, spacing: 6 * interfaceScale) {
-                    Text(verbatim: shell?.name ?? title ?? String(localized: "terminal.panel.title"))
-                        .interfaceFont(.callout.weight(.semibold))
-                        .foregroundStyle(workspace.showsFocus(shellKey) ? .primary : .secondary)
-                        .macActivePaneTitleWave(isActive: workspace.showsFocus(shellKey))
-                        .lineLimit(1)
+                    #if DEBUG
+                    if ProcessInfo.processInfo.environment["CORRAL_INSPECTION_TITLE_WAVE_PHASE"] != nil {
+                        Text(verbatim: shell?.name ?? title ?? String(localized: "terminal.panel.title"))
+                            .interfaceFont(.callout.weight(.semibold))
+                            .foregroundStyle(workspace.showsFocus(shellKey) ? .primary : .secondary)
+                            .macActivePaneTitleWave(isActive: workspace.showsFocus(shellKey))
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    } else {
+                        MacActivePaneTitleView(
+                            text: shell?.name ?? title ?? String(localized: "terminal.panel.title"),
+                            font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize * interfaceScale, weight: .semibold),
+                            color: workspace.showsFocus(shellKey) ? .labelColor : .secondaryLabelColor,
+                            isActive: workspace.showsFocus(shellKey)
+                        )
                         .layoutPriority(1)
+                    }
+                    #else
+                    MacActivePaneTitleView(
+                        text: shell?.name ?? title ?? String(localized: "terminal.panel.title"),
+                        font: .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize * interfaceScale, weight: .semibold),
+                        color: workspace.showsFocus(shellKey) ? .labelColor : .secondaryLabelColor,
+                        isActive: workspace.showsFocus(shellKey)
+                    )
+                    .layoutPriority(1)
+                    #endif
                     if let shell, shell.busy, !shell.command.isEmpty {
                         Text(verbatim: shell.command)
                             .interfaceFont(.caption)

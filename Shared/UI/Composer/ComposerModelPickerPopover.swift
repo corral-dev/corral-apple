@@ -43,13 +43,12 @@ struct ComposerModelPickerPopover: View {
     private var selectedModel: SessionModelOption? {
         catalog.models.first(where: { $0.id == selectedModelID })
             ?? resolvedActive.model
-            ?? catalog.models.first
     }
 
     private var activeModelID: String? {
         resolvedActive.model?.id
-            ?? catalog.currentModel
             ?? currentModelRaw
+            ?? catalog.currentModel
     }
 
     private var activeEffortKey: String? {
@@ -93,7 +92,7 @@ struct ComposerModelPickerPopover: View {
         .frame(height: popoverHeight)
         .onAppear {
             if selectedModelID.isEmpty {
-                selectedModelID = activeModelID ?? catalog.models.first?.id ?? ""
+                selectedModelID = activeModelID ?? ""
             }
         }
         // Effort hover is cleared only by its own row's exit. Resetting it when the
@@ -124,7 +123,9 @@ struct ComposerModelPickerPopover: View {
         let clamped = min(max(rowCount, 4), 9)
         let extraSearch: CGFloat = catalog.models.count > 10 ? 34 : 0
         #if os(iOS)
-        return min(CGFloat(clamped) * 34 + 44 + extraSearch, 280)
+        // The native presentation adds 13 pt outside the content frame.
+        let contentLimit: CGFloat = 290 - 13
+        return min(CGFloat(clamped) * 34 + 44 + extraSearch, contentLimit)
         #else
         return (CGFloat(clamped) * 28 + 38 + extraSearch) * interfaceScale
         #endif

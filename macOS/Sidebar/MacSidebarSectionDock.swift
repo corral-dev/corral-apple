@@ -212,6 +212,34 @@ struct MacSidebarSectionHeaderContent: View {
     }
 }
 
+/// Non-invalidating width box for the sidebar `List` so per-pixel window
+/// resizes update only the tiny top separator leaf view instead of rebuilding
+/// the entire `MacSidebar` body and `ForEach`.
+@MainActor
+@Observable
+final class MacSidebarListWidthBox {
+    var width: CGFloat = 0
+}
+
+private struct MacSidebarSectionTopSeparator: View {
+    let listWidthBox: MacSidebarListWidthBox?
+    let fallbackWidth: CGFloat
+    let interfaceScale: CGFloat
+
+    var body: some View {
+        let resolvedWidth = listWidthBox?.width ?? fallbackWidth
+        if resolvedWidth > 0 {
+            // The chevron can narrow the header's relative container too. The
+            // outer list measurement excludes that change; keep 14/16 pt margins.
+            Divider()
+                .overlay(Color(nsColor: .separatorColor).opacity(0.65))
+                .frame(width: max(0, resolvedWidth - 14 - 16))
+                .padding(.top, 4 * interfaceScale)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 /// Interactive inline section header button carrying its own hover state and
 /// optional top inter-group spacing + hairline separator for smart sections.
 struct MacSidebarInlineSectionHeader: View {
@@ -220,7 +248,8 @@ struct MacSidebarInlineSectionHeader: View {
     let interfaceScale: CGFloat
     let style: MacSidebarSectionHeaderContent.HeaderStyle
     var statusMarker: SessionPresentation.StatusMarker? = nil
-    let listWidth: CGFloat
+    var listWidth: CGFloat = 0
+    var listWidthBox: MacSidebarListWidthBox? = nil
     let showsTopSeparator: Bool
     let action: () -> Void
 
@@ -260,8 +289,9 @@ struct MacSidebarInlineSectionHeader: View {
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             guard width > 0 else { return }
-            if listWidth > 0, abs(widthTracker.lastListWidth - listWidth) > 0.5 {
-                widthTracker.lastListWidth = listWidth
+            let currentListWidth = listWidthBox?.width ?? listWidth
+            if currentListWidth > 0, abs(widthTracker.lastListWidth - currentListWidth) > 0.5 {
+                widthTracker.lastListWidth = currentListWidth
                 widthTracker.fullWidth = width
                 if isChevronNarrowed { isChevronNarrowed = false }
                 return
@@ -277,19 +307,18 @@ struct MacSidebarInlineSectionHeader: View {
             }
         }
         .onChange(of: listWidth) { _, newListWidth in
+            guard listWidthBox == nil else { return }
             widthTracker.lastListWidth = newListWidth
             widthTracker.fullWidth = 0
             if isChevronNarrowed { isChevronNarrowed = false }
         }
         .overlay(alignment: .topLeading) {
-            if showsTopSeparator, listWidth > 0 {
-                // The chevron can narrow the header's relative container too. The
-                // outer list measurement excludes that change; keep 14/16 pt margins.
-                Divider()
-                    .overlay(Color(nsColor: .separatorColor).opacity(0.65))
-                    .frame(width: max(0, listWidth - 14 - 16))
-                    .padding(.top, 4 * interfaceScale)
-                    .allowsHitTesting(false)
+            if showsTopSeparator {
+                MacSidebarSectionTopSeparator(
+                    listWidthBox: listWidthBox,
+                    fallbackWidth: listWidth,
+                    interfaceScale: interfaceScale
+                )
             }
         }
     }

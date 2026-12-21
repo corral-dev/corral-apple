@@ -92,7 +92,7 @@ struct MacPaneView: View {
                 MacPromptsCardViewport(
                     fitsBeside: fitsBeside,
                     preferredWidth: workspace.promptsCardDefaultWidth
-                ) { layout in
+                ) { layout, resizeBoundBox in
                     MacPromptsCard(
                         prompts: prompts,
                         isOpen: promptsCardBinding,
@@ -101,6 +101,7 @@ struct MacPaneView: View {
                         onTerminal: mode == .terminal,
                         maxListHeight: layout.maxListHeight,
                         maxResizeWidth: layout.maxResizeWidth,
+                        maxResizeWidthBox: resizeBoundBox,
                         status: mode == .terminal ? promptStatus : nil,
                         canInsertIntoComposer: !SessionActionsMenu.isReadonly(access: appModel.connectedAccess),
                         isCustomWidth: workspace.promptsCardDefaultWidth != nil,
@@ -574,17 +575,35 @@ struct MacPaneHeader: View {
         Button {
             focusPane()
         } label: {
-            Text(verbatim: SessionPresentation.displayTitle(for: session))
-                .interfaceFont(.system(size: Self.titlePointSize, weight: effectiveFocused ? .semibold : .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .foregroundStyle(titleColor)
-                .macActivePaneTitleWave(isActive: effectiveFocused)
-                .contentShape(Rectangle())
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["CORRAL_INSPECTION_TITLE_WAVE_PHASE"] != nil {
+                Text(verbatim: SessionPresentation.displayTitle(for: session))
+                    .interfaceFont(.system(size: Self.titlePointSize, weight: effectiveFocused ? .semibold : .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(titleColor)
+                    .macActivePaneTitleWave(isActive: effectiveFocused)
+                    .contentShape(Rectangle())
+            } else {
+                activeTitleText
+            }
+            #else
+            activeTitleText
+            #endif
         }
         .buttonStyle(.plain)
         .help(Text(verbatim: titleHelp))
         .accessibilityLabel(Text(verbatim: SessionPresentation.displayTitle(for: session)))
+    }
+
+    private var activeTitleText: some View {
+        MacActivePaneTitleView(
+            text: SessionPresentation.displayTitle(for: session),
+            font: .systemFont(ofSize: Self.titlePointSize * interfaceScale, weight: effectiveFocused ? .semibold : .medium),
+            color: effectiveFocused ? (NSColor(named: "AccentColor") ?? .controlAccentColor) : .secondaryLabelColor,
+            isActive: effectiveFocused
+        )
+        .contentShape(Rectangle())
     }
 
     /// The project names the pane among splits; it shortens before the title

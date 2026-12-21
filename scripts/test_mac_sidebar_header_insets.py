@@ -20,7 +20,7 @@ if "MacSidebarInlineSectionHeader(" in source:
     components = source[source.index("struct MacSidebarSectionHeaderContent:"):source.index("struct MacSidebarSectionDockStack:")]
     components = components.replace("Text(verbatim: count.formatted())",
                                     r'Text(verbatim: count.formatted()).background(BoundsMarker(name: "count-\(title)"))')
-    if "let listWidth:" in components:
+    if "let listWidth:" in components or "var listWidth:" in components:
         label = """MacSidebarInlineSectionHeader(title: section.title, count: section.items.count,
         interfaceScale: interfaceScale, style: .standard, listWidth: 280, showsTopSeparator: false, action: {})"""
     else:

@@ -14,6 +14,7 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
     var transient = false { didSet { savePreferences() } }
     var quotaRecovered = true { didSet { savePreferences() } }
     var openQuotasRequest = 0
+    var openCocoRequest = 0
     private(set) var authorization: UNAuthorizationStatus = .notDetermined
     var failure: String?
     private(set) var pendingOpen = PendingNotificationOpen()
@@ -228,9 +229,14 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         guard enabled, authorization == .authorized || authorization == .provisional else { return }
         let content = UNMutableNotificationContent()
         guard let title = SessionNotificationText.title(forKind: kind.rawValue) else { return }
-        content.title = title
-        content.subtitle = session.title.isEmpty ? "Corral" : session.title
-        content.body = NotificationPreview.body(session.lastAgent, fallback: content.title)
+        if kind == .cocoProactive {
+            content.title = session.title.isEmpty ? title : session.title
+            content.body = NotificationPreview.body(session.lastAgent, fallback: content.title)
+        } else {
+            content.title = title
+            content.subtitle = session.title.isEmpty ? "Corral" : session.title
+            content.body = NotificationPreview.body(session.lastAgent, fallback: content.title)
+        }
         var soundName = NotificationSound.selected.fileName
         #if DEBUG
         // Acceptance probes a throwaway name: Notification Center caches a missed name's fallback.
@@ -307,6 +313,11 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         if request.sessionKey.hasPrefix("quotas:") {
             pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
             openQuotasRequest &+= 1
+            return
+        }
+        if CocoSessionIsolation.isIsolated(key: request.sessionKey) || request.sessionKey.hasPrefix("coco:") {
+            pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
+            openCocoRequest &+= 1
             return
         }
         let ticket = pendingOpen.ticket

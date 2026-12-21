@@ -57,6 +57,10 @@ final class RemoteClient {
         if let typed = value as? T { return typed }
         return try RemoteJSONDecoder.decode(type, from: value)
     }
+
+    func collectDiagnosticsJSON() async -> String {
+        "{\"client\":{},\"host\":{\"available\":false,\"error_code\":\"not_connected\"}}"
+    }
 }
 
 struct RemoteCallError: Error { let message: String; var code = "" }
@@ -78,6 +82,7 @@ enum WireProtocol {
     static let mSessionLocateMessage = "session.locate_message"
     static let mSessionNew = "session.new", mSessionGet = "session.get", mSessionDelete = "session.delete"
     static let mSessionExport = "session.export"
+    static let mSessionMarkRead = "session.markRead"
     static let mTerminalAttach = "terminal.attach", mTerminalDetach = "terminal.detach"
     static let mTerminalResize = "terminal.resize", mTerminalInput = "terminal.input"
     static let mTerminalResync = "terminal.resync", mInputText = "input.text"
@@ -162,6 +167,14 @@ struct RuntimeEntry: Decodable {
     func session(for key: String) -> SessionSummary? { sessions[resolvedKey(key)] }
     func resolvedKey(_ key: String) -> String { aliases[key] ?? key }
     func removeSession(key: String) { sessions[key] = nil }
+    /// Mirrors the production store: only an unread row reports a local clear.
+    func markReadLocally(key: String) -> Bool {
+        let resolved = resolvedKey(key)
+        guard var session = sessions[resolved], session.attention == "unread" else { return false }
+        session.attention = nil
+        sessions[resolved] = session
+        return true
+    }
 }
 @MainActor final class HostSessionFeed {
     var listStore = SessionListStore()

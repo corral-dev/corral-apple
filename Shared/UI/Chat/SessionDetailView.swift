@@ -35,6 +35,7 @@ struct SessionDetailView: View {
     @Environment(\.macLightboxHostedByPane) private var macLightboxHostedByPane
     #endif
     @Environment(AppModel.self) private var appModel
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
     @Environment(\.macSessionTextScaleOverride) private var macSessionTextScaleOverride
@@ -174,6 +175,8 @@ struct SessionDetailView: View {
     @State private var hapticScope = HapticScope()
     @State private var showUserPrompts = false
     @State private var showProjectTerminal = false
+    @State private var attachedPlans: [PlannerSummary] = []
+    @State private var showPlannerSheet = false
     @State private var scrollToMessageID: String?
     /// Request whose picker refused a composer send: its card shows the hint.
     @State private var blockedQuestionRequestID: String? = nil
@@ -203,6 +206,27 @@ struct SessionDetailView: View {
         }
         .background(pageBackground)
         #if os(macOS)
+        .overlay(alignment: .topTrailing) {
+            if let primaryPlan = attachedPlans.first {
+                Button {
+                    showPlannerSheet = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Plan · \(primaryPlan.passedNodes)/\(primaryPlan.nodeCount)")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
+                .padding(.trailing, 14)
+            }
+        }
         .overlay {
             if !macLightboxHostedByPane, let lightbox = imageLoader?.macLightbox {
                 MacImageLightboxOverlay(item: lightbox) {
@@ -232,7 +256,21 @@ struct SessionDetailView: View {
                 .accessibilityHint(Text("session.detail.user_prompts.open_hint"))
             }
             ToolbarItem(placement: .topBarTrailing) {
-                actionsMenu
+                HStack(spacing: 8) {
+                    if let primaryPlan = attachedPlans.first {
+                        Button {
+                            showPlannerSheet = true
+                        } label: {
+                            Label(
+                                "\(primaryPlan.passedNodes)/\(primaryPlan.nodeCount)",
+                                systemImage: "point.3.connected.trianglepath.dotted"
+                            )
+                            .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                    }
+                    actionsMenu
+                }
             }
         }
         .fullScreenCover(isPresented: $showProjectTerminal) {
@@ -296,6 +334,14 @@ struct SessionDetailView: View {
         }
         .expiringPromptStatus($promptStatus)
         #endif
+        .sheet(isPresented: $showPlannerSheet, onDismiss: {
+            Task { await refreshAttachedPlans() }
+        }) {
+            PlannerSheetView(plans: attachedPlans)
+        }
+        .task(id: "\(session.key)-\(isHostReady)-\(conversationStore?.visibleMessages.count ?? 0)") {
+            await refreshAttachedPlans()
+        }
         // First frame must already show the cached tail and draft: build them
         // synchronously on appear, never behind a network call (open-jump fix).
         .onAppear {
@@ -386,7 +432,7 @@ struct SessionDetailView: View {
             guard let composerInsertRequest else { return }
             insertPromptIntoDraft(composerInsertRequest.text)
         }
-        .onChange(of: pane) { _, newValue in
+        .onChange(of: pane) { oldValue, newValue in
             if newValue == .terminal {
                 visitedTerminal = true
                 #if os(iOS)
@@ -395,6 +441,19 @@ struct SessionDetailView: View {
             } else {
                 promptStatus = nil
                 terminalPromptRequest = nil
+                if oldValue == .terminal {
+                    conversationStore?.refreshModelState(force: true)
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                conversationStore?.refreshModelState(force: true)
+            }
+        }
+        .onChange(of: composerFocusRequest) { _, request in
+            if request > 0 {
+                conversationStore?.refreshModelState(force: true)
             }
         }
         .onChange(of: sessionKey) { oldKey, _ in
@@ -1029,12 +1088,13 @@ struct SessionDetailView: View {
                 isStopping: isInterrupting,
                 showsFollowUpContextAction: currentFollowUpSnapshot.shouldQueueNewFollowUp || !activeFollowUpQueue.isEmpty,
                 modelParts: ComposerModelFormatter.parts(
-                    model: conversationStore?.sessionModel ?? conversationStore?.modelCatalog?.currentModel,
-                    reasoningLevel: conversationStore?.sessionReasoningLevel ?? conversationStore?.modelCatalog?.currentEffort
+                    model: conversationStore?.observedSessionModel,
+                    reasoningLevel: conversationStore?.observedSessionReasoningLevel,
+                    catalog: conversationStore?.modelCatalog
                 ),
                 modelCatalog: isReadOnly ? nil : conversationStore?.modelCatalog,
-                currentModelRaw: conversationStore?.sessionModel,
-                currentEffortRaw: conversationStore?.sessionReasoningLevel,
+                currentModelRaw: conversationStore?.observedSessionModel,
+                currentEffortRaw: conversationStore?.observedSessionReasoningLevel,
                 isSwitchingModel: isSwitchingModel,
                 onSelectModel: isReadOnly ? nil : { modelID in switchModel(model: modelID, effort: nil) },
                 onSelectEffort: isReadOnly ? nil : { effort in switchModel(model: nil, effort: effort) },
@@ -1838,6 +1898,20 @@ struct SessionDetailView: View {
             case .error: return .error
             case .warning: return .warning
             }
+        }
+    }
+
+    private func refreshAttachedPlans() async {
+        guard isHostReady, let client = appModel.client else { return }
+        var extraRefs: [String] = []
+        if let corralID = session.corralID, !corralID.isEmpty {
+            extraRefs.append(corralID)
+        }
+        if let plans = try? await client.plannerList(
+            initiatorSessionRef: session.key,
+            sessionRefs: extraRefs
+        ) {
+            attachedPlans = plans
         }
     }
 

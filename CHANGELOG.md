@@ -6,6 +6,22 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.1.3 (243) / iPhone 1.1.3 (289)
+
+### English
+
+- Unified the Coco personal assistant experience across Mac and iPhone with shared timeline, background jobs, and memory views, retiring the legacy standalone personal host.
+- Animated regular and Smart Session List updates on Mac and iPhone, and refined the iPhone model picker sheet height cap for native presentation.
+- Raised the inline chat Markdown rendering budget from 16 KB to 256 KB, reduced Mac conversation window resize jank, and fixed orphaned sidebar project filter pills and blank rows.
+- Added catalog-aware model formatting with live model push updates and stale-alias protection, adopted native thin overlay scrollers via `MacKitLifecycle`, and enabled macOS Planner sheet and polling improvements.
+
+### 简体中文
+
+- 在 Mac 与 iPhone 端统一 Coco 个人助手体验，集成共享时间线、后台任务与记忆视图，并下线旧版独立个人助手宿主。
+- 为 Mac 与 iPhone 的普通会话列表和智能会话列表补充平滑变动动画，并优化 iPhone 模型选择器弹窗高度上限。
+- 将聊天内联 Markdown 渲染预算从 16 KB 提升至 256 KB，缓解 Mac 对话窗口缩放卡顿，并修复侧边栏项目快筛孤立 More 按钮与空白行问题。
+- 支持基于目录的模型名格式化、实时模型推送与过期别名防护，通过 `MacKitLifecycle` 接入原生细覆盖滚动条，并补齐 macOS Planner 面板与轮询体验。
+
 ## Mac 1.1.2 (241) / iPhone 1.1.2 (287)
 
 ### English

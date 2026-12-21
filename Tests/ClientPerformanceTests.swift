@@ -231,6 +231,24 @@ final class ClientPerformanceTests: XCTestCase {
             XCTAssertEqual(decoded?.sessions.count, 200)
         }
     }
+
+    func testCocoCwdUTF8MatcherEdgeCases() {
+        XCTAssertTrue(CocoSessionIsolation.isCocoCwd("/fixture/.local/state/corral/coco"))
+        XCTAssertTrue(CocoSessionIsolation.isCocoCwd("  /fixture/.local/state/corral/coco/// \n"))
+        XCTAssertTrue(CocoSessionIsolation.isCocoCwd("/fixture/.local/state/corral/coco/sub/dir"))
+        XCTAssertTrue(CocoSessionIsolation.isCocoCwd("/fixture/.corral/coco"))
+        XCTAssertTrue(CocoSessionIsolation.isCocoCwd("/fixture/.corral/coco/"))
+        XCTAssertTrue(CocoSessionIsolation.isCocoCwd("/fixture/.corral/coco/workspace"))
+        XCTAssertTrue(CocoSessionIsolation.isCocoCwd("/用户/测试/.corral/coco/子目录"))
+
+        XCTAssertFalse(CocoSessionIsolation.isCocoCwd(nil))
+        XCTAssertFalse(CocoSessionIsolation.isCocoCwd(""))
+        XCTAssertFalse(CocoSessionIsolation.isCocoCwd("   \t\n  "))
+        XCTAssertFalse(CocoSessionIsolation.isCocoCwd("/"))
+        XCTAssertFalse(CocoSessionIsolation.isCocoCwd("/fixture/.corral/coco2"))
+        XCTAssertFalse(CocoSessionIsolation.isCocoCwd("/fixture/.local/state/corral/coco-backup"))
+        XCTAssertFalse(CocoSessionIsolation.isCocoCwd("/fixture/workspace/Corral"))
+    }
 }
 
 private final class PerfObservationCounter: @unchecked Sendable {

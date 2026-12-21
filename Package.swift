@@ -67,6 +67,7 @@ let package = Package(
             sources: [
                 "ChatDiagramBlockTests.swift",
                 "ChatComposerPolicyTests.swift",
+                "CocoCoreTests.swift",
                 "ComposerCompletionsTests.swift",
                 "SessionRestartTrackerTests.swift",
                 "HapticFeedbackPolicyTests.swift",
@@ -116,6 +117,7 @@ let package = Package(
                 "SessionQuickFilterTests.swift",
                 "SessionPresentationTests.swift",
                 "DesktopSidebarProjectionTests.swift",
+                "SessionListStructureMotionTests.swift",
                 "DesktopSidebarSectionDockTests.swift",
                 "SessionUserPromptsTests.swift",
                 "ComposerHistoryTests.swift",

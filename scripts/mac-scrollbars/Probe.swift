@@ -8,7 +8,10 @@ struct Probe {
     static func main() {
         // Same order as the app entry: the process preference precedes AppKit.
         let preferenceInstalled = CommandLine.arguments.contains("-CorralProbeScrollerPreference")
-        if preferenceInstalled { MacScrollerPreference.install() }
+        if preferenceInstalled {
+            // Mirrors MacKitLifecycle.MacScrollerPreference.install() for this standalone swiftc probe.
+            UserDefaults.standard.setVolatileDomain(["AppleShowScrollBars": "WhenScrolling"], forName: UserDefaults.argumentDomain)
+        }
         NSApplication.shared.setActivationPolicy(.prohibited)
         if preferenceInstalled {
             precondition(NSScroller.preferredScrollerStyle == .overlay, "Process scroller preference was not honored")

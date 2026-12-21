@@ -692,6 +692,15 @@ final class SessionListStore {
     ) {
         if let revision, revision < acceptedRevision { return }
         if let revision { acceptedRevision = revision }
+        // If the host emits both an old key and its previously aliased target in the
+        // same snapshot, they are two distinct live sessions — evict the stale alias
+        // so the provisional session can never collide with or overwrite the canonical one.
+        let rawIncomingKeys = Set(sessions.map(\.key))
+        var staleAliasesEvicted = false
+        for (oldKey, targetKey) in aliasByKey where rawIncomingKeys.contains(oldKey) && rawIncomingKeys.contains(targetKey) {
+            aliasByKey[oldKey] = nil
+            staleAliasesEvicted = true
+        }
         let nextKeys = Self.uniqueKeys(sessions.map { resolvedKey($0.key) })
         let keysChanged = nextKeys != listKeys
         listKeys = nextKeys
@@ -710,7 +719,7 @@ final class SessionListStore {
             installedRuntimeEpoch &+= 1
             sessionSlots.removeAll()
         }
-        if persist && (priorMutation || anyMutated || keysChanged || pruned || versionChanged) {
+        if persist && (priorMutation || anyMutated || keysChanged || pruned || versionChanged || staleAliasesEvicted) {
             persistIfNeeded()
         }
         rebuildSections()
@@ -767,6 +776,14 @@ final class SessionListStore {
             return hadRecord
         }
         if let revision, let previous = revisionByKey[key], revision < previous { return false }
+        // Never allow an aliased provisional summary (no Corral ID, zero history) to
+        // overwrite an already-known canonical session record.
+        if incoming.key != key,
+           let current = recordsByKey[key],
+           incoming.resolvedCorralID.isEmpty,
+           !current.resolvedCorralID.isEmpty {
+            return false
+        }
         var merged = incoming
         if merged.key != key {
             merged = incoming.replacingKey(key)

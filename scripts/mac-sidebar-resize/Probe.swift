@@ -150,8 +150,9 @@ private struct SplitFixture: View {
             if inspecting, [0, 15, 29, 44, 59].contains(iteration) {
                 window.displayIfNeeded()
                 if let directory = ProcessInfo.processInfo.environment["CORRAL_RESIZE_INSPECTION_DIR"] {
-                    let data = try! JSONSerialization.data(withJSONObject: ["frame": iteration, "sidebarWidth": split.arrangedSubviews[0].frame.width])
-                    try! data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("frame.json"), options: .atomic)
+                    if let data = try? JSONSerialization.data(withJSONObject: ["frame": iteration, "sidebarWidth": split.arrangedSubviews[0].frame.width]) {
+                        try? data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("frame.json"), options: .atomic)
+                    }
                 }
                 RunLoop.main.run(until: Date().addingTimeInterval(3))
             }

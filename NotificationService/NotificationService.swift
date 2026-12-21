@@ -32,6 +32,16 @@ final class NotificationService: UNNotificationServiceExtension {
                 }
                 let rawBody = payload["body"] as? String ?? ""
                 content.body = NotificationPreview.body(rawBody, fallback: content.title)
+            } else if kind == "coco_proactive" {
+                let fallbackTitle = SessionNotificationText.title(forKind: kind) ?? "Coco"
+                if let title = payload["title"] as? String, !title.isEmpty {
+                    content.title = title
+                } else {
+                    content.title = fallbackTitle
+                }
+                let rawBody = payload["body"] as? String ?? ""
+                content.body = NotificationPreview.body(rawBody, fallback: content.title)
+                content.userInfo["coco_proactive"] = true
             } else {
                 if let title = payload["title"] as? String, !title.isEmpty {
                     content.title = title

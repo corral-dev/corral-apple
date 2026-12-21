@@ -10,8 +10,24 @@ nonisolated struct ChatDiagramBlock: Equatable, Sendable {
     let codeIdentity: Int?
     let progressive: Bool
 
+    static let maxMessageUTF8Bytes = 256 * 1024
+    static let maxDiagramSourceUTF8Bytes = 16_384
+
     static func candidates(source: String, parsed: AttributedString) -> [Self] {
-        guard source.utf8.count <= 16_384 else { return [] }
+        guard source.utf8.count <= maxMessageUTF8Bytes else { return [] }
+        var codeByIdentity: [Int: String] = [:]
+        for run in parsed.runs {
+            guard let intent = run.presentationIntent,
+                  !intent.components.contains(where: { if case .blockQuote = $0.kind { return true }; return false })
+            else { continue }
+            var chunk: String?
+            for component in intent.components {
+                guard case .codeBlock = component.kind else { continue }
+                let text = chunk ?? String(parsed[run.range].characters)
+                chunk = text
+                codeByIdentity[component.identity, default: ""] += text
+            }
+        }
         var result: [Self] = []
         var seen = Set<Int>()
         for run in parsed.runs {
@@ -25,16 +41,16 @@ nonisolated struct ChatDiagramBlock: Equatable, Sendable {
                       let range = Range(position, in: source) else { continue }
                 let original = String(source[range])
                 guard closedFence(original) else { continue }
-                let code = parsed.runs.filter { candidate in
-                    candidate.presentationIntent?.components.contains(where: { $0.identity == component.identity }) == true
-                }.map { String(parsed[$0.range].characters) }.joined()
+                let code = codeByIdentity[component.identity] ?? ""
+                guard code.utf8.count <= maxDiagramSourceUTF8Bytes else { continue }
                 if let kind = classify(label: label ?? "", source: code) {
                     result.append(Self(kind: kind, source: code, original: original,
                                        codeIdentity: component.identity, progressive: false))
                 }
             }
         }
-        if result.isEmpty, !source.contains("```"), !source.contains("~~~"),
+        if result.isEmpty, source.utf8.count <= maxDiagramSourceUTF8Bytes,
+           !source.contains("```"), !source.contains("~~~"),
            let kind = infer(source) {
             result.append(Self(kind: kind, source: source, original: source, codeIdentity: nil,
                                progressive: kind == .mermaid))

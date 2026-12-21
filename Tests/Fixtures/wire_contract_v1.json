@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "sessions_list": {
+    "sessions": [
+      {
+        "key": "antigravity:769a1150-ed3d-4e59-824b-58f839ebd08b",
+        "id": "769a1150-ed3d-4e59-824b-58f839ebd08b",
+        "short_id": "769a1150",
+        "corral_id": "antigravity:cz0nbb4k",
+        "runtime": "antigravity",
+        "title": "Contract Canonical Session",
+        "cwd": "/tmp/proj",
+        "live": true,
+        "hosted": true,
+        "status_tag": "✅已完成",
+        "completion_id": "antigravity:done:turn-1",
+        "size_kb": 400.0
+      }
+    ],
+    "aliases": {
+      "antigravity:deadbeef": "antigravity:769a1150-ed3d-4e59-824b-58f839ebd08b"
+    },
+    "version": "v2:1:1:1",
+    "unchanged": false,
+    "has_more": false,
+    "total": 1,
+    "revision": 42
+  },
+  "session_messages": {
+    "messages": [],
+    "version": 1,
+    "kind": "snapshot",
+    "oldest_seq": 0,
+    "newest_seq": 0,
+    "has_more": false,
+    "resume": "tail",
+    "generation": 1,
+    "live": true,
+    "attention": "none",
+    "model": "gemini-pro-orchestrator-neon",
+    "reasoning_level": null,
+    "model_catalog": {
+      "runtime": "antigravity",
+      "models": [
+        {
+          "id": "gemini-pro-orchestrator-neon",
+          "label": "Orchestrator (Neon)",
+          "efforts": []
+        },
+        {
+          "id": "gemini-4-neon",
+          "label": "Gemini 4 Neon",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default_effort": "medium"
+        }
+      ],
+      "current_model": "gemini-pro-orchestrator-neon",
+      "current_effort": null,
+      "can_switch_model": true,
+      "can_switch_effort": false
+    }
+  },
+  "model_push_event": {
+    "kind": "model",
+    "session": "antigravity:769a1150-ed3d-4e59-824b-58f839ebd08b",
+    "model": "gemini-pro-orchestrator-neon",
+    "reasoning_level": null,
+    "model_catalog": {
+      "runtime": "antigravity",
+      "models": [
+        {
+          "id": "gemini-pro-orchestrator-neon",
+          "label": "Orchestrator (Neon)",
+          "efforts": []
+        },
+        {
+          "id": "gemini-4-neon",
+          "label": "Gemini 4 Neon",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default_effort": "medium"
+        }
+      ],
+      "current_model": "gemini-pro-orchestrator-neon",
+      "current_effort": null,
+      "can_switch_model": true,
+      "can_switch_effort": false
+    }
+  }
+}

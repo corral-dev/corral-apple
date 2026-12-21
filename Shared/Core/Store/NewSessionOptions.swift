@@ -50,6 +50,130 @@ nonisolated struct RuntimeEntry: Codable, Identifiable, Sendable, Equatable {
 /// identity key with missing metadata still hides). Anything else — the five
 /// active assistants, unknown future ids, or a missing/empty runtime on a
 /// non-dormant key — stays visible (unknown-compatibility fallback).
+/// Client-side isolation registry for Coco personal-agent sessions so they never
+/// appear in Corral's coding-session sidebar, Smart groups, quick filters, or search
+/// — even when connected to an older daemon that does not yet filter `scope: "coco"`.
+nonisolated enum CocoSessionIsolation {
+    private static let defaultsKey = "corral.coco.isolatedSessionKeys"
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var cachedKeys: Set<String>? = nil
+
+    private static func loadLocked() -> Set<String> {
+        if let cached = cachedKeys { return cached }
+        var set = Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [])
+        // Include any per-host saved Coco session key for backward compatibility.
+        for (k, v) in UserDefaults.standard.dictionaryRepresentation() {
+            if k.hasPrefix("corral.coco.sessionKey."), let sk = v as? String, !sk.isEmpty {
+                set.insert(sk)
+            }
+        }
+        cachedKeys = set
+        return set
+    }
+
+    static func register(sessionKey: String) {
+        let trimmed = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        var set = loadLocked()
+        let inserted = set.insert(trimmed).inserted
+        cachedKeys = set
+        let snapshot = Array(set)
+        lock.unlock()
+        if inserted {
+            UserDefaults.standard.set(snapshot, forKey: defaultsKey)
+        }
+    }
+
+    private static let cocoLongMarker: [UInt8] = Array("/.local/state/corral/coco".utf8)
+    private static let cocoShortMarker: [UInt8] = Array("/.corral/coco".utf8)
+
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    /// Zero-allocation UTF-8 segment scan matching `/.local/state/corral/coco`
+    /// or `/.corral/coco` at the end of the path or followed by `/`.
+    private static func matchesCocoMarker(_ bytes: UnsafeBufferPointer<UInt8>, marker: [UInt8]) -> Bool {
+        let mLen = marker.count
+        let n = bytes.count
+        guard n >= mLen else { return false }
+        let lastStart = n - mLen
+        var i = 0
+        while i <= lastStart {
+            if bytes[i] == 0x2F { // '/'
+                var matched = true
+                for j in 1..<mLen where bytes[i + j] != marker[j] {
+                    matched = false
+                    break
+                }
+                if matched {
+                    let after = i + mLen
+                    if after == n || bytes[after] == 0x2F {
+                        return true
+                    }
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func isCocoUTF8(_ raw: String) -> Bool {
+        var copy = raw
+        if let matched = copy.withUTF8({ bytes -> Bool? in
+            var start = 0
+            var end = bytes.count
+            while start < end && isASCIIWhitespace(bytes[start]) { start += 1 }
+            while end > start && isASCIIWhitespace(bytes[end - 1]) { end -= 1 }
+            guard start < end else { return false }
+            // Defer to Foundation trimming only for non-ASCII leading/trailing bytes.
+            if bytes[start] >= 0x80 || bytes[end - 1] >= 0x80 {
+                return nil
+            }
+            while end - start > 1 && bytes[end - 1] == 0x2F { end -= 1 }
+            let slice = UnsafeBufferPointer(rebasing: bytes[start..<end])
+            return matchesCocoMarker(slice, marker: cocoLongMarker)
+                || matchesCocoMarker(slice, marker: cocoShortMarker)
+        }) {
+            return matched
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var fallback = trimmed
+        return fallback.withUTF8 { bytes -> Bool in
+            var end = bytes.count
+            while end > 1 && bytes[end - 1] == 0x2F { end -= 1 }
+            let slice = UnsafeBufferPointer(rebasing: bytes[0..<end])
+            return matchesCocoMarker(slice, marker: cocoLongMarker)
+                || matchesCocoMarker(slice, marker: cocoShortMarker)
+        }
+    }
+
+    static func isCocoCwd(_ cwd: String?) -> Bool {
+        guard let raw = cwd, !raw.isEmpty else { return false }
+        return isCocoUTF8(raw)
+    }
+
+    static func isIsolated(key: String, cwd: String? = nil, scope: String? = nil) -> Bool {
+        if let scope, scope.caseInsensitiveCompare("coco") == .orderedSame {
+            return true
+        }
+        if isCocoCwd(cwd) {
+            return true
+        }
+        guard !key.isEmpty else { return false }
+        lock.lock()
+        let set = loadLocked()
+        lock.unlock()
+        return set.contains(key)
+    }
+
+    static func isIsolated(_ session: SessionSummary) -> Bool {
+        isIsolated(key: session.key, cwd: session.cwd, scope: session.scope)
+    }
+}
+
 nonisolated enum ActiveRuntimeVisibility {
     /// Dormant ids per the root AGENTS 运行时支持 policy (compat preserved,
     /// no maintenance, no UI entrypoint).
@@ -67,14 +191,17 @@ nonisolated enum ActiveRuntimeVisibility {
     }
     static func isListVisible(_ session: SessionSummary) -> Bool {
         !isDormant(runtime: session.runtime, key: session.key)
+            && !CocoSessionIsolation.isIsolated(session)
     }
 
     static func isListVisible(_ session: SessionSummary, installedIDs: Set<String>?) -> Bool {
-        isListVisible(runtime: session.runtime, key: session.key, installedIDs: installedIDs)
+        guard !CocoSessionIsolation.isIsolated(session) else { return false }
+        return isListVisible(runtime: session.runtime, key: session.key, installedIDs: installedIDs)
     }
 
     static func isListVisible(runtime: String?, key: String, installedIDs: Set<String>?) -> Bool {
         guard !isDormant(runtime: runtime, key: key) else { return false }
+        guard !CocoSessionIsolation.isIsolated(key: key) else { return false }
         guard let installedIDs else { return true }
         let prefix = key.split(separator: ":", maxSplits: 1).first.map(String.init)
         let value = runtime.flatMap { $0.isEmpty ? nil : $0 } ?? prefix

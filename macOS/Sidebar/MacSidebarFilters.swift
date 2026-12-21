@@ -81,7 +81,6 @@ struct MacSidebarFilters: View {
 
     var body: some View {
         let activeRuntimes = SessionListFiltering.visibleRuntimes(hostRuntimes: hostRuntimes)
-        let quickCountText = quickFilter.count(sessions: sessions).formatted()
         VStack(alignment: .leading, spacing: 6 * interfaceScale) {
             MacAdaptiveFilterScrollView(
                 dividerIndex: 1,
@@ -107,6 +106,7 @@ struct MacSidebarFilters: View {
                     .accessibilityLabel(Text("sessions.filter.smart"))
                     .accessibilityIdentifier("corral.filter.smart")
                 } else {
+                    let quickCountText = quickFilter.count(sessions: sessions).formatted()
                     MacQuickFilterButton(selected: quickFilter != .all, sidebar: true) {
                         Text(LocalizedStringKey(quickFilter.titleKey))
                         Text(verbatim: quickCountText).monospacedDigit().opacity(0.75)
@@ -145,8 +145,10 @@ struct MacSidebarFilters: View {
             .accessibilityLabel(Text("sessions.filter.runtime"))
 
             MacSidebarProjectFlowLayout(
+                maxRows: Self.projectMaxRows,
                 horizontalSpacing: 2 * interfaceScale,
-                verticalSpacing: 4 * interfaceScale
+                verticalSpacing: 4 * interfaceScale,
+                minCompressedChipWidth: 64 * interfaceScale
             ) {
                 ForEach(visibleProjectOptions, id: \.path) { option in
                     projectButton(option)
@@ -167,11 +169,13 @@ struct MacSidebarFilters: View {
                     )
                 }
             }
+            .clipped()
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 MacSidebarProjectFitLayout(
                     maxRows: Self.projectMaxRows,
-                    horizontalSpacing: 2 * interfaceScale
+                    horizontalSpacing: 2 * interfaceScale,
+                    minCompressedChipWidth: 64 * interfaceScale
                 ) {
                     ForEach(projectRowOptions, id: \.path) { option in
                         projectButton(option)
@@ -265,7 +269,7 @@ struct MacSidebarFilters: View {
 
     private func projectButton(_ option: SessionProjectOption) -> some View {
         let selected = option.path.isEmpty ? projects.contains(.noProject) : projects.contains(.project(path: option.path))
-        return MacQuickFilterButton(selected: selected, sidebar: true) {
+        return MacQuickFilterButton(selected: selected, sidebar: true, compressible: true) {
             Group {
                 if option.path.isEmpty { Text("sessions.filter.project.none") }
                 else if option.label == "~" { Text("sessions.project.home") }
@@ -334,11 +338,11 @@ struct MacSidebarFilters: View {
 struct MacQuickFilterButton<Content: View>: View {
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.interfaceScale) private var interfaceScale
-    @State private var labelContentWidth: CGFloat = 0
     @State private var usesCapsuleShape = true
     let selected: Bool
     var sidebar = false
     var flexibleWidth = false
+    var compressible = false
     var labelWidth: CGFloat? = nil
     @ViewBuilder let content: () -> Content
     let action: () -> Void
@@ -360,9 +364,6 @@ struct MacQuickFilterButton<Content: View>: View {
         .buttonBorderShape(flexibleWidth && !usesCapsuleShape ? .circle : .capsule)
         .controlSize(.small)
         .tint(Palette.accent)
-        // A borderless native button has less intrinsic padding. Reserve the
-        // bordered button's footprint so a selection never shifts its peers.
-        .frame(width: flexibleWidth ? nil : reservedSidebarWidth)
         .frame(maxWidth: flexibleWidth ? .infinity : nil)
         .background {
             if isFlexible {
@@ -384,14 +385,6 @@ struct MacQuickFilterButton<Content: View>: View {
         #endif
     }
 
-    private var reservedSidebarWidth: CGFloat? {
-        guard sidebar else { return nil }
-        let contentWidth = labelWidth.map { $0 * interfaceScale } ?? labelContentWidth
-        guard contentWidth > 0 else { return nil }
-        // `.controlSize(.small)` capsule bezel adds ~20 pt independent of interfaceScale.
-        return contentWidth + 20
-    }
-
     /// On the accent fill the on-accent colour; on the muted inactive fill primary.
     private var labelColor: Color {
         guard selected else { return .secondary }
@@ -402,8 +395,7 @@ struct MacQuickFilterButton<Content: View>: View {
     }
 
     private var button: some View {
-        let needsLabelWidth = sidebar && labelWidth == nil && !flexibleWidth
-        return Button(action: action) {
+        Button(action: action) {
             HStack(spacing: flexibleWidth ? 0 : (sidebar ? 3 : Space.xs)) { content() }
                 .frame(
                     minWidth: flexibleWidth ? nil : labelWidth.map { $0 * interfaceScale },
@@ -414,20 +406,12 @@ struct MacQuickFilterButton<Content: View>: View {
                     : .callout.weight(selected ? .semibold : .medium))
                 .foregroundStyle(labelColor)
                 .lineLimit(1)
-                .fixedSize(horizontal: !flexibleWidth, vertical: false)
+                // `.controlSize(.small)` capsule bezel adds ~20 pt (10 pt/side) independent of
+                // interfaceScale; mirror it synchronously on `.borderless` buttons so pass 1
+                // matches selected width with zero 2-frame jump.
+                .padding(.horizontal, sidebar && !flexibleWidth && !selected ? 10 : 0)
+                .fixedSize(horizontal: !flexibleWidth && !compressible, vertical: false)
                 .contentShape(Rectangle())
-                .background {
-                    if needsLabelWidth {
-                        Color.clear
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                                if width > 0, abs(labelContentWidth - width) > 0.5 {
-                                    labelContentWidth = width
-                                }
-                            }
-                    }
-                }
         }
     }
 }
@@ -635,86 +619,62 @@ struct MacProjectFilterPopover: View {
     }
 }
 
-/// Wrapping flow layout for the Mac sidebar 2-row project quick-filter pills
-/// and trailing More/summary button.
-private struct MacSidebarProjectFlowLayout: Layout {
-    var horizontalSpacing: CGFloat
-    var verticalSpacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrangement(width: proposal.width, subviews: subviews).size
+/// Pure packing planner shared by `MacSidebarProjectFlowLayout` and
+/// `MacSidebarProjectFitLayout` so row wrapping, gentle long-chip compression,
+/// and anti-orphan guarantees stay strictly identical across measurement and placement.
+nonisolated struct MacSidebarProjectPacking: Sendable {
+    struct Item: Equatable, Sendable {
+        let index: Int
+        let width: CGFloat
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = arrangement(width: bounds.width, subviews: subviews)
-        for (subview, frame) in zip(subviews, layout.frames) {
-            subview.place(
-                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(frame.size)
-            )
+    struct Plan: Equatable, Sendable {
+        let rows: [[Item]]
+        let fittedCount: Int
+        let moreWidth: CGFloat
+    }
+
+    static func plan(
+        chipWidths: [CGFloat],
+        moreWidth: CGFloat,
+        availableWidth: CGFloat,
+        maxRows: Int,
+        horizontalSpacing: CGFloat,
+        minCompressedChipWidth: CGFloat
+    ) -> Plan {
+        let available = max(0, availableWidth)
+        let clampedMore = min(max(0, moreWidth), available)
+        let spacing = max(0, horizontalSpacing)
+        let maxR = max(1, maxRows)
+        let minChip = max(0, minCompressedChipWidth)
+        let lastRowLimit = max(0, available - clampedMore - spacing)
+
+        guard !chipWidths.isEmpty else {
+            return Plan(rows: [[]], fittedCount: 0, moreWidth: clampedMore)
         }
-    }
 
-    private func arrangement(width: CGFloat?, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
-        let idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let naturalWidth = idealSizes.reduce(0) { $0 + $1.width }
-            + CGFloat(max(0, subviews.count - 1)) * horizontalSpacing
-        let available = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? naturalWidth
-        var frames: [CGRect] = []
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        let lastIndex = subviews.count - 1
-        for (index, (subview, ideal)) in zip(subviews, idealSizes).enumerated() {
-            let size = subview.sizeThatFits(ProposedViewSize(width: min(ideal.width, available), height: nil))
-            if x > 0 && x + size.width > available + 0.5 {
-                x = 0
-                y += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            let placedX = index == lastIndex ? max(x, available - size.width) : x
-            frames.append(CGRect(x: placedX, y: y, width: size.width, height: size.height))
-            x = placedX + size.width + horizontalSpacing
-            rowHeight = max(rowHeight, size.height)
-        }
-        return (CGSize(width: available, height: y + rowHeight), frames)
-    }
-}
+        // Pass 1: greedy strict-prefix packing across up to `maxR` rows.
+        var rows: [[Item]] = [[]]
+        var used: [CGFloat] = [0]
 
-/// Hidden measurement layout that counts how many candidate project pills fit
-/// across `maxRows` rows alongside the trailing More pill using real SwiftUI sizes.
-private struct MacSidebarProjectFitLayout: Layout {
-    var maxRows: Int
-    var horizontalSpacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        CGSize(width: proposal.width ?? 0, height: 1)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count >= 2 else { return }
-        let candidateCount = subviews.count - 2
-        let moreWidth = subviews[candidateCount].sizeThatFits(.unspecified).width
-        let available = max(0, bounds.width)
-        var fitted = 0
-        var row = 0
-        var x: CGFloat = 0
-        let lastRowLimit = max(0, available - moreWidth - horizontalSpacing)
-
-        for index in 0..<candidateCount {
-            let chipWidth = min(subviews[index].sizeThatFits(.unspecified).width, available)
-            let rowLimit = row == maxRows - 1 ? lastRowLimit : available
-            let nextX = x == 0 ? chipWidth : x + horizontalSpacing + chipWidth
-            if nextX <= rowLimit + 0.5 {
-                fitted += 1
-                x = nextX
-            } else if row + 1 < maxRows {
-                row += 1
-                let nextRowLimit = row == maxRows - 1 ? lastRowLimit : available
-                if chipWidth <= nextRowLimit + 0.5 {
-                    fitted += 1
-                    x = chipWidth
+        for (index, rawWidth) in chipWidths.enumerated() {
+            let width = min(max(0, rawWidth), available)
+            let rowIndex = rows.count - 1
+            let rowLimit = rowIndex == maxR - 1 ? lastRowLimit : available
+            let nextUsed = rows[rowIndex].isEmpty ? width : used[rowIndex] + spacing + width
+            if nextUsed <= rowLimit + 0.5 {
+                rows[rowIndex].append(Item(index: index, width: width))
+                used[rowIndex] = nextUsed
+            } else if rowIndex + 1 < maxR {
+                let nextRowIsLast = rowIndex + 1 == maxR - 1
+                let nextLimit = nextRowIsLast ? lastRowLimit : available
+                if width <= nextLimit + 0.5 {
+                    rows.append([Item(index: index, width: width)])
+                    used.append(width)
+                } else if nextRowIsLast && nextLimit >= minChip {
+                    rows.append([Item(index: index, width: nextLimit)])
+                    used.append(nextLimit)
+                    break
                 } else {
                     break
                 }
@@ -723,13 +683,184 @@ private struct MacSidebarProjectFitLayout: Layout {
             }
         }
 
+        if rows[0].isEmpty, lastRowLimit >= minChip {
+            let clamped = min(max(0, chipWidths[0]), lastRowLimit)
+            rows[0].append(Item(index: 0, width: clamped))
+            used[0] = clamped
+        }
+
+        // Pass 2: anti-orphan guarantee when fewer than `maxR` rows were filled
+        // and the trailing `More`/summary button would otherwise wrap alone.
+        let lastIdx = rows.count - 1
+        if rows.count < maxR, !rows[lastIdx].isEmpty, used[lastIdx] + spacing + clampedMore > available + 0.5 {
+            let overflow = (used[lastIdx] + spacing + clampedMore) - available
+            let totalSlack = rows[lastIdx].reduce(CGFloat(0)) { $0 + max(0, $1.width - minChip) }
+
+            if totalSlack + 0.5 >= overflow {
+                // Sub-step 2a: water-filling compression trims only the widest chips
+                // so short chips stay untouched and everything sits on one clean row.
+                var remaining = overflow
+                var rowItems = rows[lastIdx]
+                while remaining > 0.01 {
+                    let eligible = rowItems.indices.filter { rowItems[$0].width > minChip + 0.01 }
+                    guard !eligible.isEmpty else { break }
+                    let maxW = eligible.map { rowItems[$0].width }.max() ?? minChip
+                    let tied = eligible.filter { abs(rowItems[$0].width - maxW) <= 0.01 }
+                    let secondW = eligible
+                        .map { rowItems[$0].width }
+                        .filter { $0 < maxW - 0.01 }
+                        .max() ?? minChip
+                    let targetFloor = max(secondW, minChip)
+                    let step = min(maxW - targetFloor, remaining / CGFloat(tied.count))
+                    guard step > 0.0001 else { break }
+                    for i in tied {
+                        rowItems[i] = Item(index: rowItems[i].index, width: max(minChip, rowItems[i].width - step))
+                    }
+                    remaining -= step * CGFloat(tied.count)
+                }
+                rows[lastIdx] = rowItems
+            } else if rows[lastIdx].count >= 2 {
+                // Sub-step 2b: insufficient slack among short chips; pull the last chip
+                // onto the next row so `More` always has a companion.
+                let moved = rows[lastIdx].removeLast()
+                let clampedWidth = lastRowLimit >= minChip ? min(moved.width, lastRowLimit) : moved.width
+                rows.append([Item(index: moved.index, width: clampedWidth)])
+            } else if rows[lastIdx].count == 1, lastRowLimit >= 40 {
+                let only = rows[lastIdx][0]
+                rows[lastIdx][0] = Item(index: only.index, width: min(only.width, lastRowLimit))
+            }
+        }
+
+        let fittedCount = rows.reduce(0) { $0 + $1.count }
+        return Plan(rows: rows, fittedCount: fittedCount, moreWidth: clampedMore)
+    }
+}
+
+/// Wrapping flow layout for the Mac sidebar 2-row project quick-filter pills
+/// and trailing More/summary button.
+private struct MacSidebarProjectFlowLayout: Layout {
+    var maxRows: Int
+    var horizontalSpacing: CGFloat
+    var verticalSpacing: CGFloat
+    var minCompressedChipWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrangement(width: proposal.width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = arrangement(width: bounds.width, subviews: subviews)
+        let offBounds = CGPoint(x: bounds.maxX + 1000, y: bounds.maxY + 1000)
+        for (index, subview) in subviews.enumerated() {
+            if let frame = layout.frames[index] {
+                subview.place(
+                    at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(frame.size)
+                )
+            } else {
+                subview.place(at: offBounds, anchor: .topLeading, proposal: .zero)
+            }
+        }
+    }
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> (size: CGSize, frames: [CGRect?]) {
+        guard !subviews.isEmpty else { return (.zero, []) }
+        let moreIndex = subviews.count - 1
+        let chipCount = moreIndex
+        let chipIdealWidths = (0..<chipCount).map { subviews[$0].sizeThatFits(.unspecified).width }
+        let moreIdealSize = subviews[moreIndex].sizeThatFits(.unspecified)
+
+        guard let rawWidth = width, rawWidth.isFinite else {
+            let naturalWidth = chipIdealWidths.reduce(0, +)
+                + moreIdealSize.width
+                + CGFloat(max(0, subviews.count - 1)) * horizontalSpacing
+            var frames: [CGRect?] = Array(repeating: nil, count: subviews.count)
+            var x: CGFloat = 0
+            var maxH: CGFloat = moreIdealSize.height
+            for i in 0..<chipCount {
+                let sz = subviews[i].sizeThatFits(ProposedViewSize(width: chipIdealWidths[i], height: nil))
+                frames[i] = CGRect(x: x, y: 0, width: sz.width, height: sz.height)
+                x += sz.width + horizontalSpacing
+                maxH = max(maxH, sz.height)
+            }
+            frames[moreIndex] = CGRect(x: x, y: 0, width: moreIdealSize.width, height: moreIdealSize.height)
+            return (CGSize(width: naturalWidth, height: maxH), frames)
+        }
+
+        let available = max(0, rawWidth)
+        let plan = MacSidebarProjectPacking.plan(
+            chipWidths: chipIdealWidths,
+            moreWidth: moreIdealSize.width,
+            availableWidth: available,
+            maxRows: maxRows,
+            horizontalSpacing: horizontalSpacing,
+            minCompressedChipWidth: minCompressedChipWidth
+        )
+
+        var frames: [CGRect?] = Array(repeating: nil, count: subviews.count)
+        var y: CGFloat = 0
+        var lastRowUsed: CGFloat = 0
+        var totalHeight: CGFloat = 0
+
+        for (rowIdx, row) in plan.rows.enumerated() {
+            var x: CGFloat = 0
+            var rowHeight: CGFloat = 0
+            let isLastRow = rowIdx == plan.rows.count - 1
+            for item in row {
+                let size = subviews[item.index].sizeThatFits(ProposedViewSize(width: item.width, height: nil))
+                frames[item.index] = CGRect(x: x, y: y, width: item.width, height: size.height)
+                x += item.width + horizontalSpacing
+                rowHeight = max(rowHeight, size.height)
+            }
+            if isLastRow {
+                lastRowUsed = row.isEmpty ? 0 : x - horizontalSpacing
+                let moreW = plan.moreWidth
+                let moreX = max(lastRowUsed > 0 ? lastRowUsed + horizontalSpacing : 0, available - moreW)
+                frames[moreIndex] = CGRect(x: moreX, y: y, width: moreW, height: moreIdealSize.height)
+                rowHeight = max(rowHeight, moreIdealSize.height)
+            }
+            totalHeight = y + rowHeight
+            y += rowHeight + verticalSpacing
+        }
+
+        return (CGSize(width: available, height: totalHeight), frames)
+    }
+}
+
+/// Hidden measurement layout that counts how many candidate project pills fit
+/// across `maxRows` rows alongside the trailing More pill using the exact same
+/// `MacSidebarProjectPacking` planner as `MacSidebarProjectFlowLayout`.
+private struct MacSidebarProjectFitLayout: Layout {
+    var maxRows: Int
+    var horizontalSpacing: CGFloat
+    var minCompressedChipWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 0, height: 1)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 2 else { return }
+        let candidateCount = subviews.count - 2
+        let chipWidths = (0..<candidateCount).map { subviews[$0].sizeThatFits(.unspecified).width }
+        let moreWidth = subviews[candidateCount].sizeThatFits(.unspecified).width
+        let plan = MacSidebarProjectPacking.plan(
+            chipWidths: chipWidths,
+            moreWidth: moreWidth,
+            availableWidth: bounds.width,
+            maxRows: maxRows,
+            horizontalSpacing: horizontalSpacing,
+            minCompressedChipWidth: minCompressedChipWidth
+        )
+
         for index in 0...candidateCount {
             subviews[index].place(at: bounds.origin, anchor: .topLeading, proposal: .zero)
         }
         subviews[candidateCount + 1].place(
             at: bounds.origin,
             anchor: .topLeading,
-            proposal: ProposedViewSize(width: CGFloat(fitted), height: 1)
+            proposal: ProposedViewSize(width: CGFloat(plan.fittedCount), height: 1)
         )
     }
 }

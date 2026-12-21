@@ -8,12 +8,13 @@ nonisolated enum SessionNotificationKind: String, Codable, Sendable {
     case aborted
     case transient
     case quotaRecovered = "quota_recovered"
+    case cocoProactive = "coco_proactive"
 
     @MainActor func identity(hostID: String, session: SessionSummary) -> String? {
-        if self != .quotaRecovered {
+        if self != .quotaRecovered && self != .cocoProactive {
             guard ActiveRuntimeVisibility.isListVisible(session) else { return nil }
         }
-        if (self == .completed || self == .quotaRecovered) && session.completionID.isEmpty {
+        if (self == .completed || self == .quotaRecovered || self == .cocoProactive) && session.completionID.isEmpty {
             return nil
         }
         let anchor = self == .waiting || session.completionID.isEmpty

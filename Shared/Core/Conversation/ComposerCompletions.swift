@@ -178,7 +178,32 @@ nonisolated struct ComposerModelParts: Sendable, Equatable {
 
 nonisolated enum ComposerModelFormatter {
     /// Structured parts so UI can style model and reasoning effort cleanly without dropping effort on iPhone.
-    static func parts(model: String?, reasoningLevel: String?) -> ComposerModelParts? {
+    /// When a runtime `catalog` is provided, prefer the catalog's canonical label and suppress
+    /// effort for models whose catalog entry declares no effort levels (e.g. `Orchestrator (Neon)`).
+    static func parts(
+        model: String?,
+        reasoningLevel: String?,
+        catalog: SessionModelsResponse? = nil
+    ) -> ComposerModelParts? {
+        if let catalog, let matched = catalog.matchingModelAndEffort(model) {
+            let option = matched.model
+            let displayModel = shortenModel(option.label)
+            let rawEffort = reasoningLevel ?? matched.effort
+            let effortKey = rawEffort.flatMap(normalizedEffortKey)
+            let allowedEffort: String?
+            if option.efforts.isEmpty {
+                allowedEffort = nil
+            } else if let effortKey,
+                      option.efforts.contains(where: { $0.caseInsensitiveCompare(effortKey) == .orderedSame }) {
+                allowedEffort = formatEffort(effortKey)
+            } else {
+                allowedEffort = nil
+            }
+            if let allowedEffort, !displayModel.localizedCaseInsensitiveContains(allowedEffort) {
+                return ComposerModelParts(model: displayModel, effort: allowedEffort)
+            }
+            return ComposerModelParts(model: displayModel, effort: nil)
+        }
         var cleanedModel = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var embeddedEffort: String?
         // Always strip an effort embedded in the model string (`Gemini 4 Neon Medium`,
@@ -251,8 +276,12 @@ nonisolated enum ComposerModelFormatter {
     }
 
     /// Format model + reasoning effort identically on macOS and iPhone (never drops effort).
-    static func displayText(model: String?, reasoningLevel: String?) -> String? {
-        guard let p = parts(model: model, reasoningLevel: reasoningLevel) else { return nil }
+    static func displayText(
+        model: String?,
+        reasoningLevel: String?,
+        catalog: SessionModelsResponse? = nil
+    ) -> String? {
+        guard let p = parts(model: model, reasoningLevel: reasoningLevel, catalog: catalog) else { return nil }
         if let effort = p.effort {
             return "\(p.model) · \(effort)"
         }
@@ -555,6 +584,16 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
             requiresIdle: requiresIdle, models: models, efforts: availableEfforts
         )
     }
+
+    /// Runtime-reusable template: options and capabilities without any session's
+    /// observed or desired selection.
+    func strippedSelection() -> SessionModelsResponse {
+        SessionModelsResponse(
+            currentModel: nil, currentEffort: nil,
+            canSwitchModel: canSwitchModel, canSwitchEffort: canSwitchEffort,
+            requiresIdle: requiresIdle, models: models, efforts: efforts
+        )
+    }
 }
 
 nonisolated struct SessionSetModelResponse: Codable, Sendable, Equatable {
@@ -640,7 +679,9 @@ final class ModelPreferenceStore {
               let decoded = try? JSONDecoder().decode([String: SessionModelsResponse].self, from: data) else {
             return
         }
-        catalogs = decoded
+        let sanitized = decoded.mapValues { $0.strippedSelection() }
+        catalogs = sanitized
+        if sanitized != decoded { persistCatalogs() }
     }
 
     private func ensurePendingLoaded() {
@@ -670,14 +711,15 @@ final class ModelPreferenceStore {
     func loadCatalog(hostID: String, runtime: String) -> SessionModelsResponse? {
         ensureCatalogsLoaded()
         guard let key = catalogKey(hostID: hostID, runtime: runtime) else { return nil }
-        return catalogs[key]
+        return catalogs[key]?.strippedSelection()
     }
 
     func saveCatalog(_ catalog: SessionModelsResponse, hostID: String, runtime: String) {
         guard !catalog.models.isEmpty, let key = catalogKey(hostID: hostID, runtime: runtime) else { return }
         ensureCatalogsLoaded()
-        guard catalogs[key] != catalog else { return }
-        catalogs[key] = catalog
+        let template = catalog.strippedSelection()
+        guard catalogs[key] != template else { return }
+        catalogs[key] = template
         persistCatalogs()
     }
 
@@ -697,8 +739,8 @@ final class ModelPreferenceStore {
         guard let key = sessionStorageKey(hostID: hostID, sessionKey: sessionKey) else { return nil }
         ensurePendingLoaded()
         let prev = pendingSwitches[key]
-        let nextModel = model?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? prev?.model
-        let nextEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? prev?.effort
+        let nextModel = model?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let nextEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let entry = PendingModelSwitch(
             model: nextModel,
             effort: nextEffort,

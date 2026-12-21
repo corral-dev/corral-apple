@@ -43,23 +43,10 @@ EOF
 }
 
 generate_project() {
-  local spec="${XCODEGEN_SPEC:-}"
-  local staged_pro=0
-  local pro_overlay="$HOME/.config/corral/release/apple-pro/project.pro.yml"
-  if [[ -z "$spec" ]]; then
-    if [[ -f "project.pro.yml" ]]; then
-      spec="project.pro.yml"
-    elif [[ -z "${CORRAL_OPEN_SOURCE_ONLY:-}" && -f "$pro_overlay" ]]; then
-      cp "$pro_overlay" "project.pro.yml"
-      staged_pro=1
-      spec="project.pro.yml"
-    else
-      spec="project.yml"
-    fi
-  fi
-  xcodegen generate --spec "$spec"
-  if [[ "$staged_pro" -eq 1 ]]; then
-    rm -f "project.pro.yml"
+  if [[ -n "${XCODEGEN_SPEC:-}" ]]; then
+    xcodegen generate --spec "$XCODEGEN_SPEC"
+  else
+    "$ROOT/scripts/generate_xcodeproj.sh"
   fi
 }
 
@@ -142,6 +129,12 @@ build_app() {
   xcodebuild -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
     -derivedDataPath "$DERIVED_DATA" -configuration "$CONFIGURATION" -skipPackagePluginValidation \
     ${extra[@]+"${extra[@]}"} build "$@"
+  local app_platform_dir="iphoneos"
+  if is_simulator_destination; then
+    app_platform_dir="iphonesimulator"
+  fi
+  "$ROOT/scripts/generate_xcodeproj.sh" --verify-app \
+    "${DERIVED_DATA}/Build/Products/${CONFIGURATION}-${app_platform_dir}/Corral.app"
 }
 
 run_app() {

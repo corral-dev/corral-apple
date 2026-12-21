@@ -26,6 +26,7 @@ struct SessionSplitContext {
     var showSettings: () -> Void
     var showPairing: () -> Void
     var showQuotas: () -> Void
+    var showCoco: () -> Void = {}
     /// Bumped by the empty detail column's New Session action.
     var newSessionRequest: Int
     /// Bumped when a notification tap arrives so list-owned sheets and search dismiss.
@@ -196,6 +197,7 @@ struct SessionListView: View {
                 fulltextResults
             } else {
             let sections = visibleSections
+            let structure = structureSignature(for: sections)
             Group {
                 switch SessionListPlaceholderPolicy.resolve(
                 sectionsEmpty: sections.isEmpty,
@@ -216,6 +218,13 @@ struct SessionListView: View {
                                 .listRowBackground(listBackground)
                         }
                     }
+                    Section {
+                        CocoPinnedRow(hostID: host.hostID) {
+                            split.showCoco()
+                        }
+                        .listRowBackground(listBackground)
+                    }
+                    .listSectionSeparator(.hidden, edges: .top)
                     ForEach(sections) { section in
                         let expanded = isSectionExpanded(section, in: sections)
                         let displaySessions = visibleSessions(for: section)
@@ -291,6 +300,10 @@ struct SessionListView: View {
                 .listSectionSpacing(isSmartModeActive ? Space.md : Space.sm)
                 .environment(\.defaultMinListHeaderHeight, SessionListLayout.sectionHeaderHeight)
                 .scrollDismissesKeyboard(.interactively)
+                .sessionListStructureAnimation(
+                    signature: structure,
+                    context: structureAnimationContext
+                )
                 .refreshable {
                     await refreshSessions(showLoading: false)
                 }
@@ -897,6 +910,9 @@ struct SessionListView: View {
                     default: false
                     }
                 },
+                isStagingSection: { section in
+                    if case .smartStagingNew = section { true } else { false }
+                },
                 sectionLastActive: { $0.sessions.map(\.mtime).max() ?? 0 },
                 items: \.sessions,
                 itemKey: \.key,
@@ -907,6 +923,8 @@ struct SessionListView: View {
                         .smartGroup(id: id, name: name, desc: desc, sessions: sessions)
                     case .smartFallback:
                         .smartFallback(sessions)
+                    case .smartStagingNew:
+                        .smartStagingNew(sessions)
                     default:
                         section
                     }
@@ -918,6 +936,34 @@ struct SessionListView: View {
             runtimes: runtimeFilter,
             projects: projectFilter
         )
+    }
+
+    private var structureAnimationContext: String {
+        let mode = isSmartModeActive ? "smart" : "date"
+        let snapshot = isSmartModeActive && smartListFeed?.snapshot != nil ? "ready" : "pending"
+        return "\(host.hostID)|\(mode)|\(snapshot)"
+    }
+
+    /// Stable ordered identities of visible sections and rows. Content-only
+    /// updates (title, preview, time, status, count) leave this unchanged.
+    private func structureSignature(for sections: [SessionListStore.Section]) -> SessionListStructureSignature {
+        SessionListStructureSignature(sections: sections.map { section in
+            let expanded = isSectionExpanded(section, in: sections)
+            guard expanded else {
+                return SessionListStructureSignature.Section(id: section.id, rowIDs: [])
+            }
+            let displaySessions = visibleSessions(for: section)
+            let hiddenCount = section.sessions.count - displaySessions.count
+            let isShowingAll = expandedSmartGroupFullIDs.contains(section.id)
+            var rowIDs = displaySessions.map(\.key)
+            if case .smartGroup = section,
+               section.sessions.count > Self.smartGroupPreviewLimit,
+               !hasActiveScope,
+               (hiddenCount > 0 || isShowingAll) {
+                rowIDs.append("control:\(section.id)")
+            }
+            return SessionListStructureSignature.Section(id: section.id, rowIDs: rowIDs)
+        })
     }
 
     /// Unfiltered host window backing the project choices, so text search

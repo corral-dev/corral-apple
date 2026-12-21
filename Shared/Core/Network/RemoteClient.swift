@@ -273,7 +273,12 @@ final class RemoteClient: NSObject {
 
     /// 并发抢答连接：局域网与中继同时发起，先成功者胜出。
     /// `bonjourHints` 只追加为 direct 候选（见 `LanDiscovery`），默认空保持兼容。
-    func connect(host: HostInfo, includeLocal: Bool = true, bonjourHints: [String] = []) async throws {
+    func connect(
+        host: HostInfo,
+        includeLocal: Bool = true,
+        bonjourHints: [String] = [],
+        forPairing: Bool = false
+    ) async throws {
         reconnectTask?.cancel()
         reconnectTask = nil
         reconnectHost = host
@@ -283,7 +288,7 @@ final class RemoteClient: NSObject {
         consecutiveHandshakeRejections = 0
         candidateRound = 0
         allowReconnect = true
-        try await raceConnect(host: host, includeLocal: includeLocal)
+        try await raceConnect(host: host, includeLocal: includeLocal, forPairing: forPairing)
     }
 
     /// 当前这轮抢答会用的候选（静态 hints → Bonjour → 中继）。
@@ -338,9 +343,11 @@ final class RemoteClient: NSObject {
     }
 
     /// 抢答主体；重连任务也会调用——不取消 `reconnectTask`，避免把自己掐死。
-    func raceConnect(host: HostInfo, includeLocal: Bool) async throws {
+    func raceConnect(host: HostInfo, includeLocal: Bool, forPairing: Bool = false) async throws {
         reconnectHost = host
-        refreshReconnectHostFromStore()
+        if !forPairing {
+            refreshReconnectHostFromStore()
+        }
         let raceHost = reconnectHost ?? host
         guard let publicKey = raceHost.publicKeyData else {
             throw ConnectionError.handshakeFailed("开发机公钥无效")
@@ -382,7 +389,9 @@ final class RemoteClient: NSObject {
         diagnose(.raceStarted)
         let deviceKey = devicePrivateKey
         let pqSeed = deviceMLDSA65Seed
-        let hostPQPK = raceHost.pqPublicKeyData
+        // Re-pairing against an already-stored host must establish a v2 channel first so `pair`
+        // can pin the device's ML-DSA-65 public key; the server fail-closed rejects v3 before pinning.
+        let hostPQPK = forPairing ? nil : raceHost.pqPublicKeyData
         let discoveryHost = allowBonjourDiscovery ? raceHost : nil
         let discover = addressDiscovery
         let race = Task.detached(priority: .userInitiated) {

@@ -46,3 +46,6 @@ fp:2d3e4f767d5f699e
 # IOSLayoutInspection commit (replaced with /fixture/Corral in follow-up).
 fp:0bb15bd8f9c50c95
 fp:ba46b16fec991483
+
+# Test fixture verifying API-key rejection in test_native_context.py
+fp:3465bb3ef8bd409a

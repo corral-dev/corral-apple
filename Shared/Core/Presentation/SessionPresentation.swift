@@ -284,15 +284,18 @@ enum SessionPresentation {
         private var hostID: String?
         private var groupOrder = FirstSeenOrder()
         private var memberOrder = FirstSeenOrder()
+        private var stagingOrder = FirstSeenOrder()
 
         func reset(for hostID: String? = nil) {
             self.hostID = hostID
             groupOrder = FirstSeenOrder()
             memberOrder = FirstSeenOrder()
+            stagingOrder = FirstSeenOrder()
         }
 
         func migrate(from oldKey: String, to newKey: String) {
             memberOrder.migrate(from: oldKey, to: newKey)
+            stagingOrder.migrate(from: oldKey, to: newKey)
         }
 
         func stabilize<Section, Item>(
@@ -302,6 +305,7 @@ enum SessionPresentation {
             resolveKey: (String) -> String = { $0 },
             sectionID: (Section) -> String,
             isMovableGroup: (Section) -> Bool,
+            isStagingSection: (Section) -> Bool = { _ in false },
             sectionLastActive: (Section) -> Double,
             items: (Section) -> [Item],
             itemKey: (Item) -> String,
@@ -314,9 +318,10 @@ enum SessionPresentation {
             // Do not seed fallback-only cold-start rows before the first real snapshot arrives.
             guard hasSnapshot else { return sections }
 
-            // Reconcile any provisional keys already stored in memberOrder whose alias now points
-            // to a canonical key, even when incoming items only carry the canonical key.
+            // Reconcile any provisional keys already stored in memberOrder / stagingOrder whose alias
+            // now points to a canonical key, even when incoming items only carry the canonical key.
             memberOrder.reconcileAliases(resolveKey: resolveKey)
+            stagingOrder.reconcileAliases(resolveKey: resolveKey)
 
             let seedGroups = groupOrder.isEmpty
             let seedMembers = memberOrder.isEmpty
@@ -340,6 +345,32 @@ enum SessionPresentation {
                         let rk = resolveKey(itemKey(rhs.element))
                         let lr = memberOrder.rank[lk] ?? Int.max
                         let rr = memberOrder.rank[rk] ?? Int.max
+                        if lr != rr { return lr < rr }
+                        return lhs.offset < rhs.offset
+                    }.map(\.element)
+                } else if isStagingSection(section) {
+                    // Fixed staging rows (including 0 ms optimistic live rows) keep their own rank
+                    // table so they never inherit or leak into group member order. Actual newcomers
+                    // prepend once in input order even when timestamps tie or are older; existing
+                    // rows keep their relative order across mtime/title/dot changes; deleted keys drop.
+                    var entries: [(id: String, time: Double)] = []
+                    var liveKeys = Set<String>()
+                    for item in rawItems {
+                        let rawKey = itemKey(item)
+                        let canonical = resolveKey(rawKey)
+                        if canonical != rawKey {
+                            stagingOrder.migrate(from: rawKey, to: canonical)
+                        }
+                        liveKeys.insert(canonical)
+                        entries.append((canonical, itemTime(item)))
+                    }
+                    stagingOrder.retain(liveKeys)
+                    stagingOrder.registerNewcomersAtFront(entries)
+                    stabilizedItems = rawItems.enumerated().sorted { lhs, rhs in
+                        let lk = resolveKey(itemKey(lhs.element))
+                        let rk = resolveKey(itemKey(rhs.element))
+                        let lr = stagingOrder.rank[lk] ?? Int.max
+                        let rr = stagingOrder.rank[rk] ?? Int.max
                         if lr != rr { return lr < rr }
                         return lhs.offset < rhs.offset
                     }.map(\.element)
@@ -400,6 +431,32 @@ enum SessionPresentation {
                     let t = firstSeenTime.removeValue(forKey: oldKey) ?? 0
                     firstSeenTime[newKey] = t
                 }
+                rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
+            }
+
+            mutating func retain(_ liveKeys: Set<String>) {
+                guard !liveKeys.isEmpty || ids.isEmpty else {
+                    ids.removeAll(keepingCapacity: false)
+                    firstSeenTime.removeAll(keepingCapacity: false)
+                    rank = [:]
+                    return
+                }
+                let nextIDs = ids.filter { liveKeys.contains($0) }
+                guard nextIDs.count != ids.count else { return }
+                let kept = Set(nextIDs)
+                firstSeenTime = firstSeenTime.filter { kept.contains($0.key) }
+                ids = nextIDs
+                rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
+            }
+
+            mutating func registerNewcomersAtFront(_ entries: [(id: String, time: Double)]) {
+                var fresh: [String] = []
+                for (id, time) in entries where !id.isEmpty && firstSeenTime[id] == nil {
+                    firstSeenTime[id] = time
+                    fresh.append(id)
+                }
+                guard !fresh.isEmpty else { return }
+                ids.insert(contentsOf: fresh, at: 0)
                 rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
             }
 

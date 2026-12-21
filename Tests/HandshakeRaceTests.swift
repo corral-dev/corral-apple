@@ -204,6 +204,27 @@ final class HandshakeRaceTests: XCTestCase {
         await fulfillment(of: [attemptCancelled], timeout: 2)
     }
 
+    func testAuthRejectionPreservedOverLaterTransportFailure() async {
+        let arbiter = HandshakeArbiter<Int> { _ in }
+        arbiter.launch {
+            throw RemoteClient.ConnectionError.handshakeRejectedByPeer
+        }
+        arbiter.launch {
+            try? await Task.sleep(for: .milliseconds(30))
+            throw URLError(.badServerResponse)
+        }
+        do {
+            _ = try await arbiter.awaitWinner(overallTimeout: 5)
+            XCTFail("expected rejection")
+        } catch let error as RemoteClient.ConnectionError {
+            guard case .handshakeRejectedByPeer = error else {
+                return XCTFail("expected handshakeRejectedByPeer, got \(error)")
+            }
+        } catch {
+            XCTFail("expected handshakeRejectedByPeer, got \(error)")
+        }
+    }
+
     func testNoCandidatesFailsImmediately() async {
         let arbiter = HandshakeArbiter<Int> { _ in }
         do {

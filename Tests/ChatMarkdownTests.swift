@@ -159,6 +159,34 @@ final class ChatMarkdownTests: XCTestCase {
         XCTAssertFalse(nsString(attributed).hasSemiboldOrBoldFont(containing: "aa"))
     }
 
+    func testLongChineseMarkdownReplyAboveLegacy16KBCapRendersNormally() {
+        let filler = String(
+            repeating: "这一段用于模拟较长的中文技术设计与实现方案说明，包含架构分层与边界条件。\n\n",
+            count: 260
+        )
+        let source = """
+        \(filler)
+        ## 四、分阶段实现计划
+
+        | 阶段 | 交付内容 | 验收标准 |
+        |---|---|---|
+        | **Phase 1：建仓** | 核心契约与解析器 | 全部单元测试通过 |
+
+        ```swift
+        struct AgentConfig {}
+        ```
+        """
+        XCTAssertGreaterThan(source.utf8.count, 24_000)
+        let attributed = ChatMarkdown.attributed(source)
+        let rendered = String(attributed.characters)
+        XCTAssertFalse(rendered.contains("## "), "heading marker must be consumed")
+        XCTAssertFalse(rendered.contains("|---|"), "table separator must be consumed")
+        XCTAssertFalse(rendered.contains("```"), "code fence must be consumed")
+        XCTAssertFalse(rendered.contains("**"), "bold marker must be consumed")
+        XCTAssertTrue(nsString(attributed).hasSemiboldOrBoldFont(containing: "Phase 1"))
+        XCTAssertGreaterThanOrEqual(MarkdownTableProjection.layouts(in: attributed).count, 1)
+    }
+
     func testCacheReturnsSameContent() {
         let source = "link to `code` and **bold**"
         let first = ChatMarkdown.attributed(source)

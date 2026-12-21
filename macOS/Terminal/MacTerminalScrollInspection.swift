@@ -104,7 +104,7 @@ final class MacTerminalScrollInspection {
         let benchmarkVisibility = env["CORRAL_INSPECTION_SCROLL_BENCHMARK_VISIBILITY"] == "1"
         if benchmarkVisibility { terminal.view.inspectionSuspendsRenderingWhenNotVisible = false }
         defer { terminal.view.inspectionSuspendsRenderingWhenNotVisible = visibilityPolicy }
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         terminal.view.window?.makeKeyAndOrderFront(nil)
         terminal.view.window?.orderFrontRegardless()
         terminal.view.inspectionFocus()

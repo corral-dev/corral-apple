@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 import Security
@@ -110,6 +111,12 @@ nonisolated enum HostKeychain {
     }
 
     static func removeHostPublicKey(hostID: String) {
+        #if os(macOS)
+        if !_MacDualTrackSecretStore.supportsDataProtectionKeychain {
+            _MacDualTrackSecretStore.delete(service: hostService, account: hostID)
+            return
+        }
+        #endif
         guard let query = try? scoped([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: hostService,
@@ -124,6 +131,11 @@ nonisolated enum HostKeychain {
     }
 
     private static func readGeneric(service: String, account: String) throws -> Data? {
+        #if os(macOS)
+        if !_MacDualTrackSecretStore.supportsDataProtectionKeychain {
+            return _MacDualTrackSecretStore.readData(service: service, account: account)
+        }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -141,6 +153,12 @@ nonisolated enum HostKeychain {
     }
 
     private static func saveGeneric(service: String, account: String, data: Data) throws {
+        #if os(macOS)
+        if !_MacDualTrackSecretStore.supportsDataProtectionKeychain {
+            try _MacDualTrackSecretStore.writeData(data, service: service, account: account)
+            return
+        }
+        #endif
         let query = try scoped([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -157,34 +175,137 @@ nonisolated enum HostKeychain {
     }
 
     /// iOS shares items with the notification extension through the team access
-    /// group. The Mac app has no extension: its items live in the login keychain,
-    /// partitioned to the app's own Developer ID signature (no access group or
-    /// data-protection entitlement, which would require a provisioning profile).
+    /// group. Data Protection Keychain is used when the binary carries
+    /// `keychain-access-groups` or `com.apple.application-identifier`; unsigned
+    /// or direct-download macOS builds fall back to an owner-only file store.
     private static func scoped(_ query: [String: Any]) throws -> [String: Any] {
-        #if os(iOS)
         var query = query
+        query[kSecUseDataProtectionKeychain as String] = true
+        #if os(iOS)
         query[kSecAttrAccessGroup as String] = try accessGroup
-        return query
-        #else
-        return query
         #endif
+        return query
     }
 
     private static func writeAttributes(_ data: Data) -> [String: Any] {
-        #if os(iOS)
-        // AfterFirstUnlock：锁屏后推送扩展仍要能解开加密壳。
-        return [
+        [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        #else
-        // Mac has no extension, but an explicit class keeps sleep/wake and
-        // locked-keychain behavior consistent with iOS instead of depending
-        // on the login-keychain default.
-        return [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        #endif
     }
 }
+
+#if os(macOS)
+private nonisolated enum _MacDualTrackSecretStore {
+    private static let lock = NSLock()
+    /// Mac client secrets live under `~/.config/corral-mac/` (owner-only `0o700`),
+    /// separate from CLI-owned `~/.config/corral/`.
+    private static var fileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent("corral-mac", isDirectory: true)
+            .appendingPathComponent("host-keychain.json", isDirectory: false)
+    }
+
+    /// Legacy fallback path for seamless one-time migration from earlier builds.
+    private static var legacyFileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent("corral", isDirectory: true)
+            .appendingPathComponent("host-keychain.json", isDirectory: false)
+    }
+
+    static let supportsDataProtectionKeychain: Bool = {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return false }
+        var infoCF: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &infoCF) == errSecSuccess,
+              let info = infoCF as? [String: Any],
+              let entitlements = info[kSecCodeInfoEntitlementsDict as String] as? [String: Any] else {
+            return false
+        }
+        let hasGroups = (entitlements["keychain-access-groups"] as? [String])?.isEmpty == false
+        let hasAppID = (entitlements["com.apple.application-identifier"] as? String)?.isEmpty == false
+        return hasGroups || hasAppID
+    }()
+
+    private static func key(_ service: String, _ account: String) -> String {
+        "\(service)::__::\(account)"
+    }
+
+    private static func loadDictLocked() -> [String: String] {
+        if let data = try? Data(contentsOf: fileURL),
+           let dict = try? JSONDecoder().decode([String: String].self, from: data) {
+            return dict
+        }
+        if let data = try? Data(contentsOf: legacyFileURL),
+           let dict = try? JSONDecoder().decode([String: String].self, from: data) {
+            try? saveDictLocked(dict)
+            return dict
+        }
+        return [:]
+    }
+
+    private static func saveDictLocked(_ dict: [String: String]) throws {
+        let fm = FileManager.default
+        let dir = fileURL.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(dict)
+        let tmpURL = dir.appendingPathComponent(".host-keychain.\(UUID().uuidString).tmp", isDirectory: false)
+        let fd = Darwin.open(tmpURL.path, O_CREAT | O_WRONLY | O_TRUNC | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        do {
+            try data.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return }
+                var written = 0
+                while written < rawBuf.count {
+                    let n = Darwin.write(fd, base.advanced(by: written), rawBuf.count - written)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                    written += n
+                }
+            }
+            _ = Darwin.fsync(fd)
+            _ = Darwin.close(fd)
+        } catch {
+            _ = Darwin.close(fd)
+            _ = Darwin.unlink(tmpURL.path)
+            throw error
+        }
+        if Darwin.rename(tmpURL.path, fileURL.path) != 0 {
+            let err = errno
+            _ = Darwin.unlink(tmpURL.path)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
+    }
+
+    static func readData(service: String, account: String) -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        guard let b64 = loadDictLocked()[key(service, account)] else { return nil }
+        return Data(base64Encoded: b64)
+    }
+
+    static func writeData(_ data: Data, service: String, account: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        var dict = loadDictLocked()
+        dict[key(service, account)] = data.base64EncodedString()
+        try saveDictLocked(dict)
+    }
+
+    static func delete(service: String, account: String) {
+        lock.lock(); defer { lock.unlock() }
+        var dict = loadDictLocked()
+        guard dict.removeValue(forKey: key(service, account)) != nil else { return }
+        try? saveDictLocked(dict)
+    }
+}
+#endif

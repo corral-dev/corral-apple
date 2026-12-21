@@ -77,6 +77,8 @@ nonisolated struct SessionSummary: Codable, Sendable, Identifiable, Equatable, H
     let needsAttention: Bool?
     let completionID: String
     let loopCount: Int?
+    /// Session isolation scope (`"coco"` for Coco personal-agent sessions; nil/"workspace" for coding sessions).
+    let scope: String?
 
     var id: String { key }
 
@@ -97,6 +99,7 @@ nonisolated struct SessionSummary: Codable, Sendable, Identifiable, Equatable, H
         case needsAttention = "needs_attention"
         case completionID = "completion_id"
         case loopCount = "loop_count"
+        case scope
     }
 
     init(
@@ -124,7 +127,8 @@ nonisolated struct SessionSummary: Codable, Sendable, Identifiable, Equatable, H
         marker: String? = nil,
         needsAttention: Bool? = nil,
         completionID: String = "",
-        loopCount: Int? = nil
+        loopCount: Int? = nil,
+        scope: String? = nil
     ) {
         self.key = key
         self.runtime = runtime
@@ -151,6 +155,7 @@ nonisolated struct SessionSummary: Codable, Sendable, Identifiable, Equatable, H
         self.needsAttention = needsAttention
         self.completionID = completionID
         self.loopCount = loopCount
+        self.scope = scope
     }
 
     /// Preserve metadata when the host promotes a provisional identity to a canonical key.
@@ -181,7 +186,8 @@ nonisolated struct SessionSummary: Codable, Sendable, Identifiable, Equatable, H
             marker: marker,
             needsAttention: needsAttention,
             completionID: completionID,
-            loopCount: loopCount
+            loopCount: loopCount,
+            scope: scope
         )
     }
 
@@ -237,6 +243,7 @@ nonisolated struct SessionSummary: Codable, Sendable, Identifiable, Equatable, H
         }
         completionID = container.decodeFlexibleString(forKey: .completionID)
         loopCount = container.decodeFlexibleOptionalNonNegativeInt(forKey: .loopCount)
+        scope = container.decodeFlexibleOptionalString(forKey: .scope)
     }
 }
 

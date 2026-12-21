@@ -1046,6 +1046,7 @@ final class MacSessionHoverPreviewController: NSResponder {
         panel.hasShadow = true
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = true
+        panel.canHide = false
         panel.isReleasedWhenClosed = false
         panel.level = .floating
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]

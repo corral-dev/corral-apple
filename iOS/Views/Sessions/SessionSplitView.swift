@@ -86,6 +86,7 @@ private struct SessionSplitView: View {
     @State private var searchLocateTask: Task<Void, Never>?
     @State private var showSettings = false
     @State private var showQuotas = false
+    @State private var showCoco = false
     @State private var newSessionRequest = 0
     @State private var notificationDismissNonce = 0
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
@@ -144,6 +145,7 @@ private struct SessionSplitView: View {
                     showSettings: { showSettings = true },
                     showPairing: onPair,
                     showQuotas: { showQuotas = true },
+                    showCoco: { showCoco = true },
                     newSessionRequest: newSessionRequest,
                     notificationDismissNonce: notificationDismissNonce,
                     isCollapsed: horizontalSizeClass != .regular
@@ -242,6 +244,22 @@ private struct SessionSplitView: View {
         }
         .sheet(isPresented: $showQuotas) {
             IOSQuotasSheet(host: host)
+        }
+        .fullScreenCover(isPresented: $showCoco) {
+            IOSCocoView(
+                host: host,
+                onClose: { showCoco = false },
+                onOpenCodingSession: { sessionKey in
+                    showCoco = false
+                    select(
+                        SessionRoute(key: sessionKey),
+                        focusComposer: false,
+                        initialMode: .chat,
+                        driveCompactColumn: true,
+                        armBounceGuard: false
+                    )
+                }
+            )
         }
         .focusedSceneValue(\.corralShowQuotas, CorralCommandAction(id: "quotas-\(host.hostID)") { showQuotas = true })
     }
@@ -411,8 +429,18 @@ private struct SessionSplitView: View {
         if request.sessionKey.hasPrefix("quotas:") {
             if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
                 if showSettings { showSettings = false }
+                if showCoco { showCoco = false }
                 notificationDismissNonce &+= 1
                 showQuotas = true
+            }
+            return
+        }
+        if CocoSessionIsolation.isIsolated(key: request.sessionKey) || request.sessionKey.hasPrefix("coco:") {
+            if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                if showSettings { showSettings = false }
+                if showQuotas { showQuotas = false }
+                notificationDismissNonce &+= 1
+                showCoco = true
             }
             return
         }
@@ -420,6 +448,7 @@ private struct SessionSplitView: View {
         // Dismiss any presented modals/sheets so the target conversation is immediately visible.
         if showSettings { showSettings = false }
         if showQuotas { showQuotas = false }
+        if showCoco { showCoco = false }
         notificationDismissNonce &+= 1
         feed.loadCacheIfNeeded()
 

@@ -1,6 +1,6 @@
 # Task routing
 
-- [Personal Agent proactive communication](design/PERSONAL_AGENT_PROACTIVE_COMMUNICATION.md): How Coco decides when to speak, defer or stay silent, follows up and respects user control across contexts.
+- [Personal Agent proactive communication](design/PERSONAL_AGENT_PROACTIVE_COMMUNICATION.md): Coco full-autonomy architecture, single-thread/multi-loop timeline, shared memory, daemon proactive triage & push, legacy retirement, and Mac/iPhone/MAS parity.
 
 - [Conversation time](design/CONVERSATION_TIME_DESIGN.md): Shared native chat time separators, grouping, local-date formatting and timestamp reliability.
 

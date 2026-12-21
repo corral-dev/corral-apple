@@ -530,7 +530,7 @@ final class AppModel {
         // 本地别名由 HostStore 持有：抢答用的 HostInfo 只需路由身份，显示走 displayName。
         let host = HostInfo(from: payload)
         do {
-            try await remote.connect(host: host)
+            try await remote.connect(host: host, forPairing: true)
             try Task.checkCancellation()
             guard client === remote else { throw CancellationError() }
             _ = try await remote.pair(code: payload.pairingCode, name: deviceName, platform: UIDeviceName.pairingPlatform)

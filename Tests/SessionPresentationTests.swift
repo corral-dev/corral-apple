@@ -433,4 +433,74 @@ final class SessionPresentationTests: XCTestCase {
         )
         XCTAssertEqual(promoted[0].items.map(\.session.key), ["codex:canon-1", "codex:2"])
     }
+
+    func testSmartListStableOrderStabilizesStagingRowsAcrossTimestampsNewcomersDeletionAndAlias() {
+        let stable = SessionPresentation.SmartListStableOrder()
+
+        func run(
+            _ sections: [DesktopSidebarProjection.Section],
+            resolveKey: @escaping (String) -> String = { $0 },
+            hasSnapshot: Bool = true
+        ) -> [DesktopSidebarProjection.Section] {
+            stable.stabilize(
+                hostID: "h1",
+                sections: sections,
+                hasSnapshot: hasSnapshot,
+                resolveKey: resolveKey,
+                sectionID: \.id,
+                isMovableGroup: { s in
+                    switch s.kind {
+                    case .smartGroup, .smartFallback: true
+                    default: false
+                    }
+                },
+                isStagingSection: { s in
+                    if case .smartStagingNew = s.kind { true } else { false }
+                },
+                sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+                items: \.items,
+                itemKey: \.session.key,
+                itemTime: \.session.mtime,
+                rebuildSection: { s, items in DesktopSidebarProjection.Section(kind: s.kind, items: items) }
+            )
+        }
+        func staging(_ items: [(String, Double)]) -> DesktopSidebarProjection.Section {
+            .init(kind: .smartStagingNew, items: items.map {
+                .init(session: SessionSummary(key: $0.0, mtime: $0.1), split: nil)
+            })
+        }
+        func group(_ id: String, _ items: [(String, Double)]) -> DesktopSidebarProjection.Section {
+            .init(kind: .smartGroup(id: id, name: id, desc: ""), items: items.map {
+                .init(session: SessionSummary(key: $0.0, mtime: $0.1), split: nil)
+            })
+        }
+        func keys(_ sections: [DesktopSidebarProjection.Section]) -> [String] {
+            sections.first?.items.map(\.session.key) ?? []
+        }
+
+        // Host snapshot order seeds staging ranks.
+        XCTAssertEqual(keys(run([staging([("A", 300), ("B", 200), ("C", 100)])])), ["A", "B", "C"])
+        // Three-way live timestamp rotations must preserve visible staging order.
+        XCTAssertEqual(keys(run([staging([("C", 600), ("A", 500), ("B", 400)])])), ["A", "B", "C"])
+        XCTAssertEqual(keys(run([staging([("B", 900), ("C", 800), ("A", 50)])])), ["A", "B", "C"])
+        // Newcomer with an older/equal timestamp still prepends once, in input order.
+        XCTAssertEqual(keys(run([staging([("A", 50), ("B", 900), ("C", 800), ("D", 50)])])), ["D", "A", "B", "C"])
+        // Later timestamp changes never reshuffle, and deletion removes the row preserving order.
+        XCTAssertEqual(keys(run([staging([("C", 999), ("B", 1), ("A", 2), ("D", 999)])])), ["D", "A", "B", "C"])
+        XCTAssertEqual(keys(run([staging([("A", 2), ("C", 999), ("D", 999)])])), ["D", "A", "C"])
+        // Provisional -> canonical alias migration keeps the staging slot.
+        let aliases = ["A": "A_canon"]
+        XCTAssertEqual(keys(run([staging([("A_canon", 2), ("C", 999), ("D", 999)])], resolveKey: { aliases[$0] ?? $0 })), ["D", "A_canon", "C"])
+        // Staging ranks never carry into group member ordering: a promoted member inserts by its own group rank/time.
+        let withGroup = run([
+            staging([("D", 999)]),
+            group("g1", [("gOld", 500)]),
+        ])
+        XCTAssertEqual(keys(withGroup), ["D"])
+        XCTAssertEqual(withGroup[1].items.map(\.session.key), ["gOld"])
+        let promoted = run([
+            group("g1", [("gOld", 500), ("D", 100)]),
+        ])
+        XCTAssertEqual(promoted[0].items.map(\.session.key), ["gOld", "D"])
+    }
 }

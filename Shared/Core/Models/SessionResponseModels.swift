@@ -127,6 +127,11 @@ nonisolated struct SessionMessagesResponse: Codable, Sendable {
     let reasoningLevel: String?
     let modelCatalog: SessionModelsResponse?
     let activeStreams: [WireStreamDraft]?
+    /// A full watch/get snapshot always carries these keys (possibly null);
+    /// partial history_reset pushes omit them and must not clear observed state.
+    let hasModelField: Bool
+    let hasReasoningLevelField: Bool
+    let hasModelCatalogField: Bool
 
     enum CodingKeys: String, CodingKey {
         case messages, version, kind, resume, generation, attention, marker, live, model
@@ -156,6 +161,9 @@ nonisolated struct SessionMessagesResponse: Codable, Sendable {
         attention = try? container.decodeIfPresent(AttentionKind.self, forKey: .attention)
         marker = container.contains(.marker) ? container.decodeFlexibleString(forKey: .marker) : nil
         live = try? container.decodeIfPresent(Bool.self, forKey: .live)
+        hasModelField = container.contains(.model)
+        hasReasoningLevelField = container.contains(.reasoningLevel)
+        hasModelCatalogField = container.contains(.modelCatalog)
         model = container.decodeFlexibleOptionalString(forKey: .model)
         reasoningLevel = container.decodeFlexibleOptionalString(forKey: .reasoningLevel)
         modelCatalog = try? container.decodeIfPresent(SessionModelsResponse.self, forKey: .modelCatalog)

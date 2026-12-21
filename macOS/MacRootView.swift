@@ -5,6 +5,7 @@ import SwiftUI
 /// split workspace (up to four panes, a TUI session group) on the right. With no paired machine it is the pairing page.
 struct MacRootView: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(MacInterfaceZoom.self) private var zoom
     #if DEBUG
     @State private var inspectedNewSession = false
@@ -26,6 +27,7 @@ struct MacRootView: View {
     @State private var showPairDevice = false
     @State private var showSearch = false
     @State private var showQuotas = false
+    @State private var showPersonal = false
     @State private var pairingError: String?
     @State private var terminalVoiceActive = false
     @State private var terminalVoiceSnapshot = VoiceInputSnapshot()
@@ -60,34 +62,45 @@ struct MacRootView: View {
 
     var body: some View {
         Group {
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-CorralInspectWelcome") {
-                MacPairingView(
-                    localSetup: MacLocalHostSetup(
-                        inspectionState: .ready(corral: URL(fileURLWithPath: "/usr/local/bin/corral"))
+            if showPersonal {
+                cocoSurface
+            } else {
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-CorralInspectWelcome") {
+                    MacPairingView(
+                        localSetup: MacLocalHostSetup(
+                            inspectionState: .ready(corral: URL(fileURLWithPath: "/usr/local/bin/corral"))
+                        )
                     )
-                )
-                .modifier(MacZoomContent())
-            } else if appModel.hosts.isEmpty {
-                MacPairingView()
                     .modifier(MacZoomContent())
-            } else {
-                splitView
+                } else if appModel.hosts.isEmpty {
+                    pairingSurface
+                } else {
+                    splitView
+                }
+                #else
+                if appModel.hosts.isEmpty {
+                    pairingSurface
+                } else {
+                    splitView
+                }
+                #endif
             }
-            #else
-            if appModel.hosts.isEmpty {
-                MacPairingView()
-                    .modifier(MacZoomContent())
-            } else {
-                splitView
-            }
-            #endif
         }
         .overlay(alignment: .bottom) {
-            MacTransientFeedbackOverlay()
+            if !showPersonal {
+                MacTransientFeedbackOverlay()
+            }
         }
         .environment(workspace)
         .environment(feed)
+        .onChange(of: showPersonal, initial: true) { _, visible in
+            commands.isCocoPresented = visible
+        }
+        .onChange(of: commands.toggleVoiceInputRequest) { _, _ in toggleVoiceInput() }
+        .onChange(of: notifications.openCocoRequest) { _, _ in
+            setPersonal(true)
+        }
         .onChange(of: interfaceScale, initial: true) { _, scale in workspace.interfaceScale = scale }
         .sheet(isPresented: $showPairing) {
             MacPairingView(isSheet: true)
@@ -107,7 +120,7 @@ struct MacRootView: View {
         }
         .alert(
             "pairing.failed.title",
-            isPresented: Binding(get: { pairingError != nil }, set: { if !$0 { pairingError = nil } })
+            isPresented: Binding(get: { !showPersonal && pairingError != nil }, set: { if !$0 { pairingError = nil } })
         ) {
             Button("action.ok", role: .cancel) { pairingError = nil }
         } message: {
@@ -118,14 +131,14 @@ struct MacRootView: View {
         // notifies, which cost every session switch an extra update pass.
         .alert(
             "mac.action.failed",
-            isPresented: Binding(get: { workspace.actionError != nil }, set: { if !$0, workspace.actionError != nil { workspace.actionError = nil } })
+            isPresented: Binding(get: { !showPersonal && workspace.actionError != nil }, set: { if !$0, workspace.actionError != nil { workspace.actionError = nil } })
         ) {
             Button("action.ok", role: .cancel) { workspace.actionError = nil }
         } message: {
             Text(verbatim: workspace.actionError ?? "")
         }
         .alert("settings.notifications", isPresented: Binding(
-            get: { notifications.failure != nil }, set: { if !$0, notifications.failure != nil { notifications.failure = nil } }
+            get: { !showPersonal && notifications.failure != nil }, set: { if !$0, notifications.failure != nil { notifications.failure = nil } }
         )) {
             Button("action.ok", role: .cancel) { notifications.failure = nil }
         } message: { Text(verbatim: notifications.failure ?? "") }
@@ -151,9 +164,19 @@ struct MacRootView: View {
             showQuotas = false
             NSApp.activate(ignoringOtherApps: true)
         }
-        .onChange(of: commands.pairRequest) { _, _ in showPairing = true }
-        .onChange(of: commands.pairDeviceRequest) { _, _ in showPairDevice = true }
+        .onChange(of: commands.showPersonalRequest) { _, _ in
+            setPersonal(!showPersonal)
+        }
+        .onChange(of: commands.pairRequest) { _, _ in
+            guard !showPersonal else { return }
+            showPairing = true
+        }
+        .onChange(of: commands.pairDeviceRequest) { _, _ in
+            guard !showPersonal else { return }
+            showPairDevice = true
+        }
         .onChange(of: commands.openSettingsRequest) { _, _ in
+            guard !showPersonal else { return }
             if let requested = commands.requestedSettingsPane {
                 settingsState.pane = requested
                 commands.requestedSettingsPane = nil
@@ -341,7 +364,6 @@ struct MacRootView: View {
         .onChange(of: commands.newSessionRequest) { _, _ in startNewSession() }
         .onChange(of: commands.searchRequest) { _, _ in showSearch = true }
         .onChange(of: commands.openInSplitRequest) { _, _ in openSelectionInSplit() }
-        .onChange(of: commands.toggleVoiceInputRequest) { _, _ in toggleVoiceInput() }
         .onChange(of: commands.backRequest) { _, _ in Task { await workspace.navigateHistory(by: -1) } }
         .onChange(of: commands.forwardRequest) { _, _ in Task { await workspace.navigateHistory(by: 1) } }
         .onChange(of: commands.closePaneRequest) { _, _ in
@@ -467,6 +489,52 @@ struct MacRootView: View {
             }
     }
 
+    private var cocoSurface: some View {
+        MacCocoSurface(
+            onClose: { setPersonal(false) },
+            onRequestPair: {
+                setPersonal(false)
+                showPairing = true
+            },
+            onOpenCodingSession: { sessionKey in
+                setPersonal(false)
+                workspace.open(sessionKey, sessions: feed?.listStore.windowSessions ?? [], takeKeys: false)
+            }
+        )
+        .modifier(MacZoomContent())
+        .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
+        .toolbar(.hidden, for: .windowToolbar)
+    }
+
+    private var pairingSurface: some View {
+        MacPairingView()
+            .modifier(MacZoomContent())
+    }
+
+    private var personalToolbarButton: some View {
+        Button {
+            setPersonal(true)
+        } label: {
+            Label("personal.title", systemImage: "person.crop.circle")
+        }
+        .help(Text("personal.title"))
+        .accessibilityIdentifier("personal.open")
+    }
+
+    private func setPersonal(_ visible: Bool) {
+        if visible {
+            showNewSession = false
+            showPairing = false
+            showPairDevice = false
+            showSearch = false
+            showQuotas = false
+            showVoiceSetupSheet = false
+            pairingError = nil
+        }
+        showPersonal = visible
+        commands.isCocoPresented = visible
+    }
+
     @ViewBuilder
     private var detailContent: some View {
         if let feed, workspace.hasDrawnPanes {
@@ -527,6 +595,11 @@ struct MacRootView: View {
     private func toggleVoiceInput() {
         let registry = VoiceInputPluginRegistry.shared
         guard registry.isEnabled else { return }
+
+        if showPersonal {
+            registry.composerToggleRequest += 1
+            return
+        }
 
         if terminalVoiceActive && terminalVoiceSnapshot.isActive {
             registry.plugin.stopDictation()
@@ -714,6 +787,7 @@ struct MacRootView: View {
                 Label("mac.search.title", systemImage: "magnifyingglass")
             }
             .help(Text("mac.search.title"))
+            personalToolbarButton
             if subswapPluginAvailable {
                 Button {
                     showQuotas = true

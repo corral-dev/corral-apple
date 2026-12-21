@@ -20,7 +20,7 @@ packages:
     exactVersion: 2.10.0
   MacKit:
     url: https://github.com/x0c/mac-kit-swift
-    exactVersion: 0.8.1
+    exactVersion: 0.9.1
   # Mac terminal view (owner decision 2026-10-05) and the project terminal on
   # both clients (owner request 2026-10-07); pinned release.
   SwiftTerm:
@@ -45,8 +45,8 @@ settings:
     SWIFT_APPROACHABLE_CONCURRENCY: YES
     GENERATE_ASSET_SYMBOL_EXTENSIONS: YES
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
-    MARKETING_VERSION: "1.1.2"
-    CURRENT_PROJECT_VERSION: "287"
+    MARKETING_VERSION: "1.1.3"
+    CURRENT_PROJECT_VERSION: "289"
     CODE_SIGN_STYLE: Automatic
 
 configFiles:
@@ -65,7 +65,11 @@ targets:
         excludes:
           - "**/.DS_Store"
           - Resources/ChatDiagrams
+          - Resources/PlanRunner
       - path: Shared/Resources/ChatDiagrams
+        type: folder
+        buildPhase: resources
+      - path: Shared/Resources/PlanRunner
         type: folder
         buildPhase: resources
     settings:
@@ -195,7 +199,11 @@ targets:
         excludes:
           - "**/.DS_Store"
           - Resources/ChatDiagrams
+          - Resources/PlanRunner
       - path: Shared/Resources/ChatDiagrams
+        type: folder
+        buildPhase: resources
+      - path: Shared/Resources/PlanRunner
         type: folder
         buildPhase: resources
     dependencies:
@@ -203,6 +211,8 @@ targets:
       - package: SwiftMath
       - package: IrohLib
       - package: Sparkle
+      - package: MacKit
+        product: MacKitLifecycle
       - package: MacKit
         product: MacKitUpdater
       - package: SubswapKit
@@ -214,8 +224,8 @@ targets:
         PRODUCT_NAME: Corral
         PRODUCT_BUNDLE_IDENTIFIER: com.example.corral
         ARCHS: arm64
-        MARKETING_VERSION: "1.1.2"
-        CURRENT_PROJECT_VERSION: "241"
+        MARKETING_VERSION: "1.1.3"
+        CURRENT_PROJECT_VERSION: "243"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES
@@ -263,13 +273,19 @@ targets:
         excludes:
           - "**/.DS_Store"
           - Resources/ChatDiagrams
+          - Resources/PlanRunner
       - path: Shared/Resources/ChatDiagrams
+        type: folder
+        buildPhase: resources
+      - path: Shared/Resources/PlanRunner
         type: folder
         buildPhase: resources
     dependencies:
       - package: SwiftTerm
       - package: SwiftMath
       - package: IrohLib
+      - package: MacKit
+        product: MacKitLifecycle
       - package: SubswapKit
         product: SubswapQuotaCore
       - package: SubswapKit
@@ -279,8 +295,8 @@ targets:
         PRODUCT_NAME: Corral
         PRODUCT_BUNDLE_IDENTIFIER: com.example.corral
         ARCHS: arm64
-        MARKETING_VERSION: "1.1.2"
-        CURRENT_PROJECT_VERSION: "241"
+        MARKETING_VERSION: "1.1.3"
+        CURRENT_PROJECT_VERSION: "243"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES

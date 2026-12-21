@@ -118,6 +118,7 @@ final class MacSingleTextEngine {
     let layout: NSLayoutManager = ChatMarkdownLayoutManager()
     let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
     private(set) var text = NSAttributedString()
+    private(set) var hasAnimatedAttachments = false
     private var defaultFont = NSFont.systemFont(ofSize: 14)
     private var metricsCache: [SizeKey: LayoutMetrics] = [:]
     private var keys: [SizeKey] = []
@@ -137,18 +138,30 @@ final class MacSingleTextEngine {
         if text === next && defaultFont == font { return }
         text = next
         defaultFont = font
+        var foundAnimated = false
+        if next.length > 0 {
+            next.enumerateAttribute(.attachment, in: NSRange(location: 0, length: next.length), options: []) { value, _, stop in
+                if let attachment = value as? ChatImageAttachment, attachment.animatedData != nil {
+                    foundAnimated = true
+                    stop.pointee = true
+                }
+            }
+        }
+        hasAnimatedAttachments = foundAnimated
         storage.setAttributedString(next)
         metricsCache.removeAll(keepingCapacity: true)
         keys.removeAll(keepingCapacity: true)
-        (container.textView as? MacDirectMessageTextView)?.syncAnimatedAttachmentOverlays()
+        if foundAnimated {
+            (container.textView as? MacDirectMessageTextView)?.syncAnimatedAttachmentOverlays()
+        }
     }
 
-    func size(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> CGSize {
-        layoutMetrics(forProposalWidth: width, font: font, hugWidth: hugWidth).size
+    func size(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true, commitContainerWidth: Bool = false) -> CGSize {
+        layoutMetrics(forProposalWidth: width, font: font, hugWidth: hugWidth, commitContainerWidth: commitContainerWidth).size
     }
 
-    func trailingCopyAnchor(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> TrailingCopyAnchor {
-        layoutMetrics(forProposalWidth: width, font: font, hugWidth: hugWidth).trailingCopy
+    func trailingCopyAnchor(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true, commitContainerWidth: Bool = false) -> TrailingCopyAnchor {
+        layoutMetrics(forProposalWidth: width, font: font, hugWidth: hugWidth, commitContainerWidth: commitContainerWidth).trailingCopy
     }
 
     /// Measures and lays out this block directly on its drawing container.
@@ -156,7 +169,15 @@ final class MacSingleTextEngine {
     /// `fittedWidth` so `NSTextTable`/attachments match the exact width the
     /// mounted `NSTextView` receives. Full-width assistant blocks skip the
     /// second pass because their drawing width is always `proposalWidth`.
-    private func layoutMetrics(forProposalWidth width: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> LayoutMetrics {
+    /// When `commitContainerWidth` is true (table layout pass committing the
+    /// new width), the container stays at `targetWidth` instead of reverting
+    /// to the stale `mountedWidth`, eliminating the 3x TextKit relayout cycle.
+    private func layoutMetrics(
+        forProposalWidth width: CGFloat,
+        font: NSFont? = nil,
+        hugWidth: Bool = true,
+        commitContainerWidth: Bool = false
+    ) -> LayoutMetrics {
         let effectiveFont = font ?? defaultFont
         if let font, font != defaultFont {
             defaultFont = font
@@ -175,8 +196,8 @@ final class MacSingleTextEngine {
             nil
         }
         if let cached = metricsCache[key] {
-            if mountedWidth == nil,
-               abs(container.size.width - cached.size.width) > 0.01 || container.size.height != CGFloat.greatestFiniteMagnitude {
+            if commitContainerWidth || mountedWidth == nil,
+               abs(container.size.width - cached.size.width) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
                 container.size = NSSize(width: cached.size.width, height: CGFloat.greatestFiniteMagnitude)
                 layout.ensureLayout(for: container)
                 container.textView?.needsDisplay = true
@@ -213,10 +234,10 @@ final class MacSingleTextEngine {
         )
         let metrics = LayoutMetrics(size: resultSize, trailingCopy: trailingAnchor)
         metricsCache[key] = metrics
-        if keys.count > 12 {
+        if keys.count > 64 {
             metricsCache.removeValue(forKey: keys.removeFirst())
         }
-        if let mountedWidth,
+        if !commitContainerWidth, let mountedWidth,
            abs(container.size.width - mountedWidth) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
             container.size = NSSize(width: mountedWidth, height: CGFloat.greatestFiniteMagnitude)
             layout.ensureLayout(for: container)
@@ -409,6 +430,8 @@ final class MacDirectMessageTextView: NSTextView {
     /// animated `ChatImageAttachment` runs (TextKit 1 draws only frame 0).
     /// Clicks, hover cursors, right-click menus, and drag-selection pass straight through.
     func syncAnimatedAttachmentOverlays() {
+        let engineHasAnimated = messageID.flatMap { document?.hasAnimatedAttachments(for: $0) } ?? false
+        guard engineHasAnimated || !animatedAttachmentOverlays.isEmpty else { return }
         guard let storage = textStorage, storage.length > 0,
               let layout = layoutManager, let container = textContainer else {
             if !animatedAttachmentOverlays.isEmpty {
@@ -712,6 +735,15 @@ final class MacMessageTextMount: NSView {
     /// another cell (e.g. a native retry cell) borrowed it.
     var onNeedsAttachment: (() -> NSTextView?)?
 
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
     override var isFlipped: Bool { true }
 
     override func viewDidMoveToWindow() {
@@ -727,9 +759,11 @@ final class MacMessageTextMount: NSView {
     func healAttachmentIfNeeded() {
         guard window != nil, !isHiddenOrHasHiddenAncestor else { return }
         if let current = textView, current.superview === self {
-            if current.isHidden { current.isHidden = false }
+            if current.isHidden {
+                current.isHidden = false
+                current.needsDisplay = true
+            }
             syncTextViewGeometry(current)
-            current.needsDisplay = true
             return
         }
         guard let recovered = onNeedsAttachment?() else { return }
@@ -782,7 +816,11 @@ final class MacMessageTextMount: NSView {
 
     private func syncTextViewGeometry(_ view: NSTextView) {
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if view.isHidden { view.isHidden = false }
+        var needsRedraw = false
+        if view.isHidden {
+            view.isHidden = false
+            needsRedraw = true
+        }
         // Sync the drawing container's width with the realized mount bounds;
         // `widthTracksTextView` is false so speculative zero-sized placements
         // can never collapse the container.
@@ -793,15 +831,19 @@ final class MacMessageTextMount: NSView {
             if abs(container.size.width - bounds.width) > 0.25 || container.size.height != CGFloat.greatestFiniteMagnitude {
                 container.size = NSSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
                 view.layoutManager?.ensureLayout(for: container)
-                view.needsDisplay = true
+                needsRedraw = true
             } else if let layout = view.layoutManager, let storage = view.textStorage,
                       storage.length > 0, layout.firstUnlaidCharacterIndex() < storage.length {
                 layout.ensureLayout(for: container)
-                view.needsDisplay = true
+                needsRedraw = true
             }
         }
         if view.frame != bounds {
+            let sizeChanged = view.frame.size != bounds.size
             view.frame = bounds
+            if sizeChanged { needsRedraw = true }
+        }
+        if needsRedraw {
             view.needsDisplay = true
         }
     }
@@ -809,8 +851,6 @@ final class MacMessageTextMount: NSView {
     override func layout() {
         super.layout()
         healAttachmentIfNeeded()
-        guard let view = textView, view.superview === self else { return }
-        syncTextViewGeometry(view)
     }
 }
 
@@ -929,21 +969,27 @@ final class MacConversationTextDocument: NSObject, @MainActor NSTextViewDelegate
     }
 
     /// Single-authority measurement directly on the block's own drawing container.
-    func size(for id: Int, proposalWidth: CGFloat, font: NSFont? = nil, hugWidth: Bool = true) -> CGSize? {
-        byID[id]?.engine.size(forProposalWidth: proposalWidth, font: font ?? style?.font, hugWidth: hugWidth)
+    func size(for id: Int, proposalWidth: CGFloat, font: NSFont? = nil, hugWidth: Bool = true, commitContainerWidth: Bool = false) -> CGSize? {
+        byID[id]?.engine.size(forProposalWidth: proposalWidth, font: font ?? style?.font, hugWidth: hugWidth, commitContainerWidth: commitContainerWidth)
     }
 
     func trailingCopyAnchor(
         for id: Int,
         proposalWidth: CGFloat,
         font: NSFont? = nil,
-        hugWidth: Bool = true
+        hugWidth: Bool = true,
+        commitContainerWidth: Bool = false
     ) -> MacSingleTextEngine.TrailingCopyAnchor? {
         byID[id]?.engine.trailingCopyAnchor(
             forProposalWidth: proposalWidth,
             font: font ?? style?.font,
-            hugWidth: hugWidth
+            hugWidth: hugWidth,
+            commitContainerWidth: commitContainerWidth
         )
+    }
+
+    func hasAnimatedAttachments(for id: Int) -> Bool {
+        byID[id]?.engine.hasAnimatedAttachments ?? false
     }
 
     func container(for id: Int) -> NSTextContainer? { byID[id]?.engine.container }

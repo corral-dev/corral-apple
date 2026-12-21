@@ -1,10 +1,17 @@
 import AppKit
+import MacKitLifecycle
 import SwiftUI
 import UserNotifications
 
 @main
 enum CorralMacEntry {
-    static func main() {
+    @MainActor static func main() {
+        #if DEBUG && CORRAL_DIRECT_DOWNLOAD
+        if CommandLine.arguments.contains("-CorralProbeInWindowUpdate") {
+            MacInWindowUpdateProbe.run()
+            return
+        }
+        #endif
         MacScrollerPreference.install()
         LaunchPrewarmer.start()
         CorralMacApp.main()
@@ -83,6 +90,9 @@ struct CorralMacApp: App {
             ws.feed = feed
         }
         _workspace = State(initialValue: ws)
+        #if CORRAL_DIRECT_DOWNLOAD
+        MacUpdater.shared.scheduleDeferredStart()
+        #endif
     }
 
     var body: some Scene {
@@ -97,9 +107,6 @@ struct CorralMacApp: App {
                 .modifier(MacZoomScope(zoom: zoom))
                 .onAppear {
                     MacNotifications.shared.configure(model: appModel)
-                    #if CORRAL_DIRECT_DOWNLOAD
-                    MacUpdater.shared.scheduleDeferredStart()
-                    #endif
                 }
                 .task { MacCLISync.shared.syncOnLaunch(hasPairedHosts: !appModel.hosts.isEmpty) }
                 .environment(appModel)
@@ -107,6 +114,11 @@ struct CorralMacApp: App {
                 .environment(settingsState)
                 .tint(Palette.accent)
                 .focusEffectDisabled()
+                #if CORRAL_DIRECT_DOWNLOAD
+                .modifier(MacInWindowUpdateOverlay(
+                    reminder: MacUpdater.shared.inWindowPrompt,
+                    isActive: !commands.isCocoPresented))
+                #endif
                 .modifier(MacSceneAppearanceAndLocale(appModel: appModel))
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
@@ -122,7 +134,8 @@ struct CorralMacApp: App {
                 // Standalone polish fixture: real question/error views over the
                 // main window, no pairing or session. Captured by window id.
                 .overlay {
-                    if ProcessInfo.processInfo.arguments.contains("-CorralInspectQuestionPolish") {
+                    if !commands.isCocoPresented,
+                       ProcessInfo.processInfo.arguments.contains("-CorralInspectQuestionPolish") {
                         HStack(spacing: 0) {
                             Spacer(minLength: 0)
                             QuestionPolishFixtureView()
@@ -221,6 +234,10 @@ final class MacCommandCenter {
     var openInSplitRequest = 0
     var toggleVoiceInputRequest = 0
     var showQuotasRequest = 0
+    var showPersonalRequest = 0
+    /// Coco owns the main window: Corral's coding commands and shortcuts are
+    /// absent until the user returns to the coding workspace.
+    var isCocoPresented = false
     var copyDiagnosticsRequest = 0
     var openSettingsRequest = 0
     var requestedSettingsPane: MacSettingsPane?
@@ -270,78 +287,100 @@ struct MacCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
-            Button("mac.settings.open") { openWindow(id: "settings") }
-                .keyboardShortcut(",", modifiers: .command)
+            if !center.isCocoPresented {
+                Button("mac.settings.open") { openWindow(id: "settings") }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
         }
         CommandGroup(replacing: .newItem) {
-            Button("sessions.new") { center.newSessionRequest += 1 }
-                .keyboardShortcut("n", modifiers: .command)
-                .disabled(!center.canCreateSession)
-            Button("mac.pane.close") {
-                if isSettingsWindowKey {
-                    dismissWindow(id: "settings")
-                } else {
-                    center.closePaneRequest += 1
+            if !center.isCocoPresented {
+                Button("sessions.new") { center.newSessionRequest += 1 }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(!center.canCreateSession)
+                Button("mac.pane.close") {
+                    if isSettingsWindowKey {
+                        dismissWindow(id: "settings")
+                    } else {
+                        center.closePaneRequest += 1
+                    }
                 }
-            }
-                .keyboardShortcut("w", modifiers: .command)
-                .disabled(!center.hasFocusedPane && !settingsState.isVisible)
-            Divider()
-            Button("mac.pair_machine") { center.pairRequest += 1 }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
-            if !MacHostCommand.isSandboxed {
-                Button("mac.pair_device.menu") { center.pairDeviceRequest += 1 }
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .keyboardShortcut("w", modifiers: .command)
+                    .disabled(!center.hasFocusedPane && !settingsState.isVisible)
+                Divider()
+                Button("mac.pair_machine") { center.pairRequest += 1 }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                if !MacHostCommand.isSandboxed {
+                    Button("mac.pair_device.menu") { center.pairDeviceRequest += 1 }
+                        .keyboardShortcut("p", modifiers: [.command, .shift])
+                }
             }
         }
         CommandGroup(after: .textEditing) {
-            Button("mac.search.title") { center.searchRequest += 1 }
-                .keyboardShortcut("f", modifiers: .command)
-        }
-        CommandMenu("mac.menu.session") {
-            Button(toggleViewTitle) { center.toggleViewRequest += 1 }
-                .keyboardShortcut("e", modifiers: .command)
-                .disabled(center.focusedPaneMode == nil)
-            Button("mac.session.open_in_split") { center.openInSplitRequest += 1 }
-                .keyboardShortcut("d", modifiers: .command)
-                .disabled(!center.canOpenInSplit)
-            Button { center.pinRequest += 1 } label: {
-                Label(center.focusedSessionPinned ? "mac.session.unpin" : "mac.session.pin",
-                      systemImage: center.focusedSessionPinned ? "pin.slash" : "pin")
+            if !center.isCocoPresented {
+                Button("mac.search.title") { center.searchRequest += 1 }
+                    .keyboardShortcut("f", modifiers: .command)
             }
-                .labelStyle(.titleAndIcon)
-                .keyboardShortcut("p", modifiers: .command)
-                .disabled(!center.hasFocusedPane || !center.canCreateSession)
-            if VoiceInputPluginRegistry.shared.isEnabled {
-                Button("voice.input.toggle") { center.toggleVoiceInputRequest += 1 }
-                    .keyboardShortcut("i", modifiers: .command)
-                    .disabled(!center.hasFocusedPane)
+        }
+        if !center.isCocoPresented {
+            CommandMenu("mac.menu.session") {
+                Button(toggleViewTitle) { center.toggleViewRequest += 1 }
+                    .keyboardShortcut("e", modifiers: .command)
+                    .disabled(center.focusedPaneMode == nil)
+                Button("mac.session.open_in_split") { center.openInSplitRequest += 1 }
+                    .keyboardShortcut("d", modifiers: .command)
+                    .disabled(!center.canOpenInSplit)
+                Button { center.pinRequest += 1 } label: {
+                    Label(center.focusedSessionPinned ? "mac.session.unpin" : "mac.session.pin",
+                          systemImage: center.focusedSessionPinned ? "pin.slash" : "pin")
+                }
+                    .labelStyle(.titleAndIcon)
+                    .keyboardShortcut("p", modifiers: .command)
+                    .disabled(!center.hasFocusedPane || !center.canCreateSession)
+                if VoiceInputPluginRegistry.shared.isEnabled {
+                    Button("voice.input.toggle") { center.toggleVoiceInputRequest += 1 }
+                        .keyboardShortcut("i", modifiers: .command)
+                        .disabled(!center.hasFocusedPane)
+                }
             }
         }
         CommandGroup(after: .toolbar) {
-            Button("mac.navigation.back") { center.backRequest += 1 }
-                .keyboardShortcut("[", modifiers: .command)
-                .disabled(!center.canGoBack)
-            Button("mac.navigation.forward") { center.forwardRequest += 1 }
-                .keyboardShortcut("]", modifiers: .command)
-                .disabled(!center.canGoForward)
-            Divider()
-            // ⌥F12 as in the IntelliJ terminal tool window (owner reference).
-            Button("terminal.panel.toggle") { center.toggleTerminalRequest += 1 }
-                .keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(NSF12FunctionKey)!)), modifiers: .option)
-                .disabled(!center.canUseTerminal)
-            Button("terminal.pane.new") { center.newTerminalTabRequest += 1 }
-                .keyboardShortcut("t", modifiers: [.command, .option])
-                .disabled(!center.canUseTerminal)
-            Divider()
-            Button("quotas.title") { center.showQuotasRequest += 1 }
-                .keyboardShortcut("u", modifiers: [.command, .shift])
-                .disabled(!center.canShowQuotas)
+            if !center.isCocoPresented {
+                Button("mac.navigation.back") { center.backRequest += 1 }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .disabled(!center.canGoBack)
+                Button("mac.navigation.forward") { center.forwardRequest += 1 }
+                    .keyboardShortcut("]", modifiers: .command)
+                    .disabled(!center.canGoForward)
+                Divider()
+                // ⌥F12 as in the IntelliJ terminal tool window (owner reference).
+                Button("terminal.panel.toggle") { center.toggleTerminalRequest += 1 }
+                    .keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(NSF12FunctionKey)!)), modifiers: .option)
+                    .disabled(!center.canUseTerminal)
+                Button("terminal.pane.new") { center.newTerminalTabRequest += 1 }
+                    .keyboardShortcut("t", modifiers: [.command, .option])
+                    .disabled(!center.canUseTerminal)
+                Divider()
+            }
+            Button("personal.title") { center.showPersonalRequest += 1 }
+                .keyboardShortcut("j", modifiers: .command)
+            if center.isCocoPresented, VoiceInputPluginRegistry.shared.isEnabled {
+                Button("voice.input.toggle") { center.toggleVoiceInputRequest += 1 }
+                    .keyboardShortcut("i", modifiers: .command)
+            }
+            if !center.isCocoPresented {
+                Button("quotas.title") { center.showQuotasRequest += 1 }
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
+                    .disabled(!center.canShowQuotas)
+            }
         }
-        SidebarCommands()
+        if !center.isCocoPresented {
+            SidebarCommands()
+        }
         CommandGroup(after: .help) {
-            Divider()
-            Button("mac.help.copy_diagnostics") { center.copyDiagnosticsRequest += 1 }
+            if !center.isCocoPresented {
+                Divider()
+                Button("mac.help.copy_diagnostics") { center.copyDiagnosticsRequest += 1 }
+            }
         }
     }
 

@@ -600,7 +600,9 @@ nonisolated enum MacHostCommand {
         timeout: TimeInterval?,
         extraEnv: [String: String] = [:],
         unsetEnv: [String] = [],
-        useResolvedPath: Bool = true
+        useResolvedPath: Bool = true,
+        isolatedEnvironment: [String: String]? = nil,
+        standardInput: Data? = nil
     ) async throws -> Output {
         let resolvedPath = useResolvedPath ? await resolvedUserPath() : HostShellPathPolicy.minimalBasePath
         let job = Task.detached(priority: .utility) {
@@ -611,7 +613,9 @@ nonisolated enum MacHostCommand {
                 timeout: timeout,
                 resolvedPath: resolvedPath,
                 extraEnv: extraEnv,
-                unsetEnv: unsetEnv
+                unsetEnv: unsetEnv,
+                isolatedEnvironment: isolatedEnvironment,
+                standardInput: standardInput
             )
         }
         return try await withTaskCancellationHandler {
@@ -797,12 +801,14 @@ nonisolated enum MacHostCommand {
         timeout: TimeInterval?,
         resolvedPath: String,
         extraEnv: [String: String],
-        unsetEnv: [String]
+        unsetEnv: [String],
+        isolatedEnvironment: [String: String]?,
+        standardInput: Data?
     ) async throws -> Output {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
-        var environment = ProcessInfo.processInfo.environment
+        var environment = isolatedEnvironment ?? ProcessInfo.processInfo.environment
         for key in unsetEnv {
             environment.removeValue(forKey: key)
         }
@@ -811,7 +817,15 @@ nonisolated enum MacHostCommand {
             environment[key] = value
         }
         process.environment = environment
-        process.standardInput = FileHandle.nullDevice
+        if let standardInput {
+            guard standardInput.count <= 4096 else { throw Failure.message("Subprocess input is too large.") }
+            let input = Pipe()
+            try input.fileHandleForWriting.write(contentsOf: standardInput)
+            try input.fileHandleForWriting.close()
+            process.standardInput = input
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         let stdout = Pipe(), stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr

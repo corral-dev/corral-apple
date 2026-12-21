@@ -13,8 +13,9 @@ import AppKit
 /// we turn presentation intents into visible structure and fonts here.
 nonisolated enum ChatMarkdown: Sendable {
     /// Above this size, skip Foundation markdown and show plain text.
-    /// Long agent replies must not block scene updates long enough for watchdog kill.
-    static let maxInlineMarkdownUTF8Count = 16_384
+    /// Long CJK agent replies commonly exceed 16 KB UTF-8; 256 KB covers realistic
+    /// replies while bounding multi-MB raw dumps.
+    static let maxInlineMarkdownUTF8Count = ChatDiagramBlock.maxMessageUTF8Bytes
 
     /// Reference body size baked into cached fonts. Display layer rescales to the
     /// session text size from this baseline.

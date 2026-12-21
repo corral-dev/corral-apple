@@ -438,18 +438,19 @@ struct ComposerBar: View {
     }
 
     private var effectiveModelKey: String? {
-        currentModelRaw ?? modelCatalog?.currentModel
+        currentModelRaw
     }
 
     private var effectiveEffortKey: String? {
-        currentEffortRaw ?? modelCatalog?.currentEffort
+        currentEffortRaw
     }
 
     private var resolvedModelParts: ComposerModelParts? {
         if let modelParts { return modelParts }
         if let fallback = ComposerModelFormatter.parts(
             model: effectiveModelKey,
-            reasoningLevel: effectiveEffortKey
+            reasoningLevel: effectiveEffortKey,
+            catalog: modelCatalog
         ) {
             return fallback
         }

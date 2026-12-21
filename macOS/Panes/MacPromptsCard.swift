@@ -8,22 +8,49 @@ struct MacPromptsCardLayout: Equatable {
     let maxResizeWidth: CGFloat
 }
 
+/// Non-observed width-drag upper bound and last viewport size updated during
+/// window/split resizes without invalidating `MacPromptsCard` when its
+/// rendered width is capped.
+@MainActor
+final class MacPromptsResizeBoundBox {
+    var maxResizeWidth: CGFloat = MacPromptsCard.maxWidth
+    var lastPaneSize: CGSize = .zero
+}
+
 /// Observe the card's actual limits inside the overlay. Once its width is
-/// capped, a divider step can reposition it without publishing new card size.
+/// capped, a divider or window step updates only `resizeBoundBox` with zero
+/// SwiftUI state writes or `MacPromptsCard` body invalidations.
 struct MacPromptsCardViewport<Content: View>: View {
+    struct RenderMetrics: Equatable {
+        let width: CGFloat
+        let maxListHeight: CGFloat
+    }
+
     @Environment(\.interfaceScale) private var interfaceScale
-    @State private var paneSize: CGSize = .zero
+    @State private var renderMetrics: RenderMetrics?
+    @State private var resizeBoundBox = MacPromptsResizeBoundBox()
     let fitsBeside: Bool
     var preferredWidth: CGFloat? = nil
-    @ViewBuilder let content: (MacPromptsCardLayout) -> Content
+    @ViewBuilder let content: (MacPromptsCardLayout, MacPromptsResizeBoundBox) -> Content
 
-    private var layout: MacPromptsCardLayout {
-        Self.resolveLayout(
-            paneSize: paneSize,
-            fitsBeside: fitsBeside,
-            interfaceScale: interfaceScale,
-            preferredWidth: preferredWidth
-        )
+    init(
+        fitsBeside: Bool,
+        preferredWidth: CGFloat? = nil,
+        @ViewBuilder content: @escaping (MacPromptsCardLayout, MacPromptsResizeBoundBox) -> Content
+    ) {
+        self.fitsBeside = fitsBeside
+        self.preferredWidth = preferredWidth
+        self.content = content
+    }
+
+    init(
+        fitsBeside: Bool,
+        preferredWidth: CGFloat? = nil,
+        @ViewBuilder content: @escaping (MacPromptsCardLayout) -> Content
+    ) {
+        self.fitsBeside = fitsBeside
+        self.preferredWidth = preferredWidth
+        self.content = { layout, _ in content(layout) }
     }
 
     static func resolveLayout(
@@ -55,7 +82,7 @@ struct MacPromptsCardViewport<Content: View>: View {
 
         let heightFraction = fitsBeside ? 0.7 : MacPromptsCard.overContentHeightFraction
         let rawListHeight = max(120, paneSize.height * heightFraction - 56)
-        let maxListHeight = max(120, (rawListHeight / 4).rounded(.down) * 4)
+        let maxListHeight = max(120, (rawListHeight / 8).rounded(.down) * 8)
 
         return MacPromptsCardLayout(
             width: width,
@@ -64,23 +91,48 @@ struct MacPromptsCardViewport<Content: View>: View {
         )
     }
 
+    private func updateMetrics(for size: CGSize) {
+        resizeBoundBox.lastPaneSize = size
+        let resolved = Self.resolveLayout(
+            paneSize: size,
+            fitsBeside: fitsBeside,
+            interfaceScale: interfaceScale,
+            preferredWidth: preferredWidth
+        )
+        resizeBoundBox.maxResizeWidth = resolved.maxResizeWidth
+        let nextMetrics = RenderMetrics(width: resolved.width, maxListHeight: resolved.maxListHeight)
+        if renderMetrics != nextMetrics {
+            renderMetrics = nextMetrics
+        }
+    }
+
     var body: some View {
-        let resolved = layout
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onGeometryChange(for: CGSize.self) { geometry in
-                // Quantize pane size to 4 pt while sliding so live split drags
-                // never re-evaluate the card's SwiftUI layout on every pixel.
-                CGSize(
-                    width: (geometry.size.width / 4).rounded(.down) * 4,
-                    height: (geometry.size.height / 4).rounded(.down) * 4
-                )
-            } action: { next in
-                if paneSize != next { paneSize = next }
+                geometry.size
+            } action: { size in
+                updateMetrics(for: size)
+            }
+            .onChange(of: preferredWidth) { _, _ in
+                if resizeBoundBox.lastPaneSize.width > 0 { updateMetrics(for: resizeBoundBox.lastPaneSize) }
+            }
+            .onChange(of: fitsBeside) { _, _ in
+                if resizeBoundBox.lastPaneSize.width > 0 { updateMetrics(for: resizeBoundBox.lastPaneSize) }
+            }
+            .onChange(of: interfaceScale) { _, _ in
+                if resizeBoundBox.lastPaneSize.width > 0 { updateMetrics(for: resizeBoundBox.lastPaneSize) }
             }
             .overlay(alignment: .topTrailing) {
-                if resolved.width > 0 { content(resolved) }
+                if let metrics = renderMetrics, metrics.width > 0 {
+                    let layout = MacPromptsCardLayout(
+                        width: metrics.width,
+                        maxListHeight: metrics.maxListHeight,
+                        maxResizeWidth: resizeBoundBox.maxResizeWidth
+                    )
+                    content(layout, resizeBoundBox)
+                }
             }
     }
 }
@@ -105,6 +157,8 @@ struct MacPromptsCard: View {
     var maxListHeight: CGFloat = 360
     /// Maximum scaled width the card may be dragged to inside its pane.
     var maxResizeWidth: CGFloat? = nil
+    /// Non-observed live width bound updated during window resizes.
+    var maxResizeWidthBox: MacPromptsResizeBoundBox? = nil
     /// The clicked row's jump status, shown in place of its time.
     var status: TerminalPromptRowStatus? = nil
     /// Whether the session allows composing new input (false for read-only pairings).
@@ -153,7 +207,51 @@ struct MacPromptsCard: View {
     @State private var hoveringResizeEdge = false
     @State private var dragStartWidth: CGFloat?
     @State private var dragWidth: CGFloat?
+    private final class PromptTextMemo {
+        private struct Entry {
+            let textCount: Int
+            let textHash: Int
+            let copyable: String
+            let oneLine: String
+            let hover: String
+        }
+        private var cache: [Int: Entry] = [:]
+
+        private func entry(for prompt: RichMessage) -> Entry {
+            let text = prompt.text ?? ""
+            let hash = text.hashValue
+            let count = text.count
+            if let existing = cache[prompt.seq], existing.textCount == count, existing.textHash == hash {
+                return existing
+            }
+            let copyable = UserPromptActions.copyableText(for: prompt)
+            let raw = prompt.chatBodyText ?? text
+            let collapsed = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let line: String
+            if !collapsed.isEmpty {
+                line = collapsed
+            } else if HostPasteAttachment.hasAttachments(in: prompt.text) || prompt.hasLocalImages {
+                line = String(localized: "chat.image.attachment_label")
+            } else {
+                line = ""
+            }
+            let hover = line.count > 800 ? String(line.prefix(800)) + "…" : line
+            let created = Entry(textCount: count, textHash: hash, copyable: copyable, oneLine: line, hover: hover)
+            cache[prompt.seq] = created
+            return created
+        }
+
+        func copyableText(for prompt: RichMessage) -> String { entry(for: prompt).copyable }
+        func oneLine(for prompt: RichMessage) -> String { entry(for: prompt).oneLine }
+        func hoverText(for prompt: RichMessage) -> String { entry(for: prompt).hover }
+
+        func hasCopyable(in prompts: [RichMessage]) -> Bool {
+            prompts.contains { !copyableText(for: $0).isEmpty }
+        }
+    }
+
     @State private var resizeCursorPushed = false
+    @State private var textMemo = PromptTextMemo()
 
     private var effectiveWidth: CGFloat { dragWidth ?? width }
     private var wantsResizeCursor: Bool { resizingWidth || hoveringResizeEdge }
@@ -172,13 +270,14 @@ struct MacPromptsCard: View {
     // MARK: - Open
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
+        let canCopyAny = textMemo.hasCopyable(in: prompts)
+        return VStack(alignment: .leading, spacing: 0) {
+            header(hasCopyablePrompts: canCopyAny)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 2 * interfaceScale) {
                         ForEach(prompts) { prompt in
-                            row(prompt).id(prompt.id)
+                            row(prompt, hasCopyablePrompts: canCopyAny).id(prompt.id)
                         }
                         // Keep the marker in the lazy layout so the final row
                         // is realized when SwiftUI scrolls to it. Its height plus
@@ -191,7 +290,7 @@ struct MacPromptsCard: View {
                     .background {
                         Color.clear
                             .contentShape(Rectangle())
-                            .contextMenu { cardContextMenu }
+                            .contextMenu { cardContextMenu(hasCopyablePrompts: canCopyAny) }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: {
                         if abs(listHeight - $0) >= 0.5 { listHeight = $0 }
@@ -235,14 +334,14 @@ struct MacPromptsCard: View {
                     .interfacePadding(Self.rowInset)
             }
             .contentShape(Rectangle())
-            .contextMenu { cardContextMenu }
+            .contextMenu { cardContextMenu(hasCopyablePrompts: canCopyAny) }
         }
         .frame(width: effectiveWidth)
         .background {
             let shape = RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
             shape.fill(onTerminal ? Color(nsColor: TerminalAppearance.background) : Palette.elevatedCanvas)
                 .contentShape(shape)
-                .contextMenu { cardContextMenu }
+                .contextMenu { cardContextMenu(hasCopyablePrompts: canCopyAny) }
         }
         .overlay {
             RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
@@ -255,7 +354,7 @@ struct MacPromptsCard: View {
         }
         .overlay(alignment: .leading) {
             if onCommitWidth != nil {
-                leadingResizeHandle
+                leadingResizeHandle(hasCopyablePrompts: canCopyAny)
             }
         }
         .shadow(color: .black.opacity(overContent ? 0.10 : 0.06), radius: 8, y: 3)
@@ -270,7 +369,7 @@ struct MacPromptsCard: View {
 
     // MARK: - Leading-edge width resize (anchored at top-trailing)
 
-    private var leadingResizeHandle: some View {
+    private func leadingResizeHandle(hasCopyablePrompts: Bool) -> some View {
         let edge = Self.resizeEdgeThickness
         return Color.clear
             .frame(width: edge)
@@ -284,7 +383,7 @@ struct MacPromptsCard: View {
                 onCommitWidth?(nil)
             }
             .highPriorityGesture(leadingResizeGesture)
-            .contextMenu { cardContextMenu }
+            .contextMenu { cardContextMenu(hasCopyablePrompts: hasCopyablePrompts) }
             .accessibilityIdentifier("corral.prompts.resize.leading")
     }
 
@@ -298,7 +397,8 @@ struct MacPromptsCard: View {
                 guard let start = dragStartWidth else { return }
                 let dx = value.location.x - value.startLocation.x
                 let minW = Self.minWidth * interfaceScale
-                let maxW = max(minW, maxResizeWidth ?? (Self.maxWidth * interfaceScale))
+                let liveMax = maxResizeWidthBox?.maxResizeWidth ?? maxResizeWidth ?? (Self.maxWidth * interfaceScale)
+                let maxW = max(minW, liveMax)
                 dragWidth = min(max(start - dx, minW), maxW)
             }
             .onEnded { _ in
@@ -322,7 +422,7 @@ struct MacPromptsCard: View {
         resizeCursorPushed = active
     }
 
-    private var header: some View {
+    private func header(hasCopyablePrompts: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.sm * interfaceScale) {
             Text("session.detail.user_prompts")
                 .interfaceFont(.headline)
@@ -347,10 +447,10 @@ struct MacPromptsCard: View {
         .interfacePadding(.bottom, Space.xs)
         .contentShape(Rectangle())
         .onTapGesture { setOpen(false) }
-        .contextMenu { cardContextMenu }
+        .contextMenu { cardContextMenu(hasCopyablePrompts: hasCopyablePrompts) }
     }
 
-    private func row(_ prompt: RichMessage) -> some View {
+    private func row(_ prompt: RichMessage, hasCopyablePrompts: Bool) -> some View {
         Button {
             currentID = prompt.id
             onSelect(prompt)
@@ -370,23 +470,19 @@ struct MacPromptsCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("corral.prompt.\(prompt.seq)")
-        .contextMenu { promptRowContextMenu(for: prompt) }
+        .contextMenu { promptRowContextMenu(for: prompt, hasCopyablePrompts: hasCopyablePrompts) }
         .onHover { inside in
             if inside { hoveredID = prompt.id } else if hoveredID == prompt.id { hoveredID = nil }
         }
         // Compact rows cut long prompts at two lines; hovering shows the rest.
-        .help(overContent ? Text(verbatim: Self.hoverText(prompt)) : Text("mac.prompts.jump"))
+        .help(overContent ? Text(verbatim: textMemo.hoverText(for: prompt)) : Text("mac.prompts.jump"))
     }
 
     // MARK: - Context menus (owner request 2026-12-13)
 
-    private var hasCopyablePrompts: Bool {
-        !UserPromptActions.copyAllText(from: prompts).isEmpty
-    }
-
     @ViewBuilder
-    private func promptRowContextMenu(for prompt: RichMessage) -> some View {
-        let promptText = UserPromptActions.copyableText(for: prompt)
+    private func promptRowContextMenu(for prompt: RichMessage, hasCopyablePrompts: Bool) -> some View {
+        let promptText = textMemo.copyableText(for: prompt)
         Group {
             Button {
                 performCopy(prompt)
@@ -425,7 +521,7 @@ struct MacPromptsCard: View {
     }
 
     @ViewBuilder
-    private var cardContextMenu: some View {
+    private func cardContextMenu(hasCopyablePrompts: Bool) -> some View {
         Group {
             Button {
                 performCopyAll()
@@ -555,7 +651,7 @@ struct MacPromptsCard: View {
     }
 
     private func promptText(_ prompt: RichMessage, lineLimit: Int) -> some View {
-        Text(verbatim: Self.oneLine(prompt))
+        Text(verbatim: textMemo.oneLine(for: prompt))
             .interfaceFont(.body)
             .foregroundStyle(Palette.inkPrimary)
             .lineLimit(lineLimit)
@@ -576,22 +672,6 @@ struct MacPromptsCard: View {
 
     private func setOpen(_ open: Bool) {
         withAnimation(MacMotion.disclosure(reduceMotion: reduceMotion)) { isOpen = open }
-    }
-
-    private static func oneLine(_ prompt: RichMessage) -> String {
-        let raw = prompt.chatBodyText ?? prompt.text ?? ""
-        let body = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        if !body.isEmpty { return body }
-        if HostPasteAttachment.hasAttachments(in: prompt.text) || prompt.hasLocalImages {
-            return String(localized: "chat.image.attachment_label")
-        }
-        return ""
-    }
-
-    /// Bounded so a very long prompt does not open a screen-sized tooltip.
-    private static func hoverText(_ prompt: RichMessage) -> String {
-        let text = oneLine(prompt)
-        return text.count > 800 ? String(text.prefix(800)) + "…" : text
     }
 
     /// `HH:mm` today, `MM-dd HH:mm` earlier; nothing when the history has no time.

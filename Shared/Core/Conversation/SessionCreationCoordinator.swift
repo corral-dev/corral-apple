@@ -14,6 +14,7 @@ enum SessionCreationError: LocalizedError {
 enum SessionCreationCoordinator {
     static func create(
         hostID: String, runtimeID: String, cwd: String, supportsReceipts: Bool,
+        scope: String? = nil,
         call: (String, [String: Any]) async throws -> Any
     ) async throws -> SessionSummary {
         #if DEBUG
@@ -23,6 +24,7 @@ enum SessionCreationCoordinator {
         #endif
         var params: [String: Any] = ["runtime": runtimeID]
         if !cwd.isEmpty { params["cwd"] = cwd }
+        if let scope, !scope.isEmpty { params["scope"] = scope }
         let record = supportsReceipts
             ? try PendingSessionCreationStore.begin(hostID: hostID, runtimeID: runtimeID, cwd: cwd) : nil
         if let record { params["command_id"] = record.commandID }

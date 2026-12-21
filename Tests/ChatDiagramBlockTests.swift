@@ -60,4 +60,13 @@ final class ChatDiagramBlockTests: XCTestCase {
         let source = "```mermaid\nflowchart LR\n" + String(repeating: "A-->B\n", count: 3000) + "```"
         XCTAssertTrue(try candidates(source).isEmpty)
     }
+
+    func testSmallDiagramInsideLongMessageStillExtracts() throws {
+        let filler = String(repeating: "这是一个用于验证超长中文消息仍能正常提取图表块的段落内容。\n\n", count: 320)
+        let source = filler + "```mermaid\nflowchart LR\nA-->B\n```\n"
+        XCTAssertGreaterThan(source.utf8.count, 25_000)
+        let blocks = try candidates(source)
+        XCTAssertEqual(blocks.count, 1)
+        XCTAssertEqual(blocks.first?.kind, .mermaid)
+    }
 }

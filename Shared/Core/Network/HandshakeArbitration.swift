@@ -186,10 +186,27 @@ nonisolated final class HandshakeArbiter<Win: Sendable>: @unchecked Sendable {
         cont?.resume(returning: win)
     }
 
+    private static func isAuthRejection(_ error: Error) -> Bool {
+        if let connError = error as? RemoteClient.ConnectionError {
+            switch connError {
+            case .pairingRequired, .handshakeRejectedByPeer:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
     private func fail(_ error: Error) {
         lock.lock()
         finished += 1
-        if !(error is CancellationError) { lastError = error }
+        if !(error is CancellationError) {
+            // Preserve explicit peer auth/pairing rejection over later generic transport failures (e.g. relay -1011).
+            if lastError.map(Self.isAuthRejection) != true || Self.isAuthRejection(error) {
+                lastError = error
+            }
+        }
         guard !settled, finished >= launched else {
             lock.unlock()
             return
@@ -206,7 +223,10 @@ nonisolated final class HandshakeArbiter<Win: Sendable>: @unchecked Sendable {
     }
 
     private func timeOut() {
-        settle(with: RemoteClient.ConnectionError.timeout)
+        lock.lock()
+        let authError = lastError.flatMap { Self.isAuthRejection($0) ? $0 : nil }
+        lock.unlock()
+        settle(with: authError ?? RemoteClient.ConnectionError.timeout)
     }
 
     func cancelAll() {
