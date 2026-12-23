@@ -22,14 +22,13 @@ enum DesktopSidebarProjection {
         enum Kind: Hashable {
             case pinned
             case bucket(Bucket)
-            case smartStagingNew
             case smartPinnedActive
             case smartGroup(id: String, name: String, desc: String)
             case smartFallback
 
             var isSmartSection: Bool {
                 switch self {
-                case .smartGroup, .smartStagingNew, .smartPinnedActive, .smartFallback: true
+                case .smartGroup, .smartPinnedActive, .smartFallback: true
                 case .pinned, .bucket: false
                 }
             }
@@ -59,7 +58,6 @@ enum DesktopSidebarProjection {
             case .bucket(.yesterday): "yesterday"
             case .bucket(.weekday(let day)): "weekday-\(day)"
             case .bucket(.older): "older"
-            case .smartStagingNew: "smart-staging-new"
             case .smartPinnedActive: "smart-pinned-active"
             case .smartGroup(let id, _, _): "smart-group-\(id)"
             case .smartFallback: "smart-fallback"
@@ -222,8 +220,8 @@ enum DesktopSidebarProjection {
     }
 
 
-    /// Flat 1-level smart-list projection (Option A): pinned active at top,
-    /// active work domains in host recency order, and recent uncategorized fallback at bottom.
+    /// Flat 1-level smart-list projection shared through `SmartListSectionAdapter`:
+    /// pinned active, topic sections, and one unified Other section.
     /// Every item reuses the host's live `SessionSummary` so session row rendering is untouched.
     static func smartSections(
         snapshot: SmartListSnapshot?,
@@ -232,117 +230,40 @@ enum DesktopSidebarProjection {
         allowEmbeddedFallback: Bool = true,
         installedRuntimeIDs: Set<String>? = nil,
         isDeleted: (String) -> Bool = { _ in false },
-        resolveKey: (String) -> String = { $0 }
+        resolveKey: (String) -> String = { $0 },
+        now: TimeInterval = Date().timeIntervalSince1970
     ) -> [Section] {
-        var byKey: [String: SessionSummary] = [:]
-        byKey.reserveCapacity(sessions.count)
-        for s in sessions where ActiveRuntimeVisibility.isListVisible(s) && !isDeleted(s.key) {
-            let resolved = resolveKey(s.key)
-            guard !isDeleted(resolved) else { continue }
-            byKey[resolved] = s
-            if resolved != s.key {
-                byKey[s.key] = s
-            }
-        }
         var splitByKey: [String: DesktopGroup] = [:]
         for group in layout.groups {
             for member in group.members where splitByKey[member] == nil {
                 splitByKey[member] = group
             }
         }
-        func resolve(
-            _ members: [SmartListMember],
-            seen: inout Set<String>,
-            allowFallback: Bool
-        ) -> [Item] {
-            var items: [Item] = []
-            for m in members {
-                let resolved = resolveKey(m.key)
-                if isDeleted(m.key) || isDeleted(resolved) || (!m.ref.isEmpty && isDeleted(m.ref)) {
-                    continue
-                }
-                guard seen.insert(resolved).inserted else { continue }
-                if let live = byKey[resolved] ?? byKey[m.key] {
-                    items.append(Item(session: live, split: splitByKey[live.key] ?? splitByKey[resolved] ?? splitByKey[m.key]))
-                } else if allowFallback {
-                    let fallback = m.fallbackSessionSummary()
-                    if ActiveRuntimeVisibility.isListVisible(fallback, installedIDs: installedRuntimeIDs) {
-                        items.append(Item(session: fallback, split: splitByKey[resolved] ?? splitByKey[m.key]))
-                    }
-                }
+        return SmartListSectionAdapter.sections(
+            snapshot: snapshot,
+            sessions: sessions,
+            now: now,
+            allowEmbeddedFallback: allowEmbeddedFallback,
+            installedRuntimeIDs: installedRuntimeIDs,
+            isDeleted: isDeleted,
+            resolveKey: resolveKey
+        ).map { resolved in
+            let kind: Section.Kind
+            switch resolved.kind {
+            case .pinnedActive:
+                kind = .smartPinnedActive
+            case .topic(let id, let name, let desc):
+                kind = .smartGroup(id: id, name: name, desc: desc)
+            case .other:
+                kind = .smartFallback
             }
-            return items
-        }
-
-        guard let snapshot else {
-            let fallback = sessions
-                .filter { ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key)) }
-                .map { Item(session: $0, split: splitByKey[$0.key]) }
-            return fallback.isEmpty ? [] : [Section(kind: .smartFallback, items: fallback)]
-        }
-
-        var seen = Set<String>()
-        var result: [Section] = []
-
-        var stagingItems = resolve(snapshot.stagingNew, seen: &seen, allowFallback: false)
-        let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
-        var orderedSections: [(lastActiveAt: Double, section: Section)] = []
-        for group in snapshot.groups {
-            let groupItems = resolve(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
-            if !groupItems.isEmpty {
-                let lastActive = groupItems.map(\.session.mtime).max() ?? group.lastActiveAt
-                orderedSections.append((
-                    lastActive,
-                    Section(
-                        kind: .smartGroup(id: group.id, name: group.name, desc: group.desc),
-                        items: groupItems
-                    )
-                ))
+            let items = resolved.items.compactMap { item -> Item? in
+                guard !CocoSessionIsolation.isIsolated(item.session) else { return nil }
+                let split = item.lookupKeys.lazy.compactMap { splitByKey[$0] }.first
+                return Item(session: item.session, split: split)
             }
+            return Section(kind: kind, items: items)
         }
-        let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
-        if !fallbackItems.isEmpty {
-            let fallbackLastActive = fallbackItems.map(\.session.mtime).max() ?? 0
-            let fallbackEntry = (fallbackLastActive, Section(kind: .smartFallback, items: fallbackItems))
-            if let insertIdx = orderedSections.firstIndex(where: { $0.lastActiveAt < fallbackLastActive }) {
-                orderedSections.insert(fallbackEntry, at: insertIdx)
-            } else {
-                orderedSections.append(fallbackEntry)
-            }
-        }
-
-        // Surface any newly created live session immediately (0ms) even before the next smartlist poll,
-        // while excluding stale live sessions outside the smartlist window.
-        let nowTs = Date().timeIntervalSince1970
-        for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
-            && !isDeleted(s.key)
-            && !isDeleted(resolveKey(s.key))
-            && s.live
-            && (nowTs - s.mtime) <= SessionListStore.Section.optimisticStagingRecencyWindow
-        {
-            let resolved = resolveKey(s.key)
-            if seen.insert(resolved).inserted {
-                stagingItems.insert(Item(session: s, split: splitByKey[s.key] ?? splitByKey[resolved]), at: 0)
-            }
-        }
-
-        if !stagingItems.isEmpty {
-            result.append(Section(kind: .smartStagingNew, items: stagingItems))
-        }
-        if !pinnedItems.isEmpty {
-            result.append(Section(kind: .smartPinnedActive, items: pinnedItems))
-        }
-        result.append(contentsOf: orderedSections.map(\.section))
-
-        if result.isEmpty {
-            let fallback = sessions
-                .filter { ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key)) }
-                .map { Item(session: $0, split: splitByKey[$0.key]) }
-            if !fallback.isEmpty {
-                result.append(Section(kind: .smartFallback, items: fallback))
-            }
-        }
-        return result
     }
 
     /// Local filter (the TUI's project filter box): title or project path.

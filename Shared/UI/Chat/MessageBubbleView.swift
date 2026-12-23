@@ -69,6 +69,8 @@ struct MessageBubbleView: View, Equatable {
     let message: RichMessage
     var runtimeID: String? = nil
     var onRetry: (() -> Void)? = nil
+    /// Opens the full-screen reader for overflowing assistant messages on iOS.
+    var onExpand: (() -> Void)? = nil
     /// Explicit style inputs instead of environment: row equality must cover
     /// every dynamic input, or a pruned row would keep stale zoom/theme text.
     /// Callers pass the live values; previews/tests use the same defaults the
@@ -104,6 +106,9 @@ struct MessageBubbleView: View, Equatable {
 
     /// Capped text still has hidden lines below its fade.
     @State private var hasMoreBelow = false
+    #if os(iOS)
+    @State private var isTextOverflowing = false
+    #endif
     #if os(macOS)
     @State private var hovering = false
     @State private var copied = false
@@ -248,6 +253,13 @@ struct MessageBubbleView: View, Equatable {
                         maxHeight: bubbleTextCap,
                         autoFollowBottom: message.isStreaming,
                         onMoreBelowChange: { hasMoreBelow = $0 },
+                        onOverflowChange: { overflowing in
+                            #if os(iOS)
+                            isTextOverflowing = overflowing
+                            #else
+                            _ = overflowing
+                            #endif
+                        },
                         sourceMarkdown: body,
                         linkHandler: fileLinkHandler,
                         isUserBubble: isUser,
@@ -295,6 +307,18 @@ struct MessageBubbleView: View, Equatable {
                 alignment: isUser ? .trailing : .leading
             )
             .background(hasBubble ? bubbleFill : Color.clear, in: bubbleShape)
+            #if os(iOS)
+            .overlay(alignment: .topTrailing) {
+                if !isUser, isTextOverflowing, let onExpand {
+                    expandFullScreenButton(action: onExpand)
+                }
+            }
+            .onChange(of: displayText) { _, newValue in
+                if newValue == nil || newValue?.isEmpty == true {
+                    isTextOverflowing = false
+                }
+            }
+            #endif
             .task(id: "\(message.isStreaming ? "stream" : "official")|\(imageLoader.map(ObjectIdentifier.init).map(String.init(describing:)) ?? "")|\(imageLoader?.isAvailable == true)|\(imageLoader?.clientGeneration ?? 0)|\(colorScheme)|\(message.isStreaming ? "" : body)") {
                 guard !message.isStreaming else { return }
                 await imageLoader?.diagrams.prepare(text: body, dark: colorScheme == .dark)
@@ -392,6 +416,35 @@ struct MessageBubbleView: View, Equatable {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
+
+    #if os(iOS)
+    private func expandFullScreenButton(action: @escaping () -> Void) -> some View {
+        let visualSize = 28 * interfaceScale
+        let hitSize = 40 * interfaceScale
+        let surfaceFill = Palette.pageCanvas.opacity(colorScheme == .dark ? 0.88 : 0.92)
+        let borderColor = Palette.inkPrimary.opacity(colorScheme == .dark ? 0.14 : 0.10)
+        return Button {
+            HapticFeedback.shared.emit(.selection)
+            action()
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .interfaceFont(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Palette.inkSecondary)
+                .frame(width: visualSize, height: visualSize)
+                .background(surfaceFill, in: Circle())
+                .overlay(Circle().strokeBorder(borderColor, lineWidth: 0.5))
+                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.06), radius: 3, y: 1)
+                .frame(width: hitSize, height: hitSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .padding(.top, 2 * interfaceScale)
+        .padding(.trailing, 2 * interfaceScale)
+        .accessibilityLabel(Text("chat.message.expand_fullscreen"))
+        .accessibilityHint(Text("chat.message.expand_fullscreen_hint"))
+        .accessibilityIdentifier("chat.message.expand_button.\(message.seq)")
+    }
+    #endif
 
     /// User messages always sit in a bubble; assistant text is bubble-free on the Mac.
     private var hasBubble: Bool { isUser || ChatLayout.assistantUsesBubble }

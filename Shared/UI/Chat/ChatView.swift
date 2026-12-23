@@ -10,8 +10,10 @@ enum ChatTimelineRhythm {
         in items: [ConversationTimelineItem]
     ) -> CGFloat {
         guard index > 0, index < items.count else { return 0 }
-        switch (items[index - 1], items[index]) {
-        case (.message, .message):
+        let prev = items[index - 1]
+        let curr = items[index]
+        switch (prev, curr) {
+        case (.message, .message), (.message, .turnFold), (.toolGroup, .turnFold):
             return Space.sm
         case (.toolGroup, .toolGroup):
             return 0
@@ -64,7 +66,11 @@ struct ChatView: View {
     private var displayTimelineItems: [ConversationTimelineItem] {
         ConversationMessagePolicy.visibleTimelineItems(
             from: store.timelineItems,
-            showAgentActivity: showAgentActivity
+            showAgentActivity: showAgentActivity,
+            autoCollapseCompletedTurns: autoCollapseCompletedTurns,
+            expandedTurnKeys: store.expandedTurnKeys,
+            isAssistantWorking: store.isAssistantWorking || sessionMarker == .working,
+            hasPendingPrompts: !store.prompts.isEmpty
         )
     }
 
@@ -103,7 +109,7 @@ struct ChatView: View {
         var bytes = 0
         for index in (0..<end).reversed().prefix(itemLimit) {
             let cost: Int
-            if case .message(let message) = items[index] {
+            if case .message(let message, _) = items[index] {
                 cost = message.text?.utf8.count ?? 0
             } else {
                 cost = 256
@@ -140,7 +146,11 @@ struct ChatView: View {
     private var displayTimelineItems: [ConversationTimelineItem] {
         ConversationMessagePolicy.visibleTimelineItems(
             from: store.timelineItems,
-            showAgentActivity: showAgentActivity
+            showAgentActivity: showAgentActivity,
+            autoCollapseCompletedTurns: autoCollapseCompletedTurns,
+            expandedTurnKeys: store.expandedTurnKeys,
+            isAssistantWorking: store.isAssistantWorking || sessionMarker == .working,
+            hasPendingPrompts: !store.prompts.isEmpty
         )
     }
     #endif
@@ -160,8 +170,20 @@ struct ChatView: View {
     /// Request that refused a composer send: its card shows the quiet hint.
     var blockedQuestionRequestID: String? = nil
     var showAgentActivity: Bool = ChatDisplayPreferences.showAgentActivityDefault
+    var autoCollapseCompletedTurns: Bool = ChatDisplayPreferences.autoCollapseCompletedTurnsDefault
     /// The same request once its row is loaded; the scroll view consumes it.
     @State private var revealedMessageID: String?
+    #if os(iOS)
+    private struct ExpandedMessageTarget: Identifiable, Equatable {
+        let seq: Int
+        let snapshot: RichMessage
+        var id: Int { seq }
+    }
+    @State private var expandedMessageTarget: ExpandedMessageTarget?
+    @State private var pendingExpandedFileOpen: (seq: Int, link: ChatFileLink)?
+    @State private var pendingExpandedDiagram: ChatDiagramInspection?
+    @Environment(\.chatFileLoader) private var fileLoader
+    #endif
     var onQuestionSubmit: ((String, [NativeQuestionAnswer]) -> Void)?
     var onRetryMessage: ((RichMessage) -> Void)?
 
@@ -187,6 +209,7 @@ struct ChatView: View {
         scrollToMessageID: Binding<String?> = .constant(nil),
         blockedQuestionRequestID: String? = nil,
         showAgentActivity: Bool = ChatDisplayPreferences.showAgentActivityDefault,
+        autoCollapseCompletedTurns: Bool = ChatDisplayPreferences.autoCollapseCompletedTurnsDefault,
         onQuestionSubmit: ((String, [NativeQuestionAnswer]) -> Void)? = nil,
         onRetryMessage: ((RichMessage) -> Void)? = nil
     ) {
@@ -201,6 +224,7 @@ struct ChatView: View {
         self._scrollToMessageID = scrollToMessageID
         self.blockedQuestionRequestID = blockedQuestionRequestID
         self.showAgentActivity = showAgentActivity
+        self.autoCollapseCompletedTurns = autoCollapseCompletedTurns
         self.onQuestionSubmit = onQuestionSubmit
         self.onRetryMessage = onRetryMessage
     }
@@ -221,13 +245,43 @@ struct ChatView: View {
                 scrollToMessageID = nil
                 Task { await reveal(messageID) }
             }
+            #if os(iOS)
+            .fullScreenCover(item: $expandedMessageTarget, onDismiss: {
+                if let fileOpen = pendingExpandedFileOpen {
+                    pendingExpandedFileOpen = nil
+                    fileLoader?.open(seq: fileOpen.seq, link: fileOpen.link)
+                }
+                if let diagram = pendingExpandedDiagram {
+                    pendingExpandedDiagram = nil
+                    imageLoader?.diagrams.inspection = diagram
+                }
+            }) { target in
+                let liveMessage = store.visibleMessages.first(where: { $0.seq == target.seq }) ?? target.snapshot
+                FullScreenMessageView(
+                    message: liveMessage,
+                    runtimeID: runtimeID,
+                    onDismiss: { expandedMessageTarget = nil },
+                    onOpenFileLink: { seq, link in
+                        pendingExpandedFileOpen = (seq, link)
+                        expandedMessageTarget = nil
+                    },
+                    onOpenDiagramInspection: { inspection in
+                        pendingExpandedDiagram = inspection
+                        expandedMessageTarget = nil
+                    }
+                )
+                .environment(\.sessionTextScale, sessionTextScale)
+                .environment(\.chatImageLoader, imageLoader)
+                .environment(\.chatFileLoader, fileLoader)
+            }
+            #endif
             #if os(macOS)
             .task(id: ObjectIdentifier(store)) {
                 let textsToPreparse = store.timelineItems
                     .suffix(macAutoPrepItemLimit)
                     .reversed()
                     .compactMap { item -> String? in
-                        guard case .message(let message) = item,
+                        guard case .message(let message, _) = item,
                               let body = message.chatBodyText, !body.isEmpty else { return nil }
                         return body
                     }
@@ -275,6 +329,11 @@ struct ChatView: View {
                     macHistoryStartID = nil
                 }
             }
+            .onChange(of: autoCollapseCompletedTurns) { _, _ in
+                if let id = macHistoryStartID, !displayTimelineItems.contains(where: { $0.id == id }) {
+                    macHistoryStartID = nil
+                }
+            }
             #endif
     }
 
@@ -285,6 +344,18 @@ struct ChatView: View {
            messageID.hasPrefix(prefix),
            let seq = Int(messageID.dropFirst(prefix.count)), seq > 0 {
             await store.loadEarlier(through: seq)
+        }
+        // If target message is inside a collapsed turn fold, expand that turn so it becomes visible.
+        if messageID.hasPrefix(prefix),
+           let seq = Int(messageID.dropFirst(prefix.count)), seq > 0 {
+            for item in displayTimelineItems {
+                if case .turnFold(let summary, let isExpanded) = item,
+                   !isExpanded,
+                   summary.sourceSeqs.contains(seq) {
+                    store.expandedTurnKeys.insert(summary.turnKey)
+                    break
+                }
+            }
         }
         #if os(macOS)
         // Only widen the window: trimming rows above an already visible target
@@ -355,7 +426,7 @@ struct ChatView: View {
         revisionsBySeq.reserveCapacity(items.count)
         referencesBySeq.reserveCapacity(items.count)
         for item in items {
-            guard case .message(let message) = item else { continue }
+            guard case .message(let message, _) = item else { continue }
             let refs = message.text.map(ChatImageReferenceCache.references(in:)) ?? []
             if !refs.isEmpty { referencesBySeq[message.seq] = refs }
             revisionsBySeq[message.seq] = mediaRevision(message: message, references: refs)
@@ -370,7 +441,7 @@ struct ChatView: View {
             .modifier(MacConversationTextSelection(
                 identity: ObjectIdentifier(store),
                 messages: items.compactMap { item in
-                    if case .message(let message) = item { return message }
+                    if case .message(let message, _) = item { return message }
                     return nil
                 },
                 documentOverride: textDocument,
@@ -438,7 +509,7 @@ struct ChatView: View {
     @Environment(\.chatImageLoader) private var imageLoader
 
     private func mediaRevision(_ item: ConversationTimelineItem) -> Int {
-        guard case .message(let message) = item else { return 0 }
+        guard case .message(let message, _) = item else { return 0 }
         let refs = message.text.map(ChatImageReferenceCache.references(in:)) ?? []
         return mediaRevision(message: message, references: refs)
     }
@@ -462,6 +533,11 @@ struct ChatView: View {
             && HostPasteAttachment.hasAttachments(in: text)
         let hasResolvedMention = hasMention && message.seq > 0
             && imageLoader?.hasResolvedMentionImage(seq: message.seq, references: references) == true
+        if hasExplicit || hasUserAttachments || hasMention {
+            rev = rev &+ (imageLoader != nil ? 1 : 0)
+            rev = rev &+ (imageLoader?.isAvailable == true ? 2 : 0)
+            rev = rev &+ ((imageLoader?.clientGeneration ?? 0) &* 31)
+        }
         if hasExplicit || hasUserAttachments || hasResolvedMention {
             rev = rev &+ (imageLoader?.revision ?? 0)
         }
@@ -475,7 +551,7 @@ struct ChatView: View {
                 ChatTimeSeparator(date: separator)
             }
             switch item {
-            case .message(let message):
+            case .message(let message, _):
                 MessageBubbleView(
                     message: message,
                     runtimeID: runtimeID,
@@ -484,6 +560,14 @@ struct ChatView: View {
                     // without a dead button.
                     onRetry: message.text?.isEmpty == false
                         ? { onRetryMessage?(message) } : nil,
+                    onExpand: {
+                        #if os(iOS)
+                        guard message.role.lowercased() != "user" else { return nil }
+                        return { expandedMessageTarget = ExpandedMessageTarget(seq: message.seq, snapshot: message) }
+                        #else
+                        return nil
+                        #endif
+                    }(),
                     interfaceScale: interfaceScale,
                     sessionTextScale: sessionTextScale,
                     colorScheme: colorScheme,
@@ -491,13 +575,30 @@ struct ChatView: View {
                     selectionDocumentID: textDocumentID,
                     mediaRevision: mediaRevision(item)
                 )
-            case .toolGroup(_, let sourceSeqs, let tools):
+            case .toolGroup(_, let sourceSeqs, let tools, _):
                 ToolActivityView(
                     tools: tools,
                     sourceSeqs: sourceSeqs,
                     runtimeID: runtimeID,
                     onNeedDetails: { await store.fetchToolDetails(sourceSeqs: $0) },
                     detailSourceID: ObjectIdentifier(store),
+                    interfaceScale: interfaceScale,
+                    sessionTextScale: sessionTextScale,
+                    colorScheme: colorScheme
+                )
+            case .turnFold(let summary, let isExpanded):
+                TurnFoldToggleView(
+                    summary: summary,
+                    isExpanded: isExpanded,
+                    onToggle: { store.toggleTurnFold(summary.turnKey) },
+                    interfaceScale: interfaceScale,
+                    sessionTextScale: sessionTextScale,
+                    colorScheme: colorScheme
+                )
+            case .turnFoldCollapse(let summary):
+                TurnFoldCollapseButtonView(
+                    turnKey: summary.turnKey,
+                    onCollapse: { store.toggleTurnFold(summary.turnKey) },
                     interfaceScale: interfaceScale,
                     sessionTextScale: sessionTextScale,
                     colorScheme: colorScheme
@@ -559,7 +660,7 @@ struct ChatView: View {
             let gap = ChatTimelineRhythm.leadingGap(before: index, in: items)
             let separator = separators[item.id]
             let nativeMessage: MacNativeMessageDescriptor?
-            if case .message(let message) = item {
+            if case .message(let message, _) = item {
                 revision = mediaRevisions[message.seq] ?? 0
                 nativeMessage = nativeMessageDescriptor(
                     for: message,

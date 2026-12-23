@@ -13,7 +13,6 @@ final class SessionListStore {
         case today([SessionSummary])
         case yesterday([SessionSummary])
         case earlier([SessionSummary])
-        case smartStagingNew([SessionSummary])
         case smartPinnedActive([SessionSummary])
         case smartGroup(id: String, name: String, desc: String, sessions: [SessionSummary])
         case smartFallback([SessionSummary])
@@ -25,7 +24,6 @@ final class SessionListStore {
             case .today: "today"
             case .yesterday: "yesterday"
             case .earlier: "earlier"
-            case .smartStagingNew: "smart-staging-new"
             case .smartPinnedActive: "smart-pinned-active"
             case let .smartGroup(id, _, _, _): "smart-group-\(id)"
             case .smartFallback: "smart-fallback"
@@ -36,7 +34,7 @@ final class SessionListStore {
             switch self {
             case let .waiting(items), let .pinned(items), let .today(items),
                  let .yesterday(items), let .earlier(items),
-                 let .smartStagingNew(items), let .smartPinnedActive(items), let .smartFallback(items):
+                 let .smartPinnedActive(items), let .smartFallback(items):
                 items
             case let .smartGroup(_, _, _, items):
                 items
@@ -45,7 +43,8 @@ final class SessionListStore {
 
         /// Only optimistically stage unseen live sessions that were active within this window,
         /// so stale pinned/out-of-window live sessions never get stuck in "Organizing".
-        static let optimisticStagingRecencyWindow: TimeInterval = 300
+        static let optimisticStagingRecencyWindow: TimeInterval =
+            SmartListSectionAdapter.optimisticStagingRecencyWindow
 
         static func smartSections(
             snapshot: SmartListSnapshot?,
@@ -56,95 +55,25 @@ final class SessionListStore {
             isDeleted: (String) -> Bool = { _ in false },
             resolveKey: (String) -> String = { $0 }
         ) -> [Section] {
-            var byKey: [String: SessionSummary] = [:]
-            byKey.reserveCapacity(sessions.count)
-            for s in sessions where ActiveRuntimeVisibility.isListVisible(s) && !isDeleted(s.key) {
-                let resolved = resolveKey(s.key)
-                guard !isDeleted(resolved) else { continue }
-                byKey[resolved] = s
-                if resolved != s.key {
-                    byKey[s.key] = s
+            SmartListSectionAdapter.sections(
+                snapshot: snapshot,
+                sessions: sessions,
+                now: now,
+                allowEmbeddedFallback: allowEmbeddedFallback,
+                installedRuntimeIDs: installedRuntimeIDs,
+                isDeleted: isDeleted,
+                resolveKey: resolveKey
+            ).map { section in
+                let sessions = section.items.map(\.session)
+                switch section.kind {
+                case .pinnedActive:
+                    return .smartPinnedActive(sessions)
+                case .topic(let id, let name, let desc):
+                    return .smartGroup(id: id, name: name, desc: desc, sessions: sessions)
+                case .other:
+                    return .smartFallback(sessions)
                 }
             }
-            func resolve(
-                _ members: [SmartListMember],
-                seen: inout Set<String>,
-                allowFallback: Bool
-            ) -> [SessionSummary] {
-                var items: [SessionSummary] = []
-                for m in members {
-                    let resolved = resolveKey(m.key)
-                    if isDeleted(m.key) || isDeleted(resolved) || (!m.ref.isEmpty && isDeleted(m.ref)) {
-                        continue
-                    }
-                    guard seen.insert(resolved).inserted else { continue }
-                    if let live = byKey[resolved] ?? byKey[m.key] {
-                        items.append(live)
-                    } else if allowFallback {
-                        let fallback = m.fallbackSessionSummary()
-                        if ActiveRuntimeVisibility.isListVisible(fallback, installedIDs: installedRuntimeIDs) {
-                            items.append(fallback)
-                        }
-                    }
-                }
-                return items
-            }
-
-            guard let snapshot else {
-                let fallback = sessions.filter {
-                    ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key))
-                }
-                return fallback.isEmpty ? [] : [.smartFallback(fallback)]
-            }
-
-            var seen = Set<String>()
-            var result: [Section] = []
-            var stagingItems = resolve(snapshot.stagingNew, seen: &seen, allowFallback: false)
-            let pinnedItems = resolve(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
-            var orderedSections: [(lastActiveAt: Double, section: Section)] = []
-            for group in snapshot.groups {
-                let items = resolve(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
-                if !items.isEmpty {
-                    let lastActive = items.map(\.mtime).max() ?? group.lastActiveAt
-                    orderedSections.append((
-                        lastActive,
-                        .smartGroup(id: group.id, name: group.name, desc: group.desc, sessions: items)
-                    ))
-                }
-            }
-            let fallbackItems = resolve(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
-            if !fallbackItems.isEmpty {
-                let fallbackLastActive = fallbackItems.map(\.mtime).max() ?? 0
-                let fallbackEntry = (fallbackLastActive, Section.smartFallback(fallbackItems))
-                if let insertIdx = orderedSections.firstIndex(where: { $0.lastActiveAt < fallbackLastActive }) {
-                    orderedSections.insert(fallbackEntry, at: insertIdx)
-                } else {
-                    orderedSections.append(fallbackEntry)
-                }
-            }
-
-            for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
-                && !isDeleted(s.key)
-                && !isDeleted(resolveKey(s.key))
-                && s.live
-                && (now - s.mtime) <= optimisticStagingRecencyWindow
-            {
-                let resolved = resolveKey(s.key)
-                if seen.insert(resolved).inserted {
-                    stagingItems.insert(s, at: 0)
-                }
-            }
-
-            if !stagingItems.isEmpty { result.append(.smartStagingNew(stagingItems)) }
-            if !pinnedItems.isEmpty { result.append(.smartPinnedActive(pinnedItems)) }
-            result.append(contentsOf: orderedSections.map(\.section))
-            if result.isEmpty {
-                let fallback = sessions.filter {
-                    ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key))
-                }
-                if !fallback.isEmpty { result.append(.smartFallback(fallback)) }
-            }
-            return result
         }
     }
 
@@ -692,12 +621,22 @@ final class SessionListStore {
     ) {
         if let revision, revision < acceptedRevision { return }
         if let revision { acceptedRevision = revision }
-        // If the host emits both an old key and its previously aliased target in the
-        // same snapshot, they are two distinct live sessions — evict the stale alias
-        // so the provisional session can never collide with or overwrite the canonical one.
-        let rawIncomingKeys = Set(sessions.map(\.key))
+        // If the host emits an explicit empty provisional shell alongside its
+        // previously aliased canonical target, evict the stale alias so the
+        // provisional session cannot collide with or overwrite the canonical one.
+        let incomingByRawKey = Dictionary(
+            sessions.map { ($0.key, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         var staleAliasesEvicted = false
-        for (oldKey, targetKey) in aliasByKey where rawIncomingKeys.contains(oldKey) && rawIncomingKeys.contains(targetKey) {
+        for (oldKey, targetKey) in aliasByKey {
+            guard let oldSummary = incomingByRawKey[oldKey],
+                  let targetSummary = incomingByRawKey[targetKey],
+                  oldSummary.resolvedCorralID.isEmpty,
+                  oldSummary.sizeKB <= 0,
+                  !targetSummary.resolvedCorralID.isEmpty else {
+                continue
+            }
             aliasByKey[oldKey] = nil
             staleAliasesEvicted = true
         }
@@ -776,12 +715,12 @@ final class SessionListStore {
             return hadRecord
         }
         if let revision, let previous = revisionByKey[key], revision < previous { return false }
-        // Never allow an aliased provisional summary (no Corral ID, zero history) to
-        // overwrite an already-known canonical session record.
-        if incoming.key != key,
-           let current = recordsByKey[key],
+        // Never allow a provisional or empty shell (no Corral ID, and either aliased
+        // or zero history) to overwrite an already-known canonical session record.
+        if let current = recordsByKey[key],
            incoming.resolvedCorralID.isEmpty,
-           !current.resolvedCorralID.isEmpty {
+           !current.resolvedCorralID.isEmpty,
+           incoming.key != key || incoming.sizeKB <= 0 {
             return false
         }
         var merged = incoming

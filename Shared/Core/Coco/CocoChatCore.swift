@@ -51,10 +51,17 @@ nonisolated enum CocoDraftPolicy {
 
 /// Cross-device session selection and preview helpers for Coco.
 nonisolated enum CocoSessionPolicy {
+    static let canonicalMainKey = "coco:main"
     static let runtimePreferenceOrder = ["pi", "claude", "codex", "opencode", "cursor", "antigravity"]
 
+    static func isCanonicalMainKey(_ key: String?) -> Bool {
+        guard let key else { return false }
+        return key.caseInsensitiveCompare(canonicalMainKey) == .orderedSame
+    }
+
     static func isCocoSession(_ session: SessionSummary) -> Bool {
-        session.scope?.caseInsensitiveCompare("coco") == .orderedSame
+        isCanonicalMainKey(session.key)
+            || session.scope?.caseInsensitiveCompare("coco") == .orderedSame
             || CocoSessionIsolation.isCocoCwd(session.cwd)
     }
 
@@ -65,6 +72,11 @@ nonisolated enum CocoSessionPolicy {
         sessions
             .filter(isCocoSession)
             .sorted { lhs, rhs in
+                let lhsMain = isCanonicalMainKey(lhs.key)
+                let rhsMain = isCanonicalMainKey(rhs.key)
+                if lhsMain != rhsMain {
+                    return lhsMain
+                }
                 if lhs.live != rhs.live {
                     return lhs.live && !rhs.live
                 }
@@ -283,10 +295,6 @@ nonisolated struct CocoTimelineEvent: Codable, Equatable, Identifiable, Sendable
     let createdAtMs: Int64
 
     var id: Int64 { seq }
-
-    var isProactiveBannerCandidate: Bool {
-        kind == "proactive_message" || kind == "job_completed" || kind == "job_failed"
-    }
 
     var deepLinkSessionKey: String? {
         guard let payloadJSON,

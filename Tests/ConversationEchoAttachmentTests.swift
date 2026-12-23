@@ -198,7 +198,7 @@ final class ConversationEchoAttachmentTests: XCTestCase {
 
         let items = ConversationMessagePolicy.timelineItems(from: [echo, official])
         XCTAssertEqual(items.compactMap { item -> Int? in
-            guard case .message(let message) = item else { return nil }
+            guard case .message(let message, _) = item else { return nil }
             return message.seq
         }, [-1, 9])
     }
@@ -293,7 +293,7 @@ final class ConversationEchoAttachmentTests: XCTestCase {
         )
         let rows = ConversationMessagePolicy.timelineItems(from: [officialFileOnly, echoFileOnly])
         XCTAssertEqual(rows.compactMap { row -> Int? in
-            if case let .message(msg) = row { return msg.seq }
+            if case let .message(msg, _) = row { return msg.seq }
             return nil
         }, [-1, 11])
     }
@@ -400,5 +400,37 @@ final class ConversationEchoAttachmentTests: XCTestCase {
         ]
         let summary = try RemoteJSONDecoder.decode(SessionSummary.self, from: dict)
         XCTAssertEqual(SessionPresentation.preview(for: summary), "请看这张图")
+    }
+
+    func testLateBroadcastEchoAfterTabAndCarriageReturnNormalizationDoesNotDuplicate() async {
+        let store = ConversationStore(sessionKey: "k", client: nil, live: true)
+        let official = RemoteEvent(channel: "session:k", data: [
+            "kind": "message",
+            "session": "k",
+            "message": [
+                "seq": 10,
+                "role": "user",
+                "text": "fn    main()\n    check()",
+                "ts": 1_797_833_735.0,
+            ] as [String: Any],
+        ])
+        let lateEcho = RemoteEvent(channel: "session:k", data: [
+            "kind": "echo",
+            "session": "k",
+            "command_id": "cmd-tab-cr",
+            "text": "fn\tmain()\r\tcheck()",
+        ])
+        await store.handle(official)
+        await store.handle(lateEcho)
+        XCTAssertEqual(store.messages.map(\.seq), [10])
+    }
+
+    func testHostClipped40kPromptConsumesLocalOptimisticBubble() {
+        let huge = String(repeating: "a ", count: 25_000).trimmingCharacters(in: .whitespaces)
+        let clipped = String(huge.prefix(40_000)) + "…"
+        let echo = RichMessage(seq: -1, role: "user", text: huge, delivery: .accepted, localAfterSeq: 5)
+        let official = RichMessage(seq: 6, role: "user", text: clipped)
+        let merged = ConversationMessageMerge.combining([echo], with: [official])
+        XCTAssertEqual(merged.map(\.seq), [6])
     }
 }

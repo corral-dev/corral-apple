@@ -58,7 +58,7 @@ extension MacConversationTable.Coordinator {
         let minStableWidth = 260 * max(environment.interfaceScale, 0.5)
         guard width >= minStableWidth else { return width }
         switch row.value {
-        case .timeline(.toolGroup, _, _), .earlierHistory, .activity:
+        case .timeline(.toolGroup, _, _), .timeline(.turnFold, _, _), .timeline(.turnFoldCollapse, _, _), .earlierHistory, .activity:
             return 0
         default:
             return width

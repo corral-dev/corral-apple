@@ -351,7 +351,7 @@ extension MacConversationTable.Coordinator {
             return (item.id, nil)
         }
 
-        if case .timeline(.message(let message), _, _) = item.value,
+        if case .timeline(.message(let message, _), _, _) = item.value,
            let source = message.chatBodyText,
            !source.allSatisfy(\.isWhitespace) {
             return (item.id, message.seq)

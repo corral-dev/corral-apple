@@ -901,14 +901,6 @@ final class ComposerCompletionsTests: XCTestCase {
         XCTAssertEqual(store.observedSessionModel, "gemini-4-neon")
         XCTAssertEqual(store.observedSessionReasoningLevel, "high")
 
-        let rawEnvelope = Data("""
-        {"t":"evt","c":"session:antigravity:live-push-test","d":{
-          "kind":"model",
-          "session":"antigravity:live-push-test",
-          "model":"gemini-pro-orchestrator-neon",
-          "reasoning_level":null
-        }}
-        """.utf8)
         let evt = RemoteEvent(
             channel: "session:antigravity:live-push-test",
             data: [
@@ -1056,5 +1048,54 @@ final class ComposerCompletionsTests: XCTestCase {
         XCTAssertNil(pushEvt.reasoningLevel)
         XCTAssertEqual(pushEvt.modelCatalog?.models.first?.id, "gemini-pro-orchestrator-neon")
         XCTAssertEqual(pushEvt.modelCatalog?.models.first?.efforts, [])
+    }
+
+    func testSkillFilterRanksSegmentMatchesBeforeDescriptionsAndSupportsInitials() {
+        let skills = [
+            ComposerSkillItem(name: "agents-md-edit", description: "Update AGENTS.md; for docs use repomem-sync"),
+            ComposerSkillItem(name: "repomem-compact", description: "Compact cards; not for repomem-sync"),
+            ComposerSkillItem(name: "repomem-sync", description: "Capture session decisions into memory"),
+            ComposerSkillItem(name: "repomem-xray", description: "Onboard repo; do not use for repomem-sync"),
+            ComposerSkillItem(name: "corral-smartlist", description: "Smart session list"),
+            ComposerSkillItem(name: "product-demo", description: "Record product walkthrough demos"),
+            ComposerSkillItem(name: "version-bump", description: "Bump release versions"),
+            ComposerSkillItem(name: "macos-window-screenshot", description: "Capture macOS windows"),
+            ComposerSkillItem(name: "apple-app-icon-pack", description: "Design Apple app icons"),
+        ]
+
+        let syncNames = ComposerSkillFilter.filter(skills, query: "sync", limit: 20).map(\.name)
+        XCTAssertEqual(syncNames, ["repomem-sync", "agents-md-edit", "repomem-compact", "repomem-xray"])
+
+        let rsNames = ComposerSkillFilter.filter(skills, query: "rs", limit: 20).map(\.name)
+        XCTAssertEqual(rsNames, ["repomem-sync", "version-bump"])
+        XCTAssertFalse(rsNames.contains("corral-smartlist"))
+        XCTAssertFalse(rsNames.contains("product-demo"))
+
+        XCTAssertEqual(ComposerSkillFilter.filter(skills, query: "rsy", limit: 20).map(\.name), ["repomem-sync"])
+        XCTAssertEqual(ComposerSkillFilter.filter(skills, query: "r-s", limit: 20).map(\.name), ["repomem-sync"])
+        XCTAssertEqual(ComposerSkillFilter.filter(skills, query: "re-sy", limit: 20).map(\.name), ["repomem-sync"])
+        XCTAssertEqual(ComposerSkillFilter.filter(skills, query: "mws", limit: 20).first?.name, "macos-window-screenshot")
+        XCTAssertEqual(ComposerSkillFilter.filter(skills, query: "ms", limit: 20).first?.name, "macos-window-screenshot")
+        XCTAssertEqual(ComposerSkillFilter.filter(skills, query: "aa", limit: 20).first?.name, "apple-app-icon-pack")
+
+        // Empty query preserves input order up to limit.
+        XCTAssertEqual(ComposerSkillFilter.filter(skills, query: "", limit: 2).map(\.name), ["agents-md-edit", "repomem-compact"])
+
+        // Full tier precedence (0...8) + camelCase segmentation.
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "sync", description: "", query: "sync"), 0)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "sync-tool", description: "", query: "sync"), 1)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "repomem-sync", description: "", query: "sync"), 2)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "repomem-syncing", description: "", query: "sync"), 3)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "repomem-sync", description: "", query: "rs"), 4)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "macos-window-screenshot", description: "", query: "mw"), 5)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "macos-window-screenshot", description: "", query: "ms"), 6)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "repomem-sync", description: "", query: "rsy"), 6)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "repomem-sync", description: "", query: "r-s"), 6)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "repomem-sync", description: "", query: "re-sy"), 6)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "version-bump", description: "", query: "rs"), 7)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "agents-md-edit", description: "Use repomem-sync", query: "sync"), 8)
+        XCTAssertNil(ComposerSkillFilter.matchTier(name: "corral-smartlist", description: "", query: "rs"))
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "mySkillTool", description: "", query: "mst"), 4)
+        XCTAssertEqual(ComposerSkillFilter.matchTier(name: "alpha", description: "", query: ""), 0)
     }
 }

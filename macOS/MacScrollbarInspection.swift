@@ -3,6 +3,11 @@ import AppKit
 
 /// Read the actual client window without pointer input or preference changes.
 enum MacScrollbarInspection {
+    // The marker is internal to the shared module. Match it only for debug inspection.
+    private static func isScrollerMarker(_ view: NSView) -> Bool {
+        String(describing: type(of: view)) == "NativeOverlayScrollerView"
+    }
+
     static func inspectSidebarIfRequested(feed: HostSessionFeed, workspace: MacWorkspace) async {
         guard ProcessInfo.processInfo.arguments.contains("-CorralInspectSidebarSwitches") else { return }
         for _ in 0..<40 where feed.listStore.windowSessions.isEmpty {
@@ -41,7 +46,7 @@ enum MacScrollbarInspection {
                 if observations[ObjectIdentifier(scroll)] == nil {
                     observations[ObjectIdentifier(scroll)] = flips.observe(scroll)
                 }
-                markers = max(markers, descendants(table).filter { $0 is NativeOverlayScrollerView }.count)
+                markers = max(markers, descendants(table).filter { isScrollerMarker($0) }.count)
                 guard row < table.numberOfRows else { break selection }
                 // Public native selection posts the same notification as a
                 // sidebar click. No pointer or keyboard input is synthesized.
@@ -98,7 +103,7 @@ enum MacScrollbarInspection {
             guard !Task.isCancelled else { return }
             guard let window = NSApp.windows.first(where: { $0.title == "Corral" }),
                   let content = window.contentView else { continue }
-            let markers = descendants(content).compactMap { $0 as? NativeOverlayScrollerView }
+            let markers = descendants(content).filter { isScrollerMarker($0) }
             var seen: Set<ObjectIdentifier> = []
             let scrolls = markers.compactMap(\.enclosingScrollView).filter { seen.insert(ObjectIdentifier($0)).inserted }
             guard scrolls.count >= 2 else { continue }

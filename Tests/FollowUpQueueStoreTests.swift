@@ -168,10 +168,22 @@ final class FollowUpQueueStoreTests: XCTestCase {
         XCTAssertTrue(convSnapshot.isWorking)
     }
 
+    private func waitUntil(
+        timeout: Duration = .milliseconds(800),
+        pollInterval: Duration = .milliseconds(10),
+        _ condition: () -> Bool
+    ) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while !condition(), clock.now < deadline {
+            try? await Task.sleep(for: pollInterval)
+        }
+    }
+
     func testAutoFlushWaitsForSettleThenHoldInFifoOrder() async {
         let store = FollowUpQueueStore(
             idleSettleDuration: .milliseconds(30),
-            postDispatchHoldDuration: .milliseconds(120)
+            postDispatchHoldDuration: .milliseconds(180)
         )
         var dispatched: [String] = []
         let token = UUID()
@@ -209,12 +221,12 @@ final class FollowUpQueueStoreTests: XCTestCase {
             hostID: hostID,
             sessionKey: sessionKey
         )
-        try? await Task.sleep(for: .milliseconds(80))
+        await waitUntil { dispatched == ["first"] }
         XCTAssertEqual(dispatched, ["first"])
         XCTAssertEqual(store.queue(forHostID: hostID, sessionKey: sessionKey).items.map(\.text), ["second"])
 
         // Hold expires and sends "second".
-        try? await Task.sleep(for: .milliseconds(180))
+        await waitUntil { dispatched == ["first", "second"] }
         XCTAssertEqual(dispatched, ["first", "second"])
         XCTAssertTrue(store.queue(forHostID: hostID, sessionKey: sessionKey).isEmpty)
     }
@@ -237,13 +249,13 @@ final class FollowUpQueueStoreTests: XCTestCase {
         _ = store.enqueue(hostID: hostID, sessionKey: sessionKey, text: "one", images: [], files: [])
         _ = store.enqueue(hostID: hostID, sessionKey: sessionKey, text: "two", images: [], files: [])
 
-        try? await Task.sleep(for: .milliseconds(80))
+        await waitUntil { dispatched == ["one"] }
         XCTAssertEqual(dispatched, ["one"])
 
         // Host echoes working -> ends 5s hold early -> returns idle -> sends "two".
         store.updateSnapshot(working, hostID: hostID, sessionKey: sessionKey)
         store.updateSnapshot(idle, hostID: hostID, sessionKey: sessionKey)
-        try? await Task.sleep(for: .milliseconds(80))
+        await waitUntil { dispatched == ["one", "two"] }
         XCTAssertEqual(dispatched, ["one", "two"])
     }
 

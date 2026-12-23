@@ -6,10 +6,8 @@ import Observation
 final class HostSmartListFeed {
     let host: HostInfo
     private(set) var snapshot: SmartListSnapshot?
-    private(set) var isLoading = false
     private(set) var isRefreshing = false
     private(set) var isActive = false
-    var isOrganizing: Bool { isLoading || isRefreshing }
 
     @ObservationIgnored private weak var appModel: AppModel?
     @ObservationIgnored private var watchClient: RemoteClient?
@@ -89,7 +87,7 @@ final class HostSmartListFeed {
         refreshTimeoutTask?.cancel()
         refreshTimeoutTask = nil
         guard active else { return }
-        // Bounded safety timer so a lost push frame never leaves the organizing indicator stuck.
+        // Bounded safety timer so a lost push frame never leaves the refresh state stuck.
         refreshTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(90))
             guard let self, !Task.isCancelled else { return }
@@ -100,7 +98,6 @@ final class HostSmartListFeed {
 
     func deactivate() {
         isActive = false
-        isLoading = false
         setRefreshing(false)
         requestRevision &+= 1
         initialWatchTask?.cancel()
@@ -158,8 +155,6 @@ final class HostSmartListFeed {
     private func initialWatch(client: RemoteClient, appModel: AppModel) async {
         requestRevision &+= 1
         let revision = requestRevision
-        isLoading = snapshot == nil
-        defer { isLoading = false }
 
         for attempt in 0...watchRetryDelays.count {
             guard !Task.isCancelled, isActive, revision == requestRevision,
@@ -183,7 +178,6 @@ final class HostSmartListFeed {
                 return
             } catch {
                 // Transient watch failures self-heal in the background without rendering an error banner.
-                isLoading = false
                 guard attempt < watchRetryDelays.count else { return }
                 do {
                     try await Task.sleep(for: watchRetryDelays[attempt])

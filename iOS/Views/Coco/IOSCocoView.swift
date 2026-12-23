@@ -8,7 +8,6 @@ struct IOSCocoView: View {
     @Environment(AppModel.self) private var appModel
     let host: HostInfo
     let onClose: () -> Void
-    var onOpenCodingSession: ((String) -> Void)? = nil
 
     @State private var cocoAgent = CocoAgentSessionStore.shared
     @State private var jobsStore = CocoJobsStore.shared
@@ -20,8 +19,7 @@ struct IOSCocoView: View {
             CocoChatScreen(
                 agent: cocoAgent,
                 hostIDOverride: host.hostID,
-                jobsStore: jobsStore,
-                onOpenCodingSession: onOpenCodingSession
+                jobsStore: jobsStore
             )
             .navigationTitle("personal.title")
             .navigationBarTitleDisplayMode(.inline)

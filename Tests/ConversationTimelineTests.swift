@@ -32,20 +32,20 @@ final class ConversationTimelineTests: XCTestCase {
         let items = ConversationMessagePolicy.timelineItems(from: messages)
 
         XCTAssertEqual(items.count, 3)
-        guard case .message(let first) = items[0] else {
+        guard case .message(let first, _) = items[0] else {
             return XCTFail("第一项应是真人消息")
         }
         XCTAssertEqual(first.role, "user")
         XCTAssertEqual(first.text, "请检查这个问题")
 
-        guard case .toolGroup(let firstToolSeq, let sourceSeqs, let firstTools) = items[1] else {
+        guard case .toolGroup(let firstToolSeq, let sourceSeqs, let firstTools, _) = items[1] else {
             return XCTFail("第二项应是合并后的工具操作组")
         }
         XCTAssertEqual(firstToolSeq, 2)
         XCTAssertEqual(sourceSeqs, [2, 3])
         XCTAssertEqual(firstTools.map(\.callID), ["read-1", "shell-1"])
 
-        guard case .message(let last) = items[2] else {
+        guard case .message(let last, _) = items[2] else {
             return XCTFail("第三项应是助手消息")
         }
         XCTAssertEqual(last.text, "答案")
@@ -63,19 +63,19 @@ final class ConversationTimelineTests: XCTestCase {
         let items = ConversationMessagePolicy.timelineItems(from: messages)
         XCTAssertEqual(items.count, 4)
 
-        guard case .toolGroup(let firstID, let firstSeqs, let firstTools) = items[1] else {
+        guard case .toolGroup(let firstID, let firstSeqs, let firstTools, _) = items[1] else {
             return XCTFail("正文前应有一组工具")
         }
         XCTAssertEqual(firstID, 2)
         XCTAssertEqual(firstSeqs, [2])
         XCTAssertEqual(firstTools.map(\.callID), ["a"])
 
-        guard case .message(let mid) = items[2] else {
+        guard case .message(let mid, _) = items[2] else {
             return XCTFail("中间应是助手正文")
         }
         XCTAssertEqual(mid.text, "中间说明")
 
-        guard case .toolGroup(let secondID, let secondSeqs, let secondTools) = items[3] else {
+        guard case .toolGroup(let secondID, let secondSeqs, let secondTools, _) = items[3] else {
             return XCTFail("正文后连续工具应再合成一组")
         }
         XCTAssertEqual(secondID, 4)
@@ -114,7 +114,7 @@ final class ConversationTimelineTests: XCTestCase {
         let items = ConversationMessagePolicy.timelineItems(from: [chinese, english])
         XCTAssertEqual(items.count, 2, "接力提示词是真人消息，必须留在聊天时间线")
         for (item, source) in zip(items, [chinese, english]) {
-            guard case .message(let rendered) = item else {
+            guard case .message(let rendered, _) = item else {
                 return XCTFail("接力提示词应渲染成普通用户气泡")
             }
             XCTAssertEqual(rendered.seq, source.seq)
@@ -520,7 +520,7 @@ final class ConversationTimelineTests: XCTestCase {
         let ordered = ConversationMessageMerge.displayOrdered([assistant, pending])
         XCTAssertEqual(ordered.map(\.seq), [-1, 1])
         let items = ConversationMessagePolicy.timelineItems(from: [assistant, pending])
-        guard case .message(let first) = items[0], case .message(let second) = items[1] else {
+        guard case .message(let first, _) = items[0], case .message(let second, _) = items[1] else {
             return XCTFail("应先用户后助手")
         }
         XCTAssertEqual(first.text, "在吗")
@@ -532,7 +532,7 @@ final class ConversationTimelineTests: XCTestCase {
             RichMessage(seq: -1, role: "user", text: "刚发出去", delivery: .pending),
         ])
         XCTAssertEqual(items.count, 1)
-        guard case .message(let first) = items[0] else {
+        guard case .message(let first, _) = items[0] else {
             return XCTFail("pending 用户气泡应进入时间线")
         }
         XCTAssertEqual(first.seq, -1)

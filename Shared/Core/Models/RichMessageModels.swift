@@ -246,6 +246,12 @@ nonisolated struct RichMessage: Codable, Sendable, Identifiable, Equatable {
     var text: String?
     var timestamp: Double?
     var tools: [ToolCall]?
+    /// 1-based turn ordinal derived from SeshKit `turns` (optional on older hosts).
+    var turnID: Int?
+    /// Optional turn-collapse phase: `"commentary"` | `"final"` | `"final_inferred"`.
+    var phase: String?
+    /// Elapsed seconds from turn start to final reply (present on final replies when >= 1s).
+    var turnDurationSeconds: Double?
     /// 远端正式消息恒为已送达；只有负序号本地气泡会改这个值。
     var delivery: MessageDelivery
     /// Stable outgoing identity when host advertises `command_receipts`; local cache only.
@@ -291,6 +297,9 @@ nonisolated struct RichMessage: Codable, Sendable, Identifiable, Equatable {
         delivery: MessageDelivery = .sent,
         timestamp: Double? = nil,
         tools: [ToolCall]? = nil,
+        turnID: Int? = nil,
+        phase: String? = nil,
+        turnDurationSeconds: Double? = nil,
         commandID: String? = nil,
         failureDetail: String? = nil,
         localAfterSeq: Int? = nil,
@@ -303,6 +312,9 @@ nonisolated struct RichMessage: Codable, Sendable, Identifiable, Equatable {
         self.text = text
         self.timestamp = timestamp
         self.tools = tools
+        self.turnID = turnID
+        self.phase = phase
+        self.turnDurationSeconds = turnDurationSeconds
         self.delivery = delivery
         self.commandID = commandID
         self.failureDetail = failureDetail
@@ -316,6 +328,9 @@ nonisolated struct RichMessage: Codable, Sendable, Identifiable, Equatable {
         case seq, role, text
         case timestamp = "ts"
         case tools
+        case turnID = "turn_id"
+        case phase
+        case turnDurationSeconds = "turn_duration_s"
         case delivery
         case commandID = "command_id"
         case failureDetail = "failure_detail"
@@ -349,6 +364,23 @@ nonisolated struct RichMessage: Codable, Sendable, Identifiable, Equatable {
         } else {
             tools = nil
         }
+        if container.contains(.turnID) {
+            let rawTurnID = container.decodeFlexibleInt(forKey: .turnID)
+            turnID = rawTurnID > 0 ? rawTurnID : nil
+        } else {
+            turnID = nil
+        }
+        if let rawPhase = container.decodeFlexibleOptionalString(forKey: .phase), !rawPhase.isEmpty {
+            phase = rawPhase
+        } else {
+            phase = nil
+        }
+        if container.contains(.turnDurationSeconds) {
+            let rawDur = container.decodeFlexibleDouble(forKey: .turnDurationSeconds)
+            turnDurationSeconds = rawDur.isFinite && rawDur > 0 ? rawDur : nil
+        } else {
+            turnDurationSeconds = nil
+        }
         if let raw = container.decodeFlexibleOptionalString(forKey: .delivery),
            let parsed = MessageDelivery(rawValue: raw) {
             delivery = parsed
@@ -376,6 +408,9 @@ nonisolated struct RichMessage: Codable, Sendable, Identifiable, Equatable {
         try container.encodeIfPresent(text, forKey: .text)
         try container.encodeIfPresent(timestamp, forKey: .timestamp)
         try container.encodeIfPresent(tools, forKey: .tools)
+        try container.encodeIfPresent(turnID, forKey: .turnID)
+        try container.encodeIfPresent(phase, forKey: .phase)
+        try container.encodeIfPresent(turnDurationSeconds, forKey: .turnDurationSeconds)
         if delivery != .sent || commandID != nil {
             try container.encode(delivery, forKey: .delivery)
         }

@@ -133,4 +133,21 @@ final class ChatImageReferenceTests: XCTestCase {
         XCTAssertFalse(ChatImageReference.isImageURL(URL(string: "file:///tmp/HomeView.swift")!))
         XCTAssertFalse(ChatImageReference.isImageURL(URL(string: "mailto:user@example.com/icon.png")!))
     }
+
+    func testCocoSpacePaddedAndCJKAltMarkdownImages() {
+        let text = """
+        直接看图。
+
+        ![Coco 新版](/tmp/coco.dFxR9g/coco-studio.png)
+
+        ![Coco]( /tmp/coco.dFxR9g/coco-whole.png )
+        """
+        let refs = ChatImageReference.references(in: text)
+        XCTAssertEqual(
+            refs.map(\.ref),
+            ["/tmp/coco.dFxR9g/coco-studio.png", "/tmp/coco.dFxR9g/coco-whole.png"]
+        )
+        XCTAssertEqual(refs.map(\.kind), [.explicit, .explicit])
+        XCTAssertEqual(refs.map(\.displayName), ["Coco 新版", "Coco"])
+    }
 }

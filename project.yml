@@ -20,7 +20,7 @@ packages:
     exactVersion: 2.10.0
   MacKit:
     url: https://github.com/x0c/mac-kit-swift
-    exactVersion: 0.9.1
+    exactVersion: 0.9.6
   # Mac terminal view (owner decision 2026-10-05) and the project terminal on
   # both clients (owner request 2026-10-07); pinned release.
   SwiftTerm:
@@ -45,8 +45,8 @@ settings:
     SWIFT_APPROACHABLE_CONCURRENCY: YES
     GENERATE_ASSET_SYMBOL_EXTENSIONS: YES
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
-    MARKETING_VERSION: "1.1.3"
-    CURRENT_PROJECT_VERSION: "289"
+    MARKETING_VERSION: "1.1.4"
+    CURRENT_PROJECT_VERSION: "290"
     CODE_SIGN_STYLE: Automatic
 
 configFiles:
@@ -224,8 +224,8 @@ targets:
         PRODUCT_NAME: Corral
         PRODUCT_BUNDLE_IDENTIFIER: com.example.corral
         ARCHS: arm64
-        MARKETING_VERSION: "1.1.3"
-        CURRENT_PROJECT_VERSION: "243"
+        MARKETING_VERSION: "1.1.4"
+        CURRENT_PROJECT_VERSION: "244"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES
@@ -295,8 +295,8 @@ targets:
         PRODUCT_NAME: Corral
         PRODUCT_BUNDLE_IDENTIFIER: com.example.corral
         ARCHS: arm64
-        MARKETING_VERSION: "1.1.3"
-        CURRENT_PROJECT_VERSION: "243"
+        MARKETING_VERSION: "1.1.4"
+        CURRENT_PROJECT_VERSION: "244"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_HARDENED_RUNTIME: YES

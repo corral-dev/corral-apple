@@ -9,7 +9,7 @@ struct MacCocoSurface: View {
 
     let onClose: () -> Void
     var onRequestPair: (() -> Void)? = nil
-    var onOpenCodingSession: ((String) -> Void)? = nil
+    var showsCloseButton: Bool = true
 
     @State private var cocoAgent = CocoAgentSessionStore.shared
     @State private var jobsStore = CocoJobsStore.shared
@@ -22,8 +22,7 @@ struct MacCocoSurface: View {
             CocoChatScreen(
                 agent: cocoAgent,
                 jobsStore: jobsStore,
-                onRequestPair: onRequestPair,
-                onOpenCodingSession: onOpenCodingSession
+                onRequestPair: onRequestPair
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -84,17 +83,19 @@ struct MacCocoSurface: View {
                 .help(Text("coco.memory.title"))
                 .accessibilityIdentifier("coco.memory.open")
             }
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Palette.inkSecondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+            if showsCloseButton {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Palette.inkSecondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Text("personal.close"))
+                .help(Text("personal.close"))
+                .accessibilityIdentifier("personal.close")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(Text("personal.close"))
-            .help(Text("personal.close"))
-            .accessibilityIdentifier("personal.close")
         }
         .padding(.leading, 16)
         .padding(.trailing, 10)

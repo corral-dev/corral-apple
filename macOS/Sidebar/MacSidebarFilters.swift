@@ -11,7 +11,6 @@ struct MacSidebarFilters: View {
     var smartAvailable: Bool = false
     @Binding var smartEnabled: Bool
     var smartCount: Int = 0
-    var smartRefreshing: Bool = false
     private static let projectCandidateLimit = 24
     private static let projectMaxRows = 2
 
@@ -64,8 +63,7 @@ struct MacSidebarFilters: View {
         hostRuntimes: [RuntimeEntry] = [],
         smartAvailable: Bool = false,
         smartEnabled: Binding<Bool> = .constant(false),
-        smartCount: Int = 0,
-        smartRefreshing: Bool = false
+        smartCount: Int = 0
     ) {
         self.sessions = sessions
         self._quickFilter = quickFilter
@@ -75,7 +73,6 @@ struct MacSidebarFilters: View {
         self.smartAvailable = smartAvailable
         self._smartEnabled = smartEnabled
         self.smartCount = smartCount
-        self.smartRefreshing = smartRefreshing
         self._choices = State(initialValue: InitialChoicesMemo.shared.initialChoices(for: sessions))
     }
 
@@ -95,9 +92,6 @@ struct MacSidebarFilters: View {
                             .font(.system(size: 10.5 * interfaceScale, weight: .semibold))
                             .accessibilityHidden(true)
                         Text("sessions.filter.smart")
-                        if smartRefreshing {
-                            ProgressView().controlSize(.mini).scaleEffect(0.65)
-                        }
                     } action: {
                         smartEnabled.toggle()
                         if smartEnabled { quickFilter = .all }

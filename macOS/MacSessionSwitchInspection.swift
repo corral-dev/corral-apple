@@ -184,10 +184,14 @@ enum MacSessionSwitchInspection {
                     let store = workspace.paneSurfaces.store(for: session.key) ?? stores[session.key]
                     return store?.timelineItems.suffix(8).map { item -> [String: Any] in
                         switch item {
-                        case .message(let message):
+                        case .message(let message, _):
                             return ["kind": "message", "characters": message.text?.count ?? 0]
-                        case .toolGroup(_, _, let tools):
+                        case .toolGroup(_, _, let tools, _):
                             return ["kind": "tools", "count": tools.count]
+                        case .turnFold(let summary, let expanded):
+                            return ["kind": "turnFold", "expanded": expanded, "tools": summary.toolCount]
+                        case .turnFoldCollapse(let summary):
+                            return ["kind": "turnFoldCollapse", "turnKey": summary.turnKey]
                         }
                     } ?? []
                 }

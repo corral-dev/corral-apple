@@ -282,6 +282,16 @@ private struct MacSessionBehaviorSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            Toggle(isOn: $model.autoCollapseCompletedTurns) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("settings.auto_collapse_turns")
+                    Text("settings.auto_collapse_turns.subtitle")
+                        .interfaceFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         } header: {
             Text("settings.sessions")
                 .font(.footnote.weight(.medium))

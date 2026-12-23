@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// Lightweight client store for Coco's concurrent background sub-loops (`coco.jobs.*`),
-/// proactive updates / deep-links (`coco.thread.events`), and loop-rotation status (`coco.thread.status`).
+/// canonical timeline events (`coco.thread.events`), and loop-rotation status (`coco.thread.status`).
 @MainActor
 @Observable
 final class CocoJobsStore {
@@ -11,7 +11,6 @@ final class CocoJobsStore {
     private(set) var jobs: [CocoJobRecord] = []
     private(set) var events: [CocoTimelineEvent] = []
     private(set) var threadStatus: CocoThreadStatusResponse?
-    private(set) var dismissedProactiveSeq: Int64 = 0
     private(set) var boundHostID: String = ""
     private(set) var isLoading = false
     private(set) var hasLoadedOnce = false
@@ -25,13 +24,6 @@ final class CocoJobsStore {
         jobs.filter { !$0.isActive }
     }
 
-    var unreadProactiveEvents: [CocoTimelineEvent] {
-        events
-            .filter { $0.isProactiveBannerCandidate && $0.seq > dismissedProactiveSeq }
-            .suffix(2)
-            .reversed()
-    }
-
     var earlierEvents: [CocoTimelineEvent] {
         events.filter { $0.visibility == "user" }
     }
@@ -43,17 +35,12 @@ final class CocoJobsStore {
         return loop.runtime
     }
 
-    private static func dismissedKey(hostID: String) -> String {
-        "corral.coco.dismissedProactiveSeq.\(hostID)"
-    }
-
     private init() {}
 
     func refresh(client: RemoteClient?, hostID: String = "", limit: Int = 30) async {
         guard let client, client.state == .ready else { return }
         if !hostID.isEmpty, boundHostID != hostID {
             boundHostID = hostID
-            dismissedProactiveSeq = Int64(UserDefaults.standard.integer(forKey: Self.dismissedKey(hostID: hostID)))
             events = []
             threadStatus = nil
         }
@@ -83,7 +70,7 @@ final class CocoJobsStore {
             errorMessage = error.localizedDescription
         }
 
-        // Best-effort sync of canonical events (proactive cards + rotated history).
+        // Best-effort sync of canonical events (rotated history).
         do {
             let evResp = try await client.call(
                 WireProtocol.mCocoThreadEvents,
@@ -105,21 +92,6 @@ final class CocoJobsStore {
             threadStatus = statusResp
         } catch {
             // Keep prior status on transient errors or older hosts.
-        }
-    }
-
-    func dismissProactive(through seq: Int64) {
-        if seq > dismissedProactiveSeq {
-            dismissedProactiveSeq = seq
-            if !boundHostID.isEmpty {
-                UserDefaults.standard.set(Int(seq), forKey: Self.dismissedKey(hostID: boundHostID))
-            }
-        }
-    }
-
-    func dismissAllProactive() {
-        if let maxSeq = events.filter(\.isProactiveBannerCandidate).map(\.seq).max() {
-            dismissProactive(through: maxSeq)
         }
     }
 

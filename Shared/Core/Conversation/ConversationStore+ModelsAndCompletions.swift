@@ -449,7 +449,7 @@ extension ConversationStore {
         skillsFetchTask = Task { @MainActor [weak self] in
             defer { self?.skillsFetchTask = nil }
             guard let self else { return }
-            let loaded = await self.fetchSkills(query: "", limit: 100)
+            let loaded = await self.fetchSkills(query: "", limit: 500)
             guard !Task.isCancelled else { return }
             if !loaded.isEmpty || self.client?.state == .ready {
                 self.cachedSkills = loaded

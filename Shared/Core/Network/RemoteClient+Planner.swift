@@ -63,14 +63,52 @@ import Foundation
         )
     }
 
-    func plannerRerun(planId: String, nodeId: String) async throws -> PlannerActionResponse {
+    func plannerRerun(planId: String, nodeId: String, resetSession: Bool = false) async throws -> PlannerActionResponse {
         try await call(
             WireProtocol.mPlannerRerun,
             params: [
                 "plan_id": planId,
                 "node_id": nodeId,
+                "reset_session": resetSession,
             ],
             as: PlannerActionResponse.self
+        )
+    }
+
+    func plannerGateApprove(planId: String, nodeId: String, note: String? = nil) async throws -> PlannerActionResponse {
+        var params: [String: Any] = [
+            "plan_id": planId,
+            "node_id": nodeId,
+            "run_now": true,
+        ]
+        if let note, !note.isEmpty {
+            params["note"] = note
+        }
+        return try await call(
+            WireProtocol.mPlannerGateApprove,
+            params: params,
+            as: PlannerActionResponse.self
+        )
+    }
+
+    func plannerGateReject(planId: String, nodeId: String, note: String) async throws -> PlannerActionResponse {
+        try await call(
+            WireProtocol.mPlannerGateReject,
+            params: [
+                "plan_id": planId,
+                "node_id": nodeId,
+                "note": note,
+                "run_now": true,
+            ],
+            as: PlannerActionResponse.self
+        )
+    }
+
+    func sessionGet(key: String) async throws -> SessionSummary {
+        try await call(
+            WireProtocol.mSessionGet,
+            params: ["key": key],
+            as: SessionSummary.self
         )
     }
 }

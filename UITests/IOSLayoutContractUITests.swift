@@ -133,6 +133,37 @@ nonisolated final class IOSLayoutContractUITests: XCTestCase {
         )
     }
 
+    @MainActor func testSmartSoleOtherRendersFlatRowsWithoutHeader() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CorralInspectSmartOtherLayout",
+            "-CorralInspectLight",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        defer { app.terminate() }
+
+        let list = app.collectionViews["inspection.smart_other_list"].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 8), "Other fixture list missing")
+
+        let expectedRows = [
+            ("codex:other-1", "Build expense tracker"),
+            ("claude:other-2", "Tidy release notes"),
+        ]
+        for (key, title) in expectedRows {
+            let row = app.descendants(matching: .any)["inspection.other.row.\(key)"].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "Rendered Other row missing: \(key)")
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), "Rendered row title missing: \(title)")
+        }
+        XCTAssertEqual(list.cells.count, expectedRows.count, "Sole Other must render exactly the session rows")
+        XCTAssertFalse(
+            app.descendants(matching: .any)["session.section.header.smart-fallback"].exists,
+            "Sole Other must not render a section header"
+        )
+        XCTAssertFalse(app.staticTexts["Other"].exists, "Sole Other must not render an Other section header")
+        attachScreenshot(app, name: "smart-sole-other-flat")
+    }
+
     @MainActor func testComposerModelPopoverOpensUpwardAboveKeyboardObstacle() throws {
         let app = XCUIApplication()
         app.launchArguments = [
@@ -321,5 +352,113 @@ nonisolated final class IOSLayoutContractUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(sliderFrame.minX, 8, "Slider clipped on leading edge")
         XCTAssertLessThanOrEqual(sliderFrame.maxX, windowFrame.width - 8, "Slider clipped on trailing edge")
         XCTAssertLessThanOrEqual(sliderFrame.maxY, windowFrame.height - 8, "Slider clipped past bottom edge")
+    }
+
+    @MainActor func testTurnFoldDividerAndLongAgentMessageFullScreenExpand() throws {
+        // Light mode pass: structural assertions + interactive expand/collapse + full-screen reader.
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CorralInspectChatTurnAndExpand",
+            "-CorralInspectLight",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 8), "Fixture window missing")
+        let windowFrame = window.frame
+
+        let foldToggle = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.turn_fold.toggle.'")).firstMatch
+        XCTAssertTrue(foldToggle.waitForExistence(timeout: 8), "Worked-for turn fold divider missing")
+        let foldFrame = foldToggle.frame
+        XCTAssertLessThanOrEqual(
+            abs(foldFrame.midX - windowFrame.midX), 4.0,
+            "Turn fold divider must be horizontally centered (fold=\(foldFrame), window=\(windowFrame))"
+        )
+        XCTAssertLessThanOrEqual(
+            foldFrame.height, 44.0,
+            "Turn fold divider height should stay compact (height=\(foldFrame.height))"
+        )
+
+        // Short assistant reply (seq 4) must NOT display the expand button.
+        XCTAssertFalse(
+            app.buttons["chat.message.expand_button.4"].exists,
+            "Short assistant reply must not show a full-screen expand button"
+        )
+
+        // Long assistant reply (seq 6) MUST show a hittable top-right expand button.
+        let expandButton = app.buttons["chat.message.expand_button.6"].firstMatch
+        XCTAssertTrue(expandButton.waitForExistence(timeout: 8), "Long assistant message expand button missing")
+        XCTAssertTrue(expandButton.isHittable, "Expand button must be hittable")
+        let expandFrame = expandButton.frame
+        XCTAssertGreaterThan(
+            expandFrame.minX, windowFrame.midX,
+            "Expand button must sit in the trailing half (expand=\(expandFrame), window=\(windowFrame))"
+        )
+        XCTAssertLessThanOrEqual(expandFrame.maxX, windowFrame.maxX + 1, "Expand button clipped on trailing edge")
+        XCTAssertGreaterThanOrEqual(expandFrame.minY, 0, "Expand button clipped on top edge")
+
+        Thread.sleep(forTimeInterval: 0.4)
+        attachScreenshot(app, name: "turn-fold-and-expand-light")
+
+        // Tap Worked-for divider to expand inline steps and verify Collapse divider appears.
+        foldToggle.tap()
+        let collapseButton = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.turn_fold.collapse.'")).firstMatch
+        XCTAssertTrue(collapseButton.waitForExistence(timeout: 5), "Collapse divider did not appear after expanding turn fold")
+        Thread.sleep(forTimeInterval: 0.35)
+        attachScreenshot(app, name: "turn-fold-expanded-light")
+
+        // Collapse again from the bottom divider.
+        collapseButton.tap()
+        XCTAssertTrue(collapseButton.waitForNonExistence(timeout: 5), "Collapse divider should hide after collapsing")
+        Thread.sleep(forTimeInterval: 0.35)
+
+        // Open full-screen expanded message reader.
+        XCTAssertTrue(expandButton.waitForExistence(timeout: 5), "Expand button missing after re-collapsing turn")
+        expandButton.tap()
+
+        let reader = app.descendants(matching: .any)["chat.message.fullscreen_reader"].firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 5), "Full-screen message reader did not appear")
+        let closeButton = app.buttons["chat.message.fullscreen_close"].firstMatch
+        XCTAssertTrue(closeButton.waitForExistence(timeout: 5), "Full-screen close button missing")
+        let copyButton = app.buttons["chat.message.fullscreen_copy"].firstMatch
+        XCTAssertTrue(copyButton.waitForExistence(timeout: 5), "Full-screen copy button missing")
+
+        // Verify text near the end of the long message is rendered inside the reader.
+        let endMarker = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'End of full message'"))
+            .firstMatch
+        XCTAssertTrue(endMarker.waitForExistence(timeout: 5), "Full-screen reader should render full message end text")
+
+        Thread.sleep(forTimeInterval: 0.4)
+        attachScreenshot(app, name: "fullscreen-message-light")
+
+        // Close and confirm clean dismissal.
+        closeButton.tap()
+        XCTAssertTrue(reader.waitForNonExistence(timeout: 5), "Full-screen message reader did not dismiss")
+        app.terminate()
+
+        // Dark mode capture pass for visual review.
+        let darkApp = XCUIApplication()
+        darkApp.launchArguments = [
+            "-CorralInspectChatTurnAndExpand",
+            "-CorralInspectDark",
+            "-AppleLanguages", "(en)",
+        ]
+        darkApp.launch()
+        defer { darkApp.terminate() }
+
+        let darkToggle = darkApp.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.turn_fold.toggle.'")).firstMatch
+        XCTAssertTrue(darkToggle.waitForExistence(timeout: 8), "Dark-mode turn fold divider missing")
+        let darkExpand = darkApp.buttons["chat.message.expand_button.6"].firstMatch
+        XCTAssertTrue(darkExpand.waitForExistence(timeout: 8), "Dark-mode expand button missing")
+        Thread.sleep(forTimeInterval: 0.4)
+        attachScreenshot(darkApp, name: "turn-fold-and-expand-dark")
+
+        darkExpand.tap()
+        let darkReader = darkApp.descendants(matching: .any)["chat.message.fullscreen_reader"].firstMatch
+        XCTAssertTrue(darkReader.waitForExistence(timeout: 5), "Dark-mode full-screen reader missing")
+        Thread.sleep(forTimeInterval: 0.4)
+        attachScreenshot(darkApp, name: "fullscreen-message-dark")
     }
 }

@@ -455,11 +455,20 @@ nonisolated enum MacHostCommand {
         }
     }
 
-    static func restartLocalRemoteIfOutdated(
+    /// Invokes the CLI's existing idempotent `remote on` LaunchAgent sync and
+    /// migration path when the local daemon is running and either reports a
+    /// stale version or its launchd property list still lacks the Corral app
+    /// association. Never uses `--force`, so an already-current daemon and
+    /// plist perform no restart or local-network probe. Never restarts a daemon
+    /// newer than `targetVersion`.
+    static func syncLocalRemoteLaunchAgentIfNeeded(
         corral: URL,
         targetVersion: String,
-        forceWhenVersionUnknown: Bool = false
+        waitForDaemonSettle: Bool = false
     ) async {
+        if waitForDaemonSettle {
+            await waitForLocalRemoteVersionToSettle(corral: corral, targetVersion: targetVersion)
+        }
         guard let output = try? await run(corral, ["remote", "status", "--json"], timeout: 10),
               output.status == 0,
               let data = try? envelopeData(output.stdout) else {
@@ -469,14 +478,55 @@ nonisolated enum MacHostCommand {
         let wanted = (data["wanted"] as? Bool) == true
         guard running, wanted else { return }
         let hostVersion = data["version"] as? String
-        guard CLIVersionSyncPolicy.shouldRestartLocalRemote(
+        let associatesBundle = await localRemoteLaunchAgentAssociatesBundle()
+        guard LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+            running: running,
+            wanted: wanted,
             hostVersion: hostVersion,
             targetVersion: targetVersion,
-            forceWhenVersionUnknown: forceWhenVersionUnknown
+            launchAgentAssociatesBundle: associatesBundle
         ) else {
             return
         }
-        _ = try? await run(corral, ["remote", "on", "--force", "--json"], timeout: 30)
+        _ = try? await run(corral, ["remote", "on", "--json"], timeout: 30)
+    }
+
+    /// After a CLI upgrade the CLI itself may have restarted the daemon through
+    /// `remote on --force`. Wait briefly for its status snapshot to publish the
+    /// new version before deciding whether the app needs to trigger `remote on`.
+    private static func waitForLocalRemoteVersionToSettle(
+        corral: URL,
+        targetVersion: String
+    ) async {
+        for attempt in 0..<4 {
+            if Task.isCancelled { return }
+            guard let output = try? await run(corral, ["remote", "status", "--json"], timeout: 10),
+                  output.status == 0,
+                  let data = try? envelopeData(output.stdout) else {
+                return
+            }
+            let running = (data["running"] as? Bool) == true
+            let wanted = (data["wanted"] as? Bool) == true
+            guard running, wanted else { return }
+            let hostVersion = data["version"] as? String
+            if let hostVersion,
+               let comparison = CLIVersionSyncPolicy.compareVersions(hostVersion, targetVersion),
+               comparison != .orderedAscending {
+                return
+            }
+            if attempt < 3 {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    private static func localRemoteLaunchAgentAssociatesBundle() async -> Bool {
+        await Task.detached(priority: .utility) {
+            let url = FileManager.default.homeDirectoryForCurrentUser
+                .appending(path: LocalRemoteLaunchAgentPolicy.launchAgentPlistRelativePath)
+            let data = try? Data(contentsOf: url)
+            return LocalRemoteLaunchAgentPolicy.associatesBundle(data)
+        }.value
     }
 
     /// This machine's host ID when its remote service has one; nil otherwise.

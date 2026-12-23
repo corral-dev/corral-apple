@@ -14,7 +14,7 @@ final class ConversationTimePolicyTests: XCTestCase {
         let midnight = 1_791_417_600.0
         let messages = [message(1, midnight - 60), message(2, midnight),
                         message(3, midnight + 299), message(4, midnight + 599)]
-        let items = messages.map(ConversationTimelineItem.message)
+        let items = messages.map { ConversationTimelineItem.message($0) }
         let groups = ConversationTimePolicy.separators(for: items, messages: messages, calendar: calendar)
         XCTAssertEqual(Set(groups.keys), ["message-1", "message-2", "message-4"])
     }
@@ -22,7 +22,7 @@ final class ConversationTimePolicyTests: XCTestCase {
     func testFrequentMessagesKeepFiveMinuteTimeOrientation() {
         let messages = (0..<8).map { message($0 + 1, 1_791_417_600 + Double($0 * 120)) }
         let groups = ConversationTimePolicy.separators(
-            for: messages.map(ConversationTimelineItem.message), messages: messages, calendar: calendar)
+            for: messages.map { ConversationTimelineItem.message($0) }, messages: messages, calendar: calendar)
         XCTAssertEqual(Set(groups.keys), ["message-1", "message-4", "message-7"])
     }
 
@@ -31,7 +31,7 @@ final class ConversationTimePolicyTests: XCTestCase {
                         message(4, -1), message(5, 1_791_417_600), message(6, nil),
                         message(7, 1_791_417_900)]
         let groups = ConversationTimePolicy.separators(
-            for: messages.map(ConversationTimelineItem.message), messages: messages, calendar: calendar)
+            for: messages.map { ConversationTimelineItem.message($0) }, messages: messages, calendar: calendar)
         XCTAssertEqual(Set(groups.keys), ["message-5", "message-7"])
         XCTAssertNil(ConversationTimePolicy.date(for: 253_402_300_800))
     }
@@ -62,7 +62,7 @@ final class ConversationTimePolicyTests: XCTestCase {
         local.timeZone = zone
         let messages = [message(1, earlier.timeIntervalSince1970), message(2, now.timeIntervalSince1970)]
         XCTAssertEqual(ConversationTimePolicy.separators(
-            for: messages.map(ConversationTimelineItem.message), messages: messages, calendar: local).count, 1)
+            for: messages.map { ConversationTimelineItem.message($0) }, messages: messages, calendar: local).count, 1)
         let label = ConversationTimePolicy.label(for: now, now: now, locale: Locale(identifier: "en_GB"),
                                                 calendar: local, timeZone: zone)
         XCTAssertEqual(label, "8:00")

@@ -82,7 +82,6 @@ struct SessionRuntimeFilterRow: View {
     var smartAvailable: Bool = false
     @Binding var smartEnabled: Bool
     var smartCount: Int = 0
-    var smartRefreshing: Bool = false
 
     var body: some View {
         let activeRuntimes = SessionListFiltering.visibleRuntimes(hostRuntimes: hostRuntimes)
@@ -103,9 +102,6 @@ struct SessionRuntimeFilterRow: View {
                             .font(.caption.weight(.semibold))
                             .accessibilityHidden(true)
                         Text("sessions.filter.smart")
-                        if smartRefreshing {
-                            ProgressView().controlSize(.mini)
-                        }
                     } action: {
                         smartEnabled.toggle()
                         if smartEnabled { quickFilter = .all }

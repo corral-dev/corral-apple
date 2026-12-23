@@ -154,6 +154,9 @@ nonisolated enum WireProtocol {
     static let mPlannerRun = "planner.run"
     static let mPlannerAbort = "planner.abort"
     static let mPlannerRerun = "planner.rerun"
+    static let mPlannerGateApprove = "planner.gate.approve"
+    static let mPlannerGateReject = "planner.gate.reject"
+    static let mPlannerModels = "planner.models"
 
     static let mCocoMemoryList = "coco.memory.list"
     static let mCocoMemorySearch = "coco.memory.search"

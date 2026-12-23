@@ -211,6 +211,8 @@ struct SelectableAttributedText: View {
     var autoFollowBottom: Bool = false
     /// Reports whether capped text still has hidden content below the visible part.
     var onMoreBelowChange: ((Bool) -> Void)? = nil
+    /// Reports whether natural text height exceeds `maxHeight`.
+    var onOverflowChange: ((Bool) -> Void)? = nil
     /// Original markdown source; iOS Copy puts this so selection pastes as markdown.
     var sourceMarkdown: String? = nil
     /// Optional handler for `.link` taps; returning a closure intercepts the link.
@@ -235,6 +237,7 @@ struct SelectableAttributedText: View {
             maxHeight: maxHeight,
             autoFollowBottom: autoFollowBottom,
             onMoreBelowChange: onMoreBelowChange,
+            onOverflowChange: onOverflowChange,
             sourceMarkdown: sourceMarkdown,
             linkHandler: linkHandler,
             isUserBubble: isUserBubble
@@ -251,6 +254,7 @@ private struct SelectableTextView: UIViewRepresentable {
     let maxHeight: CGFloat?
     let autoFollowBottom: Bool
     let onMoreBelowChange: ((Bool) -> Void)?
+    let onOverflowChange: ((Bool) -> Void)?
     let sourceMarkdown: String?
     let linkHandler: ((URL) -> (() -> Void)?)?
     let isUserBubble: Bool
@@ -336,6 +340,12 @@ private struct SelectableTextView: UIViewRepresentable {
             shouldScroll = false
             result = natural
         }
+        if coordinator.reportedOverflow != shouldScroll {
+            coordinator.reportedOverflow = shouldScroll
+            if let onOverflowChange {
+                DispatchQueue.main.async { onOverflowChange(shouldScroll) }
+            }
+        }
         // SwiftUI measures each bubble several times per pass; only a changed mode
         // needs the deferred update.
         guard coordinator.scheduledScrollMode != shouldScroll else { return result }
@@ -367,6 +377,12 @@ private struct SelectableTextView: UIViewRepresentable {
         view.tintColor = tint
         (view as? EdgeFadeTextView)?.onMoreBelowChange = onMoreBelowChange
         (view as? EdgeFadeTextView)?.refreshEdgeFade()
+        if maxHeight == nil, coordinator.reportedOverflow != false {
+            coordinator.reportedOverflow = false
+            if let onOverflowChange {
+                DispatchQueue.main.async { onOverflowChange(false) }
+            }
+        }
         if textChanged && autoFollowBottom && wasNearBottom && !view.isTracking && !view.isDragging && !view.isDecelerating {
             DispatchQueue.main.async {
                 guard view.isScrollEnabled, !view.isTracking, !view.isDragging, !view.isDecelerating else { return }
@@ -514,6 +530,8 @@ private struct SelectableTextView: UIViewRepresentable {
         var sizes: [CGFloat: CGSize] = [:]
         /// Last scroll mode queued for the live view; nil until the first measurement.
         var scheduledScrollMode: Bool?
+        /// Last overflow state reported through `onOverflowChange`.
+        var reportedOverflow: Bool?
         var linkHandler: ((URL) -> (() -> Void)?)?
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
@@ -563,6 +581,8 @@ struct SelectableAttributedText: View {
     /// Keeps parity with the iOS interface; macOS conversations scroll externally.
     var autoFollowBottom: Bool = false
     var onMoreBelowChange: ((Bool) -> Void)? = nil
+    /// Kept in sync with the iOS interface; macOS bubbles are uncapped.
+    var onOverflowChange: ((Bool) -> Void)? = nil
     /// Original markdown source; Mac hover copy uses it (selection copy stays native).
     var sourceMarkdown: String? = nil
     /// Kept in sync with the iOS interface; macOS uses `MacPathLinks`.

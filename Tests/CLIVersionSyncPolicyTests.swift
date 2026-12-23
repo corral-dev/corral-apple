@@ -106,6 +106,136 @@ struct CLIVersionSyncPolicyTests {
         #expect(CLIVersionSyncPolicy.shouldRestartLocalRemote(hostVersion: "1.0.16", targetVersion: "1.0.15") == false)
     }
 
+    @Test("Recognizes AssociatedBundleIdentifiers in the LaunchAgent plist")
+    func launchAgentBundleAssociation() {
+        let arrayPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>AssociatedBundleIdentifiers</key>
+            <array>
+                <string>com.caozc.corral</string>
+            </array>
+        </dict>
+        </plist>
+        """
+        #expect(LocalRemoteLaunchAgentPolicy.associatesBundle(Data(arrayPlist.utf8)))
+
+        let stringPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0">
+        <dict>
+            <key>AssociatedBundleIdentifiers</key>
+            <string>com.caozc.corral</string>
+        </dict>
+        </plist>
+        """
+        #expect(LocalRemoteLaunchAgentPolicy.associatesBundle(Data(stringPlist.utf8)))
+
+        let wrongBundle = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0">
+        <dict>
+            <key>AssociatedBundleIdentifiers</key>
+            <array>
+                <string>com.example.other</string>
+            </array>
+        </dict>
+        </plist>
+        """
+        #expect(!LocalRemoteLaunchAgentPolicy.associatesBundle(Data(wrongBundle.utf8)))
+
+        let missingKey = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0">
+        <dict>
+            <key>Label</key>
+            <string>com.x0c.corral.remote</string>
+        </dict>
+        </plist>
+        """
+        #expect(!LocalRemoteLaunchAgentPolicy.associatesBundle(Data(missingKey.utf8)))
+        #expect(!LocalRemoteLaunchAgentPolicy.associatesBundle(Data("not a plist".utf8)))
+        #expect(!LocalRemoteLaunchAgentPolicy.associatesBundle(nil))
+    }
+
+    @Test("Invokes only the idempotent LaunchAgent sync when stale or unassociated")
+    func launchAgentSyncDecision() {
+        #expect(
+            !LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+                running: false,
+                wanted: true,
+                hostVersion: "1.1.2",
+                targetVersion: "1.1.3",
+                launchAgentAssociatesBundle: false
+            )
+        )
+        #expect(
+            !LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+                running: true,
+                wanted: false,
+                hostVersion: "1.1.2",
+                targetVersion: "1.1.3",
+                launchAgentAssociatesBundle: false
+            )
+        )
+        #expect(
+            LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+                running: true,
+                wanted: true,
+                hostVersion: "1.1.2",
+                targetVersion: "1.1.3",
+                launchAgentAssociatesBundle: true
+            )
+        )
+        #expect(
+            LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+                running: true,
+                wanted: true,
+                hostVersion: "1.1.3",
+                targetVersion: "1.1.3",
+                launchAgentAssociatesBundle: false
+            )
+        )
+        #expect(
+            !LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+                running: true,
+                wanted: true,
+                hostVersion: "1.1.3",
+                targetVersion: "1.1.3",
+                launchAgentAssociatesBundle: true
+            )
+        )
+        #expect(
+            LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+                running: true,
+                wanted: true,
+                hostVersion: nil,
+                targetVersion: "1.1.3",
+                launchAgentAssociatesBundle: true
+            )
+        )
+        #expect(
+            LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+                running: true,
+                wanted: true,
+                hostVersion: "",
+                targetVersion: "1.1.3",
+                launchAgentAssociatesBundle: true
+            )
+        )
+        #expect(
+            !LocalRemoteLaunchAgentPolicy.shouldInvokeRemoteOn(
+                running: true,
+                wanted: true,
+                hostVersion: "1.1.4",
+                targetVersion: "1.1.3",
+                launchAgentAssociatesBundle: false
+            )
+        )
+    }
+
     @Test("Local host recovery policy distinguishes worker startup, dead daemon, and wedged daemon")
     func localHostRecoveryDecisions() {
         let healthy = LocalHostRecoveryPolicy.parseHealthz(

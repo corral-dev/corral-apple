@@ -1322,7 +1322,7 @@ final class SessionListStoreTests: XCTestCase {
             resolveKey: { store.resolvedKey($0) }
         )
         let iosStagingKeys = iosSections.compactMap { section -> [String]? in
-            if case let .smartStagingNew(items) = section { return items.map(\.key) }
+            if case let .smartFallback(items) = section { return items.map(\.key) }
             return nil
         }.flatMap { $0 }
         let iosGroupKeys = iosSections.compactMap { section -> [String]? in
@@ -1330,6 +1330,7 @@ final class SessionListStoreTests: XCTestCase {
             return nil
         }.flatMap { $0 }
 
+        XCTAssertEqual(iosSections.map(\.id), ["smart-group-grp_1", "smart-fallback"])
         XCTAssertEqual(iosStagingKeys, ["claude:staging-alive"], "Deleted and absent staging_new rows must never resurrect")
         XCTAssertEqual(iosGroupKeys, ["codex:grouped-alive", "codex:outside-window"], "Deleted grouped row must stay hidden while non-deleted outside-window fallback remains")
 
@@ -1343,7 +1344,7 @@ final class SessionListStoreTests: XCTestCase {
             resolveKey: { store.resolvedKey($0) }
         )
         let macStagingKeys = macSections.compactMap { section -> [String]? in
-            if case .smartStagingNew = section.kind { return section.items.map(\.session.key) }
+            if case .smartFallback = section.kind { return section.items.map(\.session.key) }
             return nil
         }.flatMap { $0 }
         let macGroupKeys = macSections.compactMap { section -> [String]? in
@@ -1351,6 +1352,7 @@ final class SessionListStoreTests: XCTestCase {
             return nil
         }.flatMap { $0 }
 
+        XCTAssertEqual(macSections.map(\.id), ["smart-group-grp_1", "smart-fallback"])
         XCTAssertEqual(macStagingKeys, ["claude:staging-alive"])
         XCTAssertEqual(macGroupKeys, ["codex:grouped-alive", "codex:outside-window"])
     }
@@ -1422,7 +1424,7 @@ final class SessionListStoreTests: XCTestCase {
         XCTAssertEqual(
             iosSections.map(\.id),
             ["smart-group-grp_new", "smart-fallback", "smart-group-grp_old"],
-            "iOS Recent Other should interleave by recency instead of sinking to the bottom"
+            "iOS unified Other should interleave by recency instead of sinking to the bottom"
         )
 
         let macSections = DesktopSidebarProjection.smartSections(
@@ -1436,7 +1438,7 @@ final class SessionListStoreTests: XCTestCase {
         XCTAssertEqual(
             macSections.map(\.id),
             ["smart-group-grp_new", "smart-fallback", "smart-group-grp_old"],
-            "macOS Recent Other should interleave by recency instead of sinking to the bottom"
+            "macOS unified Other should interleave by recency instead of sinking to the bottom"
         )
     }
 
@@ -1453,7 +1455,7 @@ final class SessionListStoreTests: XCTestCase {
         XCTAssertTrue(SessionListStore.Section.smartSections(snapshot: emptySnap, sessions: [], now: now).isEmpty)
         XCTAssertTrue(DesktopSidebarProjection.smartSections(snapshot: emptySnap, sessions: [], layout: .empty).isEmpty)
 
-        // 2. First newly created live session surfaces immediately in Organizing (staging_new).
+        // 2. First newly created live session surfaces immediately in unified Other.
         let first = SessionSummary(
             key: "claude:first-1",
             runtime: "claude",
@@ -1464,10 +1466,12 @@ final class SessionListStoreTests: XCTestCase {
         )
         let iosAfterCreate = SessionListStore.Section.smartSections(snapshot: emptySnap, sessions: [first], now: now)
         let macAfterCreate = DesktopSidebarProjection.smartSections(snapshot: emptySnap, sessions: [first], layout: .empty)
-        XCTAssertEqual(iosAfterCreate.map(\.id), ["smart-staging-new"])
-        XCTAssertEqual(macAfterCreate.map(\.id), ["smart-staging-new"])
+        XCTAssertEqual(iosAfterCreate.map(\.id), ["smart-fallback"])
+        XCTAssertEqual(macAfterCreate.map(\.id), ["smart-fallback"])
+        XCTAssertEqual(iosAfterCreate.first?.sessions.map(\.key), ["claude:first-1"])
+        XCTAssertEqual(macAfterCreate.first?.items.map(\.session.key), ["claude:first-1"])
 
-        // 3. Ungrouped fallback_recent triggers catch-up refresh and cleanly exits Organizing.
+        // 3. Ungrouped fallback_recent triggers catch-up refresh and merges into unified Other.
         let fallbackSnap = try JSONDecoder().decode(
             SmartListSnapshot.self,
             from: Data("""
@@ -1528,6 +1532,260 @@ final class SessionListStoreTests: XCTestCase {
         XCTAssertEqual(
             DesktopSidebarProjection.smartSections(snapshot: groupedSnap, sessions: [first], layout: .empty).map(\.id),
             ["smart-group-grp_exp"]
+        )
+    }
+
+    func testSmartUnifiedOtherMergesStagingOptimisticFallbackByRecencyOnIOSAndMac() throws {
+        let now: Double = 1_796_700_000
+        func live(_ key: String, mtime: Double) -> SessionSummary {
+            SessionSummary(key: key, runtime: String(key.split(separator: ":").first ?? "codex"), title: key, mtime: mtime, live: true)
+        }
+        let sessions = [
+            live("codex:new-live", mtime: now - 5),
+            live("claude:staging-live", mtime: now - 20),
+            live("codex:fb-old", mtime: now - 400),
+            live("codex:pin-live", mtime: now - 40),
+            live("codex:grp-live", mtime: now - 100),
+        ]
+        let snapshot = try JSONDecoder().decode(SmartListSnapshot.self, from: Data("""
+        {
+          "revision": 12,
+          "generated_at": \(now),
+          "staging_new": [
+            {"key": "claude:staging-live", "ref": "claude:staging-live", "title": "Staging live", "runtime": "claude", "mtime": \(now - 20), "live": true, "attention_kind": "none", "project": "Work"},
+            {"key": "claude:staging-absent", "ref": "claude:staging-absent", "title": "Staging absent", "runtime": "claude", "mtime": \(now - 10), "live": true, "attention_kind": "none", "project": "Work"}
+          ],
+          "pinned_active": [
+            {"key": "codex:pin-live", "ref": "codex:pin-live", "title": "Pinned", "runtime": "codex", "mtime": \(now - 40), "live": true, "attention_kind": "none", "project": "Work"}
+          ],
+          "groups": [
+            {
+              "id": "grp_mid", "name": "Work", "desc": "", "last_active_at": \(now - 100), "session_count": 1,
+              "sessions": [
+                {"key": "codex:grp-live", "ref": "codex:grp-live", "title": "Group", "runtime": "codex", "mtime": \(now - 100), "live": true, "attention_kind": "none", "project": "Work"}
+              ]
+            }
+          ],
+          "fallback_recent": [
+            {"key": "claude:staging-live", "ref": "claude:staging-live", "title": "Duplicate bucket", "runtime": "claude", "mtime": \(now - 20), "live": true, "attention_kind": "none", "project": "Work"},
+            {"key": "codex:fb-old", "ref": "codex:fb-old", "title": "Fallback old", "runtime": "codex", "mtime": \(now - 400), "live": true, "attention_kind": "none", "project": "Work"}
+          ]
+        }
+        """.utf8))
+
+        let ios = SessionListStore.Section.smartSections(
+            snapshot: snapshot, sessions: sessions, now: now,
+            allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }
+        )
+        XCTAssertEqual(ios.map(\.id), ["smart-pinned-active", "smart-fallback", "smart-group-grp_mid"])
+        XCTAssertEqual(ios[1].sessions.map(\.key), ["codex:new-live", "claude:staging-live", "codex:fb-old"])
+
+        let mac = DesktopSidebarProjection.smartSections(
+            snapshot: snapshot, sessions: sessions, layout: .empty,
+            allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }, now: now
+        )
+        XCTAssertEqual(mac.map(\.id), ["smart-pinned-active", "smart-fallback", "smart-group-grp_mid"])
+        XCTAssertEqual(mac[1].items.map(\.session.key), ["codex:new-live", "claude:staging-live", "codex:fb-old"])
+    }
+
+    func testSmartServerSectionsAreAuthoritativeAndReuseTopicIDs() throws {
+        let now: Double = 1_796_700_000
+        func live(_ key: String, mtime: Double) -> SessionSummary {
+            SessionSummary(key: key, runtime: String(key.split(separator: ":").first ?? "codex"), title: key, mtime: mtime, live: true)
+        }
+        let sessions = [
+            live("codex:g-old", mtime: now - 500),
+            live("codex:g-new", mtime: now - 1),
+            live("codex:other-new", mtime: now - 2),
+            live("codex:g2", mtime: now - 50),
+            live("codex:pin", mtime: now - 400),
+        ]
+        let snapshot = try JSONDecoder().decode(SmartListSnapshot.self, from: Data("""
+        {
+          "revision": 20,
+          "generated_at": \(now),
+          "staging_new": [
+            {"key": "claude:ghost", "ref": "claude:ghost", "title": "Ghost staging", "runtime": "claude", "mtime": \(now - 3), "live": true, "attention_kind": "none", "project": "Work"}
+          ],
+          "pinned_active": [],
+          "groups": [
+            {"id": "grp_legacy", "name": "Legacy", "desc": "", "sessions": [{"key": "codex:g2", "title": "Legacy", "runtime": "codex", "mtime": \(now - 50), "live": true}]}
+          ],
+          "fallback_recent": [],
+          "sections": [
+            {
+              "id": "grp_old", "name": "Old Topic", "desc": "Legacy topic", "last_active_at": \(now - 500), "kind": "topic",
+              "sessions": [
+                {"key": "codex:g-old", "ref": "codex:g-old", "title": "Old row first", "runtime": "codex", "mtime": \(now - 500), "live": true, "attention_kind": "none", "project": "Work"},
+                {"key": "codex:g-new", "ref": "codex:g-new", "title": "New row second", "runtime": "codex", "mtime": \(now - 1), "live": true, "attention_kind": "none", "project": "Work"}
+              ]
+            },
+            {
+              "id": "server-other-id", "name": "Unused other name", "last_active_at": \(now - 2), "kind": "other",
+              "sessions": [
+                {"key": "claude:ghost", "ref": "claude:ghost", "title": "Ghost staging", "runtime": "claude", "mtime": \(now - 3), "live": true, "attention_kind": "none", "project": "Work"},
+                {"key": "codex:fb-out", "ref": "codex:fb-out", "title": "Fallback embedded", "runtime": "codex", "mtime": \(now - 4), "live": false, "attention_kind": "none", "project": "Work"},
+                {"key": "codex:other-new", "ref": "codex:other-new", "title": "Other live", "runtime": "codex", "mtime": \(now - 2), "live": true, "attention_kind": "none", "project": "Work"}
+              ]
+            },
+            {
+              "id": "grp_new", "name": "New Topic", "desc": "", "last_active_at": \(now - 50), "kind": "topic",
+              "sessions": [
+                {"key": "codex:g2", "ref": "codex:g2", "title": "New topic", "runtime": "codex", "mtime": \(now - 50), "live": true, "attention_kind": "none", "project": "Work"}
+              ]
+            },
+            {
+              "id": "smart.pinned_active", "name": "Active", "kind": "pinned_active",
+              "sessions": [
+                {"key": "codex:pin", "ref": "codex:pin", "title": "Pinned", "runtime": "codex", "mtime": \(now - 400), "live": true, "attention_kind": "none", "project": "Work"}
+              ]
+            }
+          ]
+        }
+        """.utf8))
+
+        let ios = SessionListStore.Section.smartSections(
+            snapshot: snapshot, sessions: sessions, now: now,
+            allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }
+        )
+        XCTAssertEqual(
+            ios.map(\.id),
+            ["smart-group-grp_old", "smart-fallback", "smart-group-grp_new", "smart-pinned-active"],
+            "Server section order and existing topic IDs must be preserved verbatim"
+        )
+        XCTAssertEqual(ios[0].sessions.map(\.key), ["codex:g-old", "codex:g-new"])
+        XCTAssertEqual(
+            ios[1].sessions.map(\.key),
+            ["claude:ghost", "codex:fb-out", "codex:other-new"],
+            "Other must be trusted like topics with identical embedded-fallback eligibility"
+        )
+
+        let mac = DesktopSidebarProjection.smartSections(
+            snapshot: snapshot, sessions: sessions, layout: .empty,
+            allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }, now: now
+        )
+        XCTAssertEqual(mac.map(\.id), ["smart-group-grp_old", "smart-fallback", "smart-group-grp_new", "smart-pinned-active"])
+        XCTAssertEqual(mac[0].items.map(\.session.key), ["codex:g-old", "codex:g-new"])
+        XCTAssertEqual(mac[1].items.map(\.session.key), ["claude:ghost", "codex:fb-out", "codex:other-new"])
+
+        // Omit an empty server Other section.
+        let omitOther = try JSONDecoder().decode(SmartListSnapshot.self, from: Data("""
+        {
+          "revision": 21, "generated_at": \(now), "staging_new": [], "pinned_active": [], "groups": [], "fallback_recent": [],
+          "sections": [
+            {"id": "grp_only", "name": "Only", "kind": "topic", "sessions": [{"key": "codex:g2", "title": "Only", "runtime": "codex", "mtime": \(now - 50), "live": true}]},
+            {"id": "other", "name": "Other", "kind": "other", "sessions": []}
+          ]
+        }
+        """.utf8))
+        XCTAssertEqual(
+            SessionListStore.Section.smartSections(snapshot: omitOther, sessions: sessions, now: now).map(\.id),
+            ["smart-group-grp_only"]
+        )
+        XCTAssertEqual(
+            DesktopSidebarProjection.smartSections(snapshot: omitOther, sessions: sessions, layout: .empty).map(\.id),
+            ["smart-group-grp_only"]
+        )
+    }
+
+    func testSmartServerSectionsKeepOptimisticRowsAndPreserveServerOrderOnAck() throws {
+        let now: Double = 1_796_700_000
+        let optimistic = SessionSummary(key: "codex:new-live", runtime: "codex", title: "New", mtime: now - 1, live: true)
+        let existing = SessionSummary(key: "codex:old-live", runtime: "codex", title: "Old", mtime: now - 200, live: true)
+        let base = try JSONDecoder().decode(SmartListSnapshot.self, from: Data("""
+        {
+          "revision": 30, "generated_at": \(now - 10), "staging_new": [], "pinned_active": [], "groups": [], "fallback_recent": [],
+          "sections": [
+            {"id": "grp_work", "name": "Work", "kind": "topic", "sessions": [
+              {"key": "codex:old-live", "title": "Old", "runtime": "codex", "mtime": \(now - 200), "live": true}
+            ]},
+            {"id": "other", "name": "Other", "kind": "other", "sessions": []}
+          ]
+        }
+        """.utf8))
+        let beforeAck = SessionListStore.Section.smartSections(
+            snapshot: base, sessions: [optimistic, existing], now: now,
+            allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }
+        )
+        XCTAssertEqual(beforeAck.map(\.id), ["smart-group-grp_work", "smart-fallback"])
+        XCTAssertEqual(beforeAck[1].sessions.map(\.key), ["codex:new-live"])
+
+        // After acknowledgement the server owns member order even if the acked row is oldest/newest.
+        let acked = try JSONDecoder().decode(SmartListSnapshot.self, from: Data("""
+        {
+          "revision": 31, "generated_at": \(now), "staging_new": [], "pinned_active": [], "groups": [], "fallback_recent": [],
+          "sections": [
+            {"id": "grp_work", "name": "Work", "kind": "topic", "sessions": [
+              {"key": "codex:old-live", "title": "Old", "runtime": "codex", "mtime": \(now - 200), "live": true},
+              {"key": "codex:new-live", "title": "New", "runtime": "codex", "mtime": \(now - 1), "live": true}
+            ]}
+          ]
+        }
+        """.utf8))
+        let afterAck = SessionListStore.Section.smartSections(
+            snapshot: acked, sessions: [optimistic, existing], now: now,
+            allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }
+        )
+        XCTAssertEqual(afterAck.map(\.id), ["smart-group-grp_work"])
+        XCTAssertEqual(afterAck[0].sessions.map(\.key), ["codex:old-live", "codex:new-live"])
+    }
+
+    func testSmartServerEmptySectionsDoNotResurrectOmittedRowsButShowPendingNewerThanGeneratedAt() throws {
+        let now: Double = 1_796_700_000
+        let omittedRecent = SessionSummary(
+            key: "codex:recent-omitted", runtime: "codex", title: "Recent omitted",
+            mtime: now - 5, live: true
+        )
+        let pendingLocal = SessionSummary(
+            key: "codex:pending-new", runtime: "codex", title: "Pending new",
+            mtime: now + 1, live: true
+        )
+        let snapshot = try JSONDecoder().decode(SmartListSnapshot.self, from: Data("""
+        {
+          "revision": 40, "generated_at": \(now), "staging_new": [], "pinned_active": [],
+          "groups": [], "fallback_recent": [], "sections": []
+        }
+        """.utf8))
+
+        XCTAssertTrue(
+            SessionListStore.Section.smartSections(
+                snapshot: snapshot, sessions: [omittedRecent], now: now,
+                allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }
+            ).isEmpty,
+            "sections: [] must not resurrect an omitted live row merely because it is active within 5 minutes"
+        )
+        XCTAssertTrue(
+            DesktopSidebarProjection.smartSections(
+                snapshot: snapshot, sessions: [omittedRecent], layout: .empty,
+                allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }, now: now
+            ).isEmpty
+        )
+
+        let ios = SessionListStore.Section.smartSections(
+            snapshot: snapshot, sessions: [omittedRecent, pendingLocal], now: now,
+            allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }
+        )
+        XCTAssertEqual(ios.map(\.id), ["smart-fallback"])
+        XCTAssertEqual(ios.first?.sessions.map(\.key), ["codex:pending-new"])
+        let mac = DesktopSidebarProjection.smartSections(
+            snapshot: snapshot, sessions: [omittedRecent, pendingLocal], layout: .empty,
+            allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }, now: now
+        )
+        XCTAssertEqual(mac.map(\.id), ["smart-fallback"])
+        XCTAssertEqual(mac.first?.items.map(\.session.key), ["codex:pending-new"])
+
+        // Without a positive generation timestamp, authoritative sections do not guess pending rows.
+        let noTimestamp = try JSONDecoder().decode(SmartListSnapshot.self, from: Data("""
+        {
+          "revision": 41, "staging_new": [], "pinned_active": [],
+          "groups": [], "fallback_recent": [], "sections": []
+        }
+        """.utf8))
+        XCTAssertTrue(
+            SessionListStore.Section.smartSections(
+                snapshot: noTimestamp, sessions: [omittedRecent], now: now,
+                allowEmbeddedFallback: true, isDeleted: { _ in false }, resolveKey: { $0 }
+            ).isEmpty
         )
     }
 

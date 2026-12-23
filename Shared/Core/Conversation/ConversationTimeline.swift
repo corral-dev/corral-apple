@@ -1,16 +1,64 @@
 import Foundation
 
+/// Summary metadata for a collapsed or expanded completed turn's intermediate process.
+struct TurnFoldSummary: Equatable, Sendable {
+    let turnKey: String
+    let finalMessageSeq: Int
+    let intermediateMessageCount: Int
+    let toolCount: Int
+    let durationSeconds: Double?
+    let sourceSeqs: [Int]
+
+    static func formatDuration(_ seconds: Double) -> String {
+        let total = max(1, Int(seconds.rounded()))
+        if total >= 3600 {
+            let h = total / 3600
+            let m = (total % 3600) / 60
+            return m > 0 ? "\(h)h \(m)m" : "\(h)h"
+        }
+        if total >= 60 {
+            let m = total / 60
+            let s = total % 60
+            return s > 0 ? "\(m)m \(s)s" : "\(m)m"
+        }
+        return "\(total)s"
+    }
+}
+
 /// 对话页真正展示的时间线元素。
 enum ConversationTimelineItem: Identifiable, Equatable, Sendable {
-    case message(RichMessage)
+    case message(RichMessage, isProcessItem: Bool = false)
     /// Consecutive tool-only assistant turns collapse into one card.
     /// `id` is the first source seq; `sourceSeqs` lists every host message for detail fetch.
-    case toolGroup(id: Int, sourceSeqs: [Int], tools: [ToolCall])
+    case toolGroup(id: Int, sourceSeqs: [Int], tools: [ToolCall], isProcessItem: Bool = false)
+    /// Disclosure row folding non-final assistant messages and tool activities before a turn's final reply.
+    case turnFold(TurnFoldSummary, isExpanded: Bool)
+    /// Bottom collapse control rendered after expanded intermediate items above the turn's final reply.
+    case turnFoldCollapse(TurnFoldSummary)
 
     var id: String {
         switch self {
-        case .message(let message): "message-\(message.seq)"
-        case .toolGroup(let id, _, _): "tools-\(id)"
+        case .message(let message, _): "message-\(message.seq)"
+        case .toolGroup(let id, _, _, _): "tools-\(id)"
+        case .turnFold(let summary, _): "turn-fold-\(summary.turnKey)"
+        case .turnFoldCollapse(let summary): "turn-fold-collapse-\(summary.turnKey)"
+        }
+    }
+
+    var isProcessItem: Bool {
+        switch self {
+        case .message(_, let isProcess): isProcess
+        case .toolGroup(_, _, _, let isProcess): isProcess
+        case .turnFold, .turnFoldCollapse: false
+        }
+    }
+
+    fileprivate func asProcessItem() -> ConversationTimelineItem {
+        switch self {
+        case .message(let message, _): .message(message, isProcessItem: true)
+        case .toolGroup(let id, let sourceSeqs, let tools, _):
+            .toolGroup(id: id, sourceSeqs: sourceSeqs, tools: tools, isProcessItem: true)
+        case .turnFold, .turnFoldCollapse: self
         }
     }
 }
@@ -91,7 +139,7 @@ enum ConversationMessagePolicy {
         // A page can extend the first tool group backwards. Retain its existing
         // source sequence identity so the scroll anchor and expanded state survive.
         let previousToolIDs = Set(previous.compactMap { item -> Int? in
-            if case .toolGroup(let id, _, _) = item { return id }
+            if case .toolGroup(let id, _, _, _) = item { return id }
             return nil
         })
         var result: [ConversationTimelineItem] = []
@@ -153,17 +201,153 @@ enum ConversationMessagePolicy {
         return result
     }
 
-    /// Presentation filter over already-merged timeline items.
-    /// Keeps `.toolGroup` rows in the store so re-enabling restores them immediately.
+    /// Presentation filter and turn-process folding over already-merged timeline items.
+    /// Keeps `.toolGroup` and intermediate messages in the store so toggling restores them immediately.
     static func visibleTimelineItems(
         from items: [ConversationTimelineItem],
-        showAgentActivity: Bool
+        showAgentActivity: Bool,
+        autoCollapseCompletedTurns: Bool = false,
+        expandedTurnKeys: Set<String> = [],
+        isAssistantWorking: Bool = false,
+        hasPendingPrompts: Bool = false
     ) -> [ConversationTimelineItem] {
-        guard !showAgentActivity else { return items }
-        return items.filter { item in
-            if case .toolGroup = item { return false }
-            return true
+        let filtered: [ConversationTimelineItem] = showAgentActivity
+            ? items
+            : items.filter { item in
+                if case .toolGroup = item { return false }
+                return true
+            }
+        guard autoCollapseCompletedTurns, !filtered.isEmpty else { return filtered }
+
+        // Partition into turns delimited by human user messages or non-nil turnID changes.
+        var turnRanges: [Range<Int>] = []
+        var curStart = 0
+        var curTurnID: Int?
+        for i in filtered.indices {
+            var startsNew = false
+            switch filtered[i] {
+            case .message(let msg, _):
+                if msg.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" {
+                    startsNew = i > curStart
+                    curTurnID = msg.turnID
+                } else if let nextTID = msg.turnID {
+                    if let prevTID = curTurnID, prevTID != nextTID {
+                        startsNew = i > curStart
+                    }
+                    curTurnID = nextTID
+                }
+            case .toolGroup, .turnFold, .turnFoldCollapse:
+                break
+            }
+            if startsNew {
+                turnRanges.append(curStart..<i)
+                curStart = i
+            }
         }
+        if curStart < filtered.count {
+            turnRanges.append(curStart..<filtered.count)
+        }
+
+        let lastRangeIdx = turnRanges.count - 1
+        var output: [ConversationTimelineItem] = []
+        output.reserveCapacity(filtered.count)
+
+        for (rIdx, range) in turnRanges.enumerated() {
+            let slice = filtered[range]
+            let isTrailing = rIdx == lastRangeIdx
+            let hasStreaming = slice.contains { item in
+                if case .message(let msg, _) = item { return msg.isStreaming }
+                return false
+            }
+            let hasRunningTool = slice.contains { item in
+                if case .toolGroup(_, _, let tools, _) = item {
+                    return tools.contains { $0.status == "running" }
+                }
+                return false
+            }
+            if hasStreaming || hasRunningTool || (isTrailing && hasPendingPrompts) {
+                output.append(contentsOf: slice)
+                continue
+            }
+
+            // Locate the last qualifying final assistant message in this turn.
+            var finalOffset: Int?
+            for (offset, item) in slice.enumerated().reversed() {
+                if case .message(let msg, _) = item,
+                   msg.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant" {
+                    let isFinal = msg.phase == "final"
+                        || (msg.phase == "final_inferred" && !isAssistantWorking)
+                    if isFinal {
+                        finalOffset = offset
+                        break
+                    }
+                }
+            }
+
+            guard let fPos = finalOffset else {
+                output.append(contentsOf: slice)
+                continue
+            }
+
+            let itemsArray = Array(slice)
+            var leadingUsers = 0
+            while leadingUsers < fPos {
+                if case .message(let msg, _) = itemsArray[leadingUsers],
+                   msg.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" {
+                    leadingUsers += 1
+                } else {
+                    break
+                }
+            }
+
+            let procSlice = itemsArray[leadingUsers..<fPos]
+            var intermediateMessageCount = 0
+            var toolCount = 0
+            var sourceSeqs: [Int] = []
+            for pItem in procSlice {
+                switch pItem {
+                case .message(let msg, _):
+                    if msg.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant" {
+                        intermediateMessageCount += 1
+                        sourceSeqs.append(msg.seq)
+                    }
+                case .toolGroup(_, let seqs, let tools, _):
+                    toolCount += tools.count
+                    sourceSeqs.append(contentsOf: seqs)
+                case .turnFold, .turnFoldCollapse:
+                    break
+                }
+            }
+
+            guard intermediateMessageCount > 0 || toolCount > 0,
+                  case .message(let finalMsg, _) = itemsArray[fPos] else {
+                output.append(contentsOf: slice)
+                continue
+            }
+
+            let turnKey = finalMsg.turnID.map { "t-\($0)" } ?? "s-\(finalMsg.seq)"
+            let isExpanded = expandedTurnKeys.contains(turnKey)
+            let summary = TurnFoldSummary(
+                turnKey: turnKey,
+                finalMessageSeq: finalMsg.seq,
+                intermediateMessageCount: intermediateMessageCount,
+                toolCount: toolCount,
+                durationSeconds: finalMsg.turnDurationSeconds,
+                sourceSeqs: sourceSeqs
+            )
+
+            output.append(contentsOf: itemsArray[0..<leadingUsers])
+            output.append(.turnFold(summary, isExpanded: isExpanded))
+            if isExpanded {
+                for pItem in procSlice {
+                    output.append(pItem.asProcessItem())
+                }
+                output.append(.turnFoldCollapse(summary))
+            }
+            output.append(contentsOf: itemsArray[fPos...])
+        }
+
+        return output
     }
 
     static func streamingItems(from drafts: [StreamingDraft]) -> [ConversationTimelineItem] {
@@ -284,7 +468,7 @@ nonisolated enum ConversationMessageMerge: Sendable {
         // O(messages) whitespace normalization across the entire transcript.
         guard messages.contains(where: { $0.seq < 0 }) else { return messages }
         var officialTextKeys: Set<String> = []
-        var officialUsers: [(seq: Int, key: String, hasAttachments: Bool)] = []
+        var officialUsers: [(seq: Int, key: String, body: String, rawText: String, hasAttachments: Bool)] = []
         for message in messages where message.seq > 0 {
             let role = normalizedRole(message.role)
             let body = displayBody(message)
@@ -292,7 +476,7 @@ nonisolated enum ConversationMessageMerge: Sendable {
             if role == "user" {
                 let hasAttachments = !HostPasteAttachment.paths(in: message.text).isEmpty
                     || !HostPasteAttachment.filePaths(in: message.text).isEmpty
-                officialUsers.append((message.seq, key, hasAttachments))
+                officialUsers.append((message.seq, key, body, normalizedText(message.text), hasAttachments))
             } else if !body.isEmpty {
                 officialTextKeys.insert(key)
             }
@@ -311,8 +495,9 @@ nonisolated enum ConversationMessageMerge: Sendable {
             guard role == "user" else { return !officialTextKeys.contains(key) }
             guard let match = officialUsers.first(where: { official in
                 official.seq > (message.localAfterSeq ?? 0)
-                    && official.key == key
                     && !claimed.contains(official.seq)
+                    && (official.key == key
+                        || matchesClippedUserEcho(localBody: body, officialRawText: official.rawText))
                     // Attachment-only sends require host attachment paths to match;
                     // text-bearing sends can match and inherit local attachments when
                     // an older host or runtime omits attachment paths from history.
@@ -381,11 +566,44 @@ nonisolated enum ConversationMessageMerge: Sendable {
     }
 
     static func normalizedText(_ text: String?) -> String {
-        text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let text else { return "" }
+        let lineNormalized: String
+        if text.contains("\r") {
+            lineNormalized = text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+        } else {
+            lineNormalized = text
+        }
+        return lineNormalized.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func identityKey(role: String, text: String) -> String {
         "\(normalizedRole(role))\n\(collapsedWhitespace(text))"
+    }
+
+    /// Matches when `corral-core::chat_projection` clipped a >40,000-char user turn
+    /// with a trailing `…` while the local optimistic bubble still holds the full prompt.
+    static func matchesClippedUserEcho(localBody: String, officialRawText: String) -> Bool {
+        let hostClipLimit = 40_000
+        guard officialRawText.hasSuffix("…") else { return false }
+        let prefix = String(officialRawText.dropLast())
+        guard prefix.count >= hostClipLimit - 256 else { return false }
+        let officialPrefixKey = collapsedWhitespace(HostPasteAttachment.body(prefix))
+        guard !officialPrefixKey.isEmpty else { return false }
+        return collapsedWhitespace(localBody).hasPrefix(officialPrefixKey)
+    }
+
+    static func userEchoMatches(localText: String, official: RichMessage) -> Bool {
+        let localBody = HostPasteAttachment.body(normalizedText(localText))
+        let officialBody = displayBody(official)
+        let localKey = collapsedWhitespace(localBody)
+        let officialKey = collapsedWhitespace(officialBody)
+        if !localKey.isEmpty || !officialKey.isEmpty {
+            if localKey == officialKey { return true }
+            return matchesClippedUserEcho(localBody: localBody, officialRawText: normalizedText(official.text))
+        }
+        return false
     }
 
     /// 回显配对用的空白归一：任何空白串折成一个空格。

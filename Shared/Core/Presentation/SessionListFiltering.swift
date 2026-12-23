@@ -303,7 +303,6 @@ enum SessionListFiltering {
             case .today: return .today(kept)
             case .yesterday: return .yesterday(kept)
             case .earlier: return .earlier(kept)
-            case .smartStagingNew: return .smartStagingNew(kept)
             case .smartPinnedActive: return .smartPinnedActive(kept)
             case let .smartGroup(id, name, desc, _):
                 return .smartGroup(id: id, name: name, desc: desc, sessions: kept)

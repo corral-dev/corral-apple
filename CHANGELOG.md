@@ -6,6 +6,24 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.1.4 (244) / iPhone 1.1.4 (290)
+
+### English
+
+- Added auto-collapsed completed turn steps with a duration-only fold and dual toggle on Mac and iPhone, polished the turn-fold divider, and added an iPhone full-screen message reader.
+- Pinned Coco as the first row in the Mac sidebar with `coco:main` preference, isolated Coco workspace sessions from Smart Session List, and removed the proactive warning banner above the composer.
+- Adopted host-ordered Smart Session List sections with a single Other bucket and selection preservation across regrouping on Mac and iPhone, and added planner session-slot display, HITL gate actions, and Open Session wiring.
+- Added skill completion ranking that prioritizes skill name and segment matches above descriptions with initial matching, normalized CR line endings and reconciled clipped or late broadcast user echoes, enforced monotonic session identity for same-key shells with scoped stale-alias eviction, and added lower-tier media cache fallback with same-instance rebinding.
+- Fixed Mac overlay scrollers to use the shared scroller modifier when MacKitLifecycle is linked, reconciled the local CLI LaunchAgent without forced restarts while upgrading MacKit to 0.9.6, and added full Swift test gating to the pre-push hook.
+
+### 简体中文
+
+- Mac 与 iPhone 新增已完成回合自动折叠：仅显示耗时的折叠条与双向展开收起按钮，并优化折叠分隔线。iPhone 新增消息全屏阅读模式。
+- Mac 侧边栏将 Coco 固定为会话列表第一行并优先进入 `coco:main`，同时从智能会话列表排除 Coco 工作区会话，并移除输入框上方的主动提醒警告横幅。
+- Mac 与 iPhone 采用宿主下发的智能会话列表分组顺序，将唯一剩余分组统一为「其他」并在分组重组时保持选中项。规划器新增会话槽位展示、人工确认门禁操作与「打开会话」联动。
+- 技能补全优先匹配技能名与分段并支持首字符匹配。规范化 CR 换行并处理被截断或延迟广播的用户回显对账。强化同键 Shell 会话身份的单调性与过期别名清理范围。新增低层级媒体缓存兜底与同实例重新绑定。
+- 修复 Mac 在链接 MacKitLifecycle 时覆盖滚动条未复用共享修饰符的问题。本地 CLI LaunchAgent 协调不再强制重启，同时升级 MacKit 至 0.9.6。pre-push 钩子新增完整 Swift 测试门禁。
+
 ## Mac 1.1.3 (243) / iPhone 1.1.3 (289)
 
 ### English

@@ -25,6 +25,10 @@ final class AppModel {
     private(set) var connectedRuntimes: [RuntimeEntry] = []
     /// Live host capability flags synced from `RemoteClient` (including dynamic `CH_CAPABILITIES` updates).
     private(set) var hostCapabilities: HostCapabilities = .empty
+    /// Live media availability and handshake generation mirrored from `RemoteClient`
+    /// so SwiftUI views observe in-place reconnects cleanly.
+    private(set) var supportsMediaImage = false
+    private(set) var mediaConnectionGeneration = 0
     /// 当前连接 hello 带回的配对权限（"readonly" 隐藏复制/接力菜单；nil 按旧开发机 full 处理）。
     private(set) var connectionState: ConnectionState = .disconnected
     /// 当前连接通路（局域网 / 中继），未连上时为 nil。
@@ -92,6 +96,13 @@ final class AppModel {
             ChatDisplayPreferences.saveShowAgentActivity(showAgentActivity)
         }
     }
+    /// Whether non-final assistant messages and activities auto-collapse once a turn's final message appears.
+    var autoCollapseCompletedTurns: Bool {
+        didSet {
+            guard autoCollapseCompletedTurns != oldValue else { return }
+            ChatDisplayPreferences.saveAutoCollapseCompletedTurns(autoCollapseCompletedTurns)
+        }
+    }
 
     @ObservationIgnored private let hostStore: HostStore
     @ObservationIgnored private var stateWatchTask: Task<Void, Never>?
@@ -127,6 +138,7 @@ final class AppModel {
             stored: UserDefaults.standard.string(forKey: AppAppearance.storageKey)
         )
         showAgentActivity = ChatDisplayPreferences.loadShowAgentActivity()
+        autoCollapseCompletedTurns = ChatDisplayPreferences.loadAutoCollapseCompletedTurns()
         if let initialHostID = hosts.first?.hostID {
             if let cached = Self.loadCachedCapabilities(for: initialHostID) {
                 hostCapabilities = cached
@@ -635,6 +647,12 @@ final class AppModel {
             stopWatchingClientState()
             return
         }
+        if supportsMediaImage != remote.supportsMediaImage {
+            supportsMediaImage = remote.supportsMediaImage
+        }
+        if mediaConnectionGeneration != remote.connectionGeneration {
+            mediaConnectionGeneration = remote.connectionGeneration
+        }
         if hostCapabilities != remote.hostCapabilities {
             // Do not overwrite hydrated SWR capabilities with `.empty` before `hello`
             // confirms live host capabilities.
@@ -732,6 +750,16 @@ final class AppModel {
         capabilities: HostCapabilities? = nil
     ) {
         if let capabilities, hostCapabilities != capabilities { hostCapabilities = capabilities }
+        if let client {
+            if supportsMediaImage != client.supportsMediaImage {
+                supportsMediaImage = client.supportsMediaImage
+            }
+            if mediaConnectionGeneration != client.connectionGeneration {
+                mediaConnectionGeneration = client.connectionGeneration
+            }
+        } else if supportsMediaImage {
+            supportsMediaImage = false
+        }
         if connectedAccess != access { connectedAccess = access }
         if connectedRuntimes != runtimes { connectedRuntimes = runtimes }
         if activeTransport != transport { activeTransport = transport }

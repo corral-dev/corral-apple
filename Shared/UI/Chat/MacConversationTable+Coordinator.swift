@@ -287,9 +287,46 @@ extension MacConversationTable {
                 autoLoadHeld = false
                 lastHistoryLoadRows = nil
             }
-            let anchor = (canMeasure && !followsLatest) ? currentAnchor() : nil
             let oldIDs = old.map(\.id)
             let newIDs = newRows.map(\.id)
+            var expandedFoldAnchorID: String?
+            var collapsedFoldAnchor: (rowID: String, newIdx: Int)?
+            if oldIDs != newIDs {
+                for (newIdx, row) in newRows.enumerated() {
+                    if case .timeline(.turnFold(_, let nowExpanded), _, _) = row.value,
+                       let oldRow = old.first(where: { $0.id == row.id }),
+                       case .timeline(.turnFold(_, let wasExpanded), _, _) = oldRow.value {
+                        if nowExpanded && !wasExpanded {
+                            expandedFoldAnchorID = row.id
+                            break
+                        } else if wasExpanded && !nowExpanded {
+                            collapsedFoldAnchor = (row.id, newIdx)
+                            break
+                        }
+                    }
+                }
+            }
+            var anchor = (canMeasure && !followsLatest) ? currentAnchor() : nil
+            if canMeasure, followsLatest, let foldID = expandedFoldAnchorID, let foldIdx = indexByID[foldID] {
+                let offset = table.rect(ofRow: foldIdx).minY - readingRect.minY
+                anchor = Anchor(id: foldID, offset: offset)
+                setFollowsLatest(false)
+                userHasScrolled = true
+            } else if canMeasure, !followsLatest, let collapsed = collapsedFoldAnchor {
+                if let oldFoldIdx = indexByID[collapsed.rowID],
+                   table.rect(ofRow: oldFoldIdx).intersects(readingRect) {
+                    let offset = table.rect(ofRow: oldFoldIdx).minY - readingRect.minY
+                    anchor = Anchor(id: collapsed.rowID, offset: offset)
+                } else if collapsed.newIdx + 1 < newRows.count,
+                          let oldFinalIdx = indexByID[newRows[collapsed.newIdx + 1].id],
+                          table.rect(ofRow: oldFinalIdx).intersects(readingRect) {
+                    let finalID = newRows[collapsed.newIdx + 1].id
+                    let offset = table.rect(ofRow: oldFinalIdx).minY - readingRect.minY
+                    anchor = Anchor(id: finalID, offset: offset)
+                } else {
+                    anchor = Anchor(id: collapsed.rowID, offset: 0)
+                }
+            }
             rows = newRows
             indexByID = Dictionary(newRows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
             heights.prune(keeping: indexByID)

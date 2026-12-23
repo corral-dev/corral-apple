@@ -160,6 +160,68 @@ public nonisolated enum CLIVersionSyncPolicy {
     }
 }
 
+/// Pure policy for the Mac client's LaunchAgent association check and the
+/// idempotent `corral remote on` trigger that asks the CLI to migrate its plist.
+public nonisolated enum LocalRemoteLaunchAgentPolicy {
+    public static let appBundleIdentifier = "com.caozc.corral"
+    public static let launchAgentLabel = "com.x0c.corral.remote"
+    public static let launchAgentPlistRelativePath = "Library/LaunchAgents/\(launchAgentLabel).plist"
+
+    /// Returns whether a launchd property list declares the Corral app bundle
+    /// as an associated bundle. Accepts the plist key's string or array forms.
+    public static func associatesBundle(
+        _ plistData: Data?,
+        bundleIdentifier: String = appBundleIdentifier
+    ) -> Bool {
+        guard let plistData,
+              let propertyList = try? PropertyListSerialization.propertyList(
+                  from: plistData,
+                  options: [],
+                  format: nil
+              ),
+              let dictionary = propertyList as? [String: Any],
+              let value = dictionary["AssociatedBundleIdentifiers"] else {
+            return false
+        }
+        if let single = value as? String {
+            return single == bundleIdentifier
+        }
+        if let array = value as? [String] {
+            return array.contains(bundleIdentifier)
+        }
+        return false
+    }
+
+    /// Returns whether the app should invoke `corral remote on --json`.
+    ///
+    /// The CLI's `remote on` path is the existing idempotent LaunchAgent sync
+    /// and migration trigger. It rewrites the plist when the association is
+    /// missing and restarts the daemon only when the plist or version changed.
+    /// The app must not force a restart when the daemon and plist are current,
+    /// and must not use an older CLI to restart a newer daemon.
+    public static func shouldInvokeRemoteOn(
+        running: Bool,
+        wanted: Bool,
+        hostVersion: String?,
+        targetVersion: String,
+        launchAgentAssociatesBundle: Bool
+    ) -> Bool {
+        guard running, wanted else { return false }
+        let trimmedHost = hostVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let comparison = CLIVersionSyncPolicy.compareVersions(trimmedHost, targetVersion) {
+            switch comparison {
+            case .orderedDescending:
+                return false
+            case .orderedAscending:
+                return true
+            case .orderedSame:
+                return !launchAgentAssociatesBundle
+            }
+        }
+        return true
+    }
+}
+
 public nonisolated enum HostShellPathPolicy {
     public static let sentinelBegin = "__CORRAL_PATH_BEGIN__"
     public static let sentinelEnd = "__CORRAL_PATH_END__"

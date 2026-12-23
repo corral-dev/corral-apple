@@ -248,17 +248,7 @@ private struct SessionSplitView: View {
         .fullScreenCover(isPresented: $showCoco) {
             IOSCocoView(
                 host: host,
-                onClose: { showCoco = false },
-                onOpenCodingSession: { sessionKey in
-                    showCoco = false
-                    select(
-                        SessionRoute(key: sessionKey),
-                        focusComposer: false,
-                        initialMode: .chat,
-                        driveCompactColumn: true,
-                        armBounceGuard: false
-                    )
-                }
+                onClose: { showCoco = false }
             )
         }
         .focusedSceneValue(\.corralShowQuotas, CorralCommandAction(id: "quotas-\(host.hostID)") { showQuotas = true })

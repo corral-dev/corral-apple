@@ -110,7 +110,19 @@ final class RemoteClient: NSObject {
     /// Host supports runtime-native model & reasoning effort switching (`session.models`, `session.setModel`).
     var supportsSessionModelSwitch: Bool { hostCapabilities.sessionModelSwitch }
     /// Host can preview images that messages cite (`media.image`).
-    var supportsMediaImage = false
+    var supportsMediaImage = false {
+        didSet {
+            if oldValue != supportsMediaImage { notifyStateChangeHandlers() }
+        }
+    }
+    /// Monotonically incremented on every successful `hello` handshake (including
+    /// in-place reconnects on the same `RemoteClient` instance) so media loaders
+    /// clear stale negative caches and retry automatically.
+    var connectionGeneration = 0 {
+        didSet {
+            if oldValue != connectionGeneration { notifyStateChangeHandlers() }
+        }
+    }
     /// Host can download files linked by messages (`media.file`).
     var supportsMediaFile = false
     /// Host can save and paste arbitrary pasted files (`input.file`).

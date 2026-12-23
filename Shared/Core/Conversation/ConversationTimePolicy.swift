@@ -97,10 +97,14 @@ enum ConversationTimePolicy {
         for item in items {
             let current: Date?
             switch item {
-            case .message(let message):
+            case .message(let message, _):
                 current = date(for: message.timestamp)
-            case .toolGroup(_, let sequences, _):
+            case .toolGroup(_, let sequences, _, _):
                 current = sequences.first.flatMap { datesBySequence[$0] }
+            case .turnFold(let summary, _):
+                current = summary.sourceSeqs.first.flatMap { datesBySequence[$0] }
+            case .turnFoldCollapse:
+                current = nil
             }
             guard let current else { continue }
             let startsGroup = lastDisplayedDate.map {

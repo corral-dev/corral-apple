@@ -286,6 +286,17 @@ final class ConversationStore {
 
     var timelineItems: [ConversationTimelineItem] = []
 
+    /// Manual per-session turn-fold expansion overrides (persisted while the store lives).
+    var expandedTurnKeys: Set<String> = []
+
+    func toggleTurnFold(_ turnKey: String) {
+        if expandedTurnKeys.contains(turnKey) {
+            expandedTurnKeys.remove(turnKey)
+        } else {
+            expandedTurnKeys.insert(turnKey)
+        }
+    }
+
     /// Host list of every human prompt in the session (`session.userPrompts`).
     /// History is paged, but Your prompts covers the whole session.
     var sessionPrompts: [RichMessage] = [] {

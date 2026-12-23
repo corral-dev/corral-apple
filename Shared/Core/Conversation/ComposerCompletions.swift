@@ -152,20 +152,127 @@ nonisolated enum ComposerSkillFilter {
         if q.isEmpty {
             return Array(skills.prefix(cap))
         }
-        var prefix: [ComposerSkillItem] = []
-        var sub: [ComposerSkillItem] = []
-        var desc: [ComposerSkillItem] = []
-        for item in skills {
-            let nameLower = item.name.lowercased()
-            if nameLower.hasPrefix(q) {
-                prefix.append(item)
-            } else if nameLower.contains(q) {
-                sub.append(item)
-            } else if item.description.lowercased().contains(q) {
-                desc.append(item)
+        let ranked: [(tier: Int, item: ComposerSkillItem)] = skills.compactMap { item in
+            guard let tier = matchTier(name: item.name, description: item.description, query: q) else {
+                return nil
             }
+            return (tier, item)
         }
-        return Array((prefix + sub + desc).prefix(cap))
+        let sorted = ranked.sorted { lhs, rhs in
+            if lhs.tier != rhs.tier {
+                return lhs.tier < rhs.tier
+            }
+            return lhs.item.name < rhs.item.name
+        }
+        return Array(sorted.prefix(cap).map(\.item))
+    }
+
+    static func matchTier(name: String, description: String, query: String) -> Int? {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return 0 }
+        let nameLower = name.lowercased()
+        if nameLower == q { return 0 }
+        if nameLower.hasPrefix(q) { return 1 }
+        let segments = skillNameSegments(name)
+        if segments.contains(q) { return 2 }
+        if segments.contains(where: { $0.hasPrefix(q) }) { return 3 }
+        if q.count >= 2 {
+            let initials = segments.compactMap { $0.first.map(String.init) }.joined()
+            if initials == q { return 4 }
+            if initials.hasPrefix(q) { return 5 }
+            if matchesMultiSegment(segments: segments, query: q) { return 6 }
+        }
+        if nameLower.contains(q) { return 7 }
+        if description.lowercased().contains(q) { return 8 }
+        return nil
+    }
+
+    private static func isAlnum(_ ch: Character) -> Bool {
+        ch.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) }
+    }
+
+    private static func isLower(_ ch: Character) -> Bool {
+        ch.unicodeScalars.allSatisfy { CharacterSet.lowercaseLetters.contains($0) }
+    }
+
+    private static func isUpper(_ ch: Character) -> Bool {
+        ch.unicodeScalars.allSatisfy { CharacterSet.uppercaseLetters.contains($0) }
+    }
+
+    private static func skillNameSegments(_ name: String) -> [String] {
+        var segments: [String] = []
+        var current = ""
+        var prevIsLower = false
+
+        for ch in name {
+            if !isAlnum(ch) {
+                if !current.isEmpty {
+                    segments.append(current)
+                    current = ""
+                }
+                prevIsLower = false
+                continue
+            }
+            if !current.isEmpty && prevIsLower && isUpper(ch) {
+                segments.append(current)
+                current = ""
+            }
+            current.append(String(ch).lowercased())
+            prevIsLower = isLower(ch)
+        }
+        if !current.isEmpty {
+            segments.append(current)
+        }
+        return segments
+    }
+
+    private static func matchesMultiSegment(segments: [String], query q: String) -> Bool {
+        guard segments.count >= 2 else { return false }
+        if q.contains(where: { !isAlnum($0) }) {
+            let qTokens = q.split { !isAlnum($0) }.map(String.init).filter { !$0.isEmpty }
+            guard qTokens.count >= 2 else { return false }
+            var segIdx = 0
+            for token in qTokens {
+                var matched = false
+                while segIdx < segments.count {
+                    let candidate = segments[segIdx]
+                    segIdx += 1
+                    if candidate.hasPrefix(token) {
+                        matched = true
+                        break
+                    }
+                }
+                if !matched { return false }
+            }
+            return true
+        }
+
+        let qChars = Array(q)
+        guard qChars.count >= 2 else { return false }
+        let segChars = segments.map(Array.init)
+        let qStride = qChars.count + 1
+        var visited = Array(repeating: false, count: (segChars.count + 1) * qStride * 3)
+
+        func dfs(segIdx: Int, qIdx: Int, matchedSegs: Int) -> Bool {
+            let m = min(matchedSegs, 2)
+            if qIdx == qChars.count { return m >= 2 }
+            if segIdx == segChars.count { return false }
+            let visitIdx = (segIdx * qStride + qIdx) * 3 + m
+            if visited[visitIdx] { return false }
+            if dfs(segIdx: segIdx + 1, qIdx: qIdx, matchedSegs: m) { return true }
+            let seg = segChars[segIdx]
+            let maxTake = min(seg.count, qChars.count - qIdx)
+            for take in 0..<maxTake {
+                if seg[take] != qChars[qIdx + take] { break }
+                if dfs(segIdx: segIdx + 1, qIdx: qIdx + take + 1, matchedSegs: min(m + 1, 2)) {
+                    return true
+                }
+            }
+            visited[visitIdx] = true
+            return false
+        }
+
+        return dfs(segIdx: 0, qIdx: 0, matchedSegs: 0)
     }
 }
 
@@ -447,6 +554,7 @@ nonisolated struct SessionModelOption: Codable, Sendable, Equatable, Identifiabl
 }
 
 nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
+    let runtime: String?
     let currentModel: String?
     let currentEffort: String?
     let canSwitchModel: Bool
@@ -456,6 +564,7 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
     let efforts: [String]
 
     enum CodingKeys: String, CodingKey {
+        case runtime
         case currentModel = "current_model"
         case currentEffort = "current_effort"
         case canSwitchModel = "can_switch_model"
@@ -466,6 +575,7 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
     }
 
     init(
+        runtime: String? = nil,
         currentModel: String? = nil,
         currentEffort: String? = nil,
         canSwitchModel: Bool = false,
@@ -474,6 +584,7 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
         models: [SessionModelOption] = [],
         efforts: [String] = []
     ) {
+        self.runtime = runtime
         self.currentModel = currentModel
         self.currentEffort = currentEffort
         self.canSwitchModel = canSwitchModel
@@ -485,6 +596,7 @@ nonisolated struct SessionModelsResponse: Codable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        runtime = container.decodeFlexibleOptionalString(forKey: .runtime)
         currentModel = container.decodeFlexibleOptionalString(forKey: .currentModel)
         currentEffort = container.decodeFlexibleOptionalString(forKey: .currentEffort)
         canSwitchModel = container.decodeFlexibleBool(forKey: .canSwitchModel)

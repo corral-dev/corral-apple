@@ -64,7 +64,9 @@ enum PlannerWebAction: Sendable {
     case ready
     case run(planId: String)
     case abort(planId: String)
-    case rerun(planId: String, nodeId: String)
+    case rerun(planId: String, nodeId: String, resetSession: Bool)
+    case gateApprove(planId: String, nodeId: String, note: String?)
+    case gateReject(planId: String, nodeId: String, note: String)
     case openSession(sessionRef: String)
 }
 
@@ -116,7 +118,24 @@ final class PlannerWebCoordinator: NSObject, WKScriptMessageHandler, WKNavigatio
                let nodeId = body["node_id"] as? String,
                !planId.isEmpty, !nodeId.isEmpty
             {
-                onAction?(.rerun(planId: planId, nodeId: nodeId))
+                let resetSession = (body["reset_session"] as? Bool) ?? false
+                onAction?(.rerun(planId: planId, nodeId: nodeId, resetSession: resetSession))
+            }
+        case "gate_approve":
+            if let planId = body["plan_id"] as? String,
+               let nodeId = body["node_id"] as? String,
+               !planId.isEmpty, !nodeId.isEmpty
+            {
+                let note = body["note"] as? String
+                onAction?(.gateApprove(planId: planId, nodeId: nodeId, note: note))
+            }
+        case "gate_reject":
+            if let planId = body["plan_id"] as? String,
+               let nodeId = body["node_id"] as? String,
+               let note = body["note"] as? String,
+               !planId.isEmpty, !nodeId.isEmpty, !note.isEmpty
+            {
+                onAction?(.gateReject(planId: planId, nodeId: nodeId, note: note))
             }
         case "open_session":
             if let ref = body["session_ref"] as? String, !ref.isEmpty {
@@ -310,10 +329,40 @@ struct PlannerSheetView: View {
                     errorMessage = error.localizedDescription
                 }
             }
-        case .rerun(let planId, let nodeId):
+        case .rerun(let planId, let nodeId, let resetSession):
             Task {
                 do {
-                    _ = try await appModel.client?.plannerRerun(planId: planId, nodeId: nodeId)
+                    _ = try await appModel.client?.plannerRerun(
+                        planId: planId,
+                        nodeId: nodeId,
+                        resetSession: resetSession
+                    )
+                    await refreshSnapshot()
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        case .gateApprove(let planId, let nodeId, let note):
+            Task {
+                do {
+                    _ = try await appModel.client?.plannerGateApprove(
+                        planId: planId,
+                        nodeId: nodeId,
+                        note: note
+                    )
+                    await refreshSnapshot()
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        case .gateReject(let planId, let nodeId, let note):
+            Task {
+                do {
+                    _ = try await appModel.client?.plannerGateReject(
+                        planId: planId,
+                        nodeId: nodeId,
+                        note: note
+                    )
                     await refreshSnapshot()
                 } catch {
                     errorMessage = error.localizedDescription

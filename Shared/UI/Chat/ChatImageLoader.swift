@@ -57,9 +57,11 @@ final class ChatImageLoader {
     }
 
     let diagrams: ChatDiagramStore
-    private var hostID: String
+    @ObservationIgnored private var hostID: String
     private let sessionKey: String
     private weak var client: RemoteClient?
+    @ObservationIgnored private var boundMediaAvailable = false
+    @ObservationIgnored private var boundConnectionGeneration = 0
     /// Bumped whenever the bound client connects or reconnects so rows and
     /// image tiles retry fetches that ran before the transport was ready.
     private(set) var clientGeneration = 0
@@ -146,31 +148,70 @@ final class ChatImageLoader {
         mentionRevision &+= 1
         revision &+= 1
     }
+
+    /// Seed a single tier on disk only (leaving memory cold) to exercise tier fallback tests.
+    func seedDebugDiskOnlyPreview(_ data: Data, seq: Int, ref: String, tier: ChatImageTier) {
+        let key = cacheKey(seq: seq, ref: ref, tier: tier)
+        diskMisses.remove(key)
+        Self.memory.removeObject(forKey: key as NSString)
+        writeDisk(data, forKey: key)
+    }
+
+    func removeDebugDiskPreview(seq: Int, ref: String, tier: ChatImageTier) {
+        let key = cacheKey(seq: seq, ref: ref, tier: tier)
+        diskMisses.remove(key)
+        Self.memory.removeObject(forKey: key as NSString)
+        try? FileManager.default.removeItem(at: diskURL(key))
+    }
+
+    func seedDebugNegativeState(seq: Int, ref: String, tier: ChatImageTier) {
+        missing.insert(cacheKey(seq: seq, ref: ref, tier: tier))
+        failedRefs.insert("\(seq)|\(ref)")
+    }
+
+    func hasDebugNegativeState(seq: Int, ref: String, tier: ChatImageTier) -> Bool {
+        missing.contains(cacheKey(seq: seq, ref: ref, tier: tier))
+            || failedRefs.contains("\(seq)|\(ref)")
+    }
     #endif
 
     init(client: RemoteClient?, hostID: String, sessionKey: String) {
         self.client = client
+        self.boundMediaAvailable = client?.supportsMediaImage == true
+        self.boundConnectionGeneration = client?.connectionGeneration ?? 0
         diagrams = ChatDiagramStore(hostID: hostID)
         self.hostID = hostID
         self.sessionKey = sessionKey
     }
 
     /// Rebind to the active host connection when a cold-launched pane connects
-    /// or recovers from a reconnect. Clears prior negative caches on a new live
-    /// client so previously unreachable images retry automatically.
+    /// or recovers from a reconnect (including in-place reconnects on the same
+    /// `RemoteClient` instance). Clears prior negative caches on a new live
+    /// client or handshake so previously unreachable images retry automatically.
     func bind(client nextClient: RemoteClient?, hostID nextHostID: String) {
         let oldClientID = client.map(ObjectIdentifier.init)
         let newClientID = nextClient.map(ObjectIdentifier.init)
         let clientChanged = oldClientID != newClientID
         let hostChanged = !nextHostID.isEmpty && nextHostID != hostID
-        guard clientChanged || hostChanged else { return }
+        let nextAvailable = nextClient?.supportsMediaImage == true
+        let nextGen = nextClient?.connectionGeneration ?? 0
+        let availabilityGained = nextAvailable && !boundMediaAvailable
+        let connectionChanged = nextAvailable && nextGen != boundConnectionGeneration
+        guard clientChanged || hostChanged || availabilityGained || connectionChanged else {
+            boundMediaAvailable = nextAvailable
+            boundConnectionGeneration = nextGen
+            return
+        }
         if hostChanged {
             hostID = nextHostID
             diskMisses.removeAll()
         }
         client = nextClient
+        boundMediaAvailable = nextAvailable
+        boundConnectionGeneration = nextGen
         if nextClient != nil {
             missing.removeAll()
+            failedRefs.removeAll()
             clientGeneration &+= 1
             revision &+= 1
         }
@@ -198,37 +239,80 @@ final class ChatImageLoader {
     /// Best cached image at or above `tier`, without touching the network.
     func cachedImage(seq: Int, ref: String, tier: ChatImageTier) -> PlatformImage? {
         for candidate in ChatImageTier.allCases.reversed() where candidate >= tier {
-            let key = cacheKey(seq: seq, ref: ref, tier: candidate)
-            if let hit = Self.memory.object(forKey: key as NSString) { return hit }
-            guard !diskMisses.contains(key) else { continue }
-            if let data = try? Data(contentsOf: diskURL(key)), let image = Self.decode(data) {
-                Self.memory.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
-                if AnimatedImageData.isAnimated(data) {
-                    Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
-                }
-                return image
+            if let hit = cachedImageExactTier(seq: seq, ref: ref, tier: candidate) {
+                return hit
             }
-            diskMisses.insert(key)
         }
+        return nil
+    }
+
+    /// Best cached image preferring `>= preferredTier`, falling back to any valid
+    /// lower-tier copy on memory or disk (for offline views, LAN tier upgrades,
+    /// or host files that vanished after a cellular preview was cached).
+    func bestCachedImage(seq: Int, ref: String, preferredTier: ChatImageTier) -> PlatformImage? {
+        if let hit = cachedImage(seq: seq, ref: ref, tier: preferredTier) {
+            return hit
+        }
+        for candidate in ChatImageTier.allCases.reversed() where candidate < preferredTier {
+            if let hit = cachedImageExactTier(seq: seq, ref: ref, tier: candidate) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    private func cachedImageExactTier(seq: Int, ref: String, tier: ChatImageTier) -> PlatformImage? {
+        let key = cacheKey(seq: seq, ref: ref, tier: tier)
+        if let hit = Self.memory.object(forKey: key as NSString) { return hit }
+        guard !diskMisses.contains(key) else { return nil }
+        if let data = try? Data(contentsOf: diskURL(key)), let image = Self.decode(data) {
+            Self.memory.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
+            if AnimatedImageData.isAnimated(data) {
+                Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+            }
+            return image
+        }
+        diskMisses.insert(key)
         return nil
     }
 
     /// Best cached raw bytes for an animated image at or above `tier`, without touching the network.
     func cachedAnimatedData(seq: Int, ref: String, tier: ChatImageTier) -> Data? {
         for candidate in ChatImageTier.allCases.reversed() where candidate >= tier {
-            let key = cacheKey(seq: seq, ref: ref, tier: candidate)
-            if let hit = Self.animatedMemory.object(forKey: key as NSString) {
-                return hit as Data
+            if let hit = cachedAnimatedDataExactTier(seq: seq, ref: ref, tier: candidate) {
+                return hit
             }
-            guard !diskMisses.contains(key) else { continue }
-            if let data = try? Data(contentsOf: diskURL(key)) {
-                if AnimatedImageData.isAnimated(data) {
-                    Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
-                    return data
-                }
-            } else {
-                diskMisses.insert(key)
+        }
+        return nil
+    }
+
+    /// Best cached animated image bytes preferring `>= preferredTier`, falling back
+    /// to lower tiers when higher tiers are absent.
+    func bestCachedAnimatedData(seq: Int, ref: String, preferredTier: ChatImageTier) -> Data? {
+        if let hit = cachedAnimatedData(seq: seq, ref: ref, tier: preferredTier) {
+            return hit
+        }
+        for candidate in ChatImageTier.allCases.reversed() where candidate < preferredTier {
+            if let hit = cachedAnimatedDataExactTier(seq: seq, ref: ref, tier: candidate) {
+                return hit
             }
+        }
+        return nil
+    }
+
+    private func cachedAnimatedDataExactTier(seq: Int, ref: String, tier: ChatImageTier) -> Data? {
+        let key = cacheKey(seq: seq, ref: ref, tier: tier)
+        if let hit = Self.animatedMemory.object(forKey: key as NSString) {
+            return hit as Data
+        }
+        guard !diskMisses.contains(key) else { return nil }
+        if let data = try? Data(contentsOf: diskURL(key)) {
+            if AnimatedImageData.isAnimated(data) {
+                Self.animatedMemory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+                return data
+            }
+        } else {
+            diskMisses.insert(key)
         }
         return nil
     }
@@ -277,13 +361,33 @@ final class ChatImageLoader {
             return .image(image)
         }
         let key = cacheKey(seq: seq, ref: ref, tier: tier)
-        if missing.contains(key) { return .missing }
-        if let running = inFlight[key] { return await running.value }
+        if missing.contains(key) {
+            if let fallback = bestCachedImage(seq: seq, ref: ref, preferredTier: tier) {
+                failedRefs.remove("\(seq)|\(ref)")
+                return .image(fallback)
+            }
+            return .missing
+        }
+        if let running = inFlight[key] {
+            let runningOutcome = await running.value
+            if case .image = runningOutcome { return runningOutcome }
+            if let fallback = bestCachedImage(seq: seq, ref: ref, preferredTier: tier) {
+                failedRefs.remove("\(seq)|\(ref)")
+                return .image(fallback)
+            }
+            return runningOutcome
+        }
         let task = Task { await self.fetch(seq: seq, ref: ref, tier: tier, key: key) }
         inFlight[key] = task
         let outcome = await task.value
         inFlight[key] = nil
         if case .missing = outcome { missing.insert(key) }
+        if case .image = outcome { return outcome }
+        // Never downgrade a valid lower-tier cached image to missing/failed.
+        if let fallback = bestCachedImage(seq: seq, ref: ref, preferredTier: tier) {
+            failedRefs.remove("\(seq)|\(ref)")
+            return .image(fallback)
+        }
         return outcome
     }
 
@@ -483,8 +587,8 @@ final class ChatImageLoader {
         var grouped: [Int: [ChatImageAttachment]] = [:]
         var insertionOffsets: [Int] = []
         for candidate in candidates {
-            let hit = cachedImage(seq: seq, ref: candidate.ref, tier: tier)
-            let animated = cachedAnimatedData(seq: seq, ref: candidate.ref, tier: tier)
+            let hit = bestCachedImage(seq: seq, ref: candidate.ref, preferredTier: tier)
+            let animated = bestCachedAnimatedData(seq: seq, ref: candidate.ref, preferredTier: tier)
             if hit == nil, failedRefs.contains("\(seq)|\(candidate.ref)") {
                 continue
             }

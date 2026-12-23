@@ -246,6 +246,7 @@ import Foundation
         supportsMediaImage = WireProtocol.supportsMediaImage(fromHelloPayload: payload)
         supportsMediaFile = WireProtocol.supportsMediaFile(fromHelloPayload: payload)
         supportsInputFile = WireProtocol.supportsInputFile(fromHelloPayload: payload)
+        connectionGeneration &+= 1
         let bind = WireProtocol.dataBind(fromHelloPayload: payload)
         hostOffersDataPlane = WireProtocol.shouldAttachDataPlane(dataBind: bind)
         if !hasDataPlane, let prewarmedDataTask {

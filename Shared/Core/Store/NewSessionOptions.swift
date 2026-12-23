@@ -156,6 +156,9 @@ nonisolated enum CocoSessionIsolation {
     }
 
     static func isIsolated(key: String, cwd: String? = nil, scope: String? = nil) -> Bool {
+        if key.lowercased().hasPrefix("coco:") {
+            return true
+        }
         if let scope, scope.caseInsensitiveCompare("coco") == .orderedSame {
             return true
         }

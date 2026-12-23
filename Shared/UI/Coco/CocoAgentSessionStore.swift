@@ -145,6 +145,18 @@ final class CocoAgentSessionStore {
             }
         }
 
+        if let mainSession = await probeCanonicalMainSession(client: client) {
+            guard appModel.connectedHostID == hostID, appModel.client === client else { return }
+            CocoSessionIsolation.register(sessionKey: mainSession.key)
+            UserDefaults.standard.set(mainSession.key, forKey: Self.sessionDefaultsKey(for: hostID))
+            previewHostID = hostID
+            previewSession = mainSession
+            // Also register any legacy Coco loop session keys in the client-side isolation set
+            // so stale Smart List caches can never display them inside coding groups.
+            await registerAllLegacyCocoKeys(client: client)
+            return
+        }
+
         if let savedKey = Self.savedSessionKey(for: hostID) {
             do {
                 let fetched = try await client.call(
@@ -218,6 +230,15 @@ final class CocoAgentSessionStore {
         }
 
         let generation = sessionGeneration
+
+        // Step 0: Prefer canonical fast front-office virtual session (`coco:main`) when supported.
+        if let mainSession = await probeCanonicalMainSession(client: client) {
+            guard generation == sessionGeneration,
+                  appModel.connectedHostID == hostID,
+                  appModel.client === client else { return }
+            attach(session: mainSession, hostID: hostID, client: client)
+            return
+        }
 
         // Step 1: fast path via cached sessionKey.
         if let savedKey = Self.savedSessionKey(for: hostID) {
@@ -342,9 +363,38 @@ final class CocoAgentSessionStore {
     /// an unbound rotated active loop (`active_loop.session_key == nil`),
     /// while `CocoJobsStore.earlierEvents` keeps prior canonical history visible.
     func handleRotatedLoopIfNeeded(appModel: AppModel, feed: HostSessionFeed?, preferredRuntime: String) async {
+        guard !CocoSessionPolicy.isCanonicalMainKey(activeSession?.key) else { return }
         guard appModel.connectionState == .connected,
               !isStarting else { return }
         await startNewSession(appModel: appModel, feed: feed, runtimeID: preferredRuntime)
+    }
+
+    private func probeCanonicalMainSession(client: RemoteClient) async -> SessionSummary? {
+        do {
+            let fetched = try await client.call(
+                WireProtocol.mSessionGet,
+                params: ["key": CocoSessionPolicy.canonicalMainKey],
+                as: SessionSummary.self
+            )
+            return CocoSessionPolicy.isCocoSession(fetched) ? fetched : nil
+        } catch {
+            return nil
+        }
+    }
+
+    private func registerAllLegacyCocoKeys(client: RemoteClient) async {
+        do {
+            let response = try await client.call(
+                WireProtocol.mSessionsList,
+                params: ["scope": "coco", "limit": 20],
+                as: SessionsListResponse.self
+            )
+            for s in response.sessions where CocoSessionPolicy.isCocoSession(s) {
+                CocoSessionIsolation.register(sessionKey: s.key)
+            }
+        } catch {
+            // Best-effort isolation hardening only.
+        }
     }
 
     private func discoverExistingSession(client: RemoteClient) async -> SessionSummary? {
@@ -354,6 +404,9 @@ final class CocoAgentSessionStore {
                 params: ["scope": "coco", "limit": 20],
                 as: SessionsListResponse.self
             )
+            for s in response.sessions where CocoSessionPolicy.isCocoSession(s) {
+                CocoSessionIsolation.register(sessionKey: s.key)
+            }
             return CocoSessionPolicy.selectPreferredExistingSession(from: response.sessions)
         } catch {
             return nil

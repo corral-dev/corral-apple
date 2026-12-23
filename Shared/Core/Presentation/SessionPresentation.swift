@@ -284,18 +284,15 @@ enum SessionPresentation {
         private var hostID: String?
         private var groupOrder = FirstSeenOrder()
         private var memberOrder = FirstSeenOrder()
-        private var stagingOrder = FirstSeenOrder()
 
         func reset(for hostID: String? = nil) {
             self.hostID = hostID
             groupOrder = FirstSeenOrder()
             memberOrder = FirstSeenOrder()
-            stagingOrder = FirstSeenOrder()
         }
 
         func migrate(from oldKey: String, to newKey: String) {
             memberOrder.migrate(from: oldKey, to: newKey)
-            stagingOrder.migrate(from: oldKey, to: newKey)
         }
 
         func stabilize<Section, Item>(
@@ -305,7 +302,6 @@ enum SessionPresentation {
             resolveKey: (String) -> String = { $0 },
             sectionID: (Section) -> String,
             isMovableGroup: (Section) -> Bool,
-            isStagingSection: (Section) -> Bool = { _ in false },
             sectionLastActive: (Section) -> Double,
             items: (Section) -> [Item],
             itemKey: (Item) -> String,
@@ -318,10 +314,9 @@ enum SessionPresentation {
             // Do not seed fallback-only cold-start rows before the first real snapshot arrives.
             guard hasSnapshot else { return sections }
 
-            // Reconcile any provisional keys already stored in memberOrder / stagingOrder whose alias
+            // Reconcile any provisional keys already stored in memberOrder whose alias
             // now points to a canonical key, even when incoming items only carry the canonical key.
             memberOrder.reconcileAliases(resolveKey: resolveKey)
-            stagingOrder.reconcileAliases(resolveKey: resolveKey)
 
             let seedGroups = groupOrder.isEmpty
             let seedMembers = memberOrder.isEmpty
@@ -345,32 +340,6 @@ enum SessionPresentation {
                         let rk = resolveKey(itemKey(rhs.element))
                         let lr = memberOrder.rank[lk] ?? Int.max
                         let rr = memberOrder.rank[rk] ?? Int.max
-                        if lr != rr { return lr < rr }
-                        return lhs.offset < rhs.offset
-                    }.map(\.element)
-                } else if isStagingSection(section) {
-                    // Fixed staging rows (including 0 ms optimistic live rows) keep their own rank
-                    // table so they never inherit or leak into group member order. Actual newcomers
-                    // prepend once in input order even when timestamps tie or are older; existing
-                    // rows keep their relative order across mtime/title/dot changes; deleted keys drop.
-                    var entries: [(id: String, time: Double)] = []
-                    var liveKeys = Set<String>()
-                    for item in rawItems {
-                        let rawKey = itemKey(item)
-                        let canonical = resolveKey(rawKey)
-                        if canonical != rawKey {
-                            stagingOrder.migrate(from: rawKey, to: canonical)
-                        }
-                        liveKeys.insert(canonical)
-                        entries.append((canonical, itemTime(item)))
-                    }
-                    stagingOrder.retain(liveKeys)
-                    stagingOrder.registerNewcomersAtFront(entries)
-                    stabilizedItems = rawItems.enumerated().sorted { lhs, rhs in
-                        let lk = resolveKey(itemKey(lhs.element))
-                        let rk = resolveKey(itemKey(rhs.element))
-                        let lr = stagingOrder.rank[lk] ?? Int.max
-                        let rr = stagingOrder.rank[rk] ?? Int.max
                         if lr != rr { return lr < rr }
                         return lhs.offset < rhs.offset
                     }.map(\.element)
@@ -474,6 +443,68 @@ enum SessionPresentation {
                 firstSeenTime[id] = time
                 rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
             }
+        }
+    }
+
+    /// Tracks focused/selected rows across section rebuilds so a row that moves into a
+    /// folded destination section (or beyond its preview limit) is revealed without
+    /// discarding selection or focus. Shared by Mac and iPhone.
+    final class SmartListRevealTracker {
+        private(set) var autoExpandedSectionIDs: Set<String> = []
+        private(set) var autoExpandedFullSectionIDs: Set<String> = []
+        private var previousSectionByKey: [String: String] = [:]
+
+        func reset() {
+            autoExpandedSectionIDs.removeAll()
+            autoExpandedFullSectionIDs.removeAll()
+            previousSectionByKey.removeAll()
+        }
+
+        func isAutoExpanded(_ sectionID: String) -> Bool {
+            autoExpandedSectionIDs.contains(sectionID)
+        }
+
+        func isAutoFull(_ sectionID: String) -> Bool {
+            autoExpandedFullSectionIDs.contains(sectionID)
+        }
+
+        func clearAutoExpansion(for sectionID: String) {
+            autoExpandedSectionIDs.remove(sectionID)
+            autoExpandedFullSectionIDs.remove(sectionID)
+        }
+
+        func clearAutoFull(for sectionID: String) {
+            autoExpandedFullSectionIDs.remove(sectionID)
+        }
+
+        func markAutoExpanded(sectionID: String, full: Bool = false) {
+            autoExpandedSectionIDs.insert(sectionID)
+            if full {
+                autoExpandedFullSectionIDs.insert(sectionID)
+            }
+        }
+
+        /// Registers current section membership and reports keys whose section changed
+        /// since the previous rebuild. The callback decides whether the destination
+        /// needs auto-expansion/full reveal.
+        func record(
+            activeKeys: Set<String>,
+            membership: [(id: String, keys: [String])],
+            onMoved: (String, String) -> Void
+        ) {
+            var current: [String: String] = [:]
+            for section in membership {
+                for key in section.keys where current[key] == nil {
+                    current[key] = section.id
+                }
+            }
+            for key in activeKeys {
+                guard let newSection = current[key] else { continue }
+                if let oldSection = previousSectionByKey[key], oldSection != newSection {
+                    onMoved(key, newSection)
+                }
+            }
+            previousSectionByKey = current
         }
     }
 

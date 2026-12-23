@@ -120,6 +120,14 @@ final class CocoCoreTests: XCTestCase {
             from: [codingLive, cocoOldLive, cocoNewerOffline, cocoNewerLive]
         )
         XCTAssertEqual(picked?.key, "claude:coco-live-2")
+
+        // Canonical front-office virtual session `coco:main` strictly wins over legacy runtime loops.
+        let cocoMain = makeSummary(key: "coco:main", cwd: "/home/me/.local/state/corral/coco", mtime: 100, live: true, scope: "coco")
+        let pickedMain = CocoSessionPolicy.selectPreferredExistingSession(
+            from: [codingLive, cocoOldLive, cocoNewerOffline, cocoNewerLive, cocoMain]
+        )
+        XCTAssertEqual(pickedMain?.key, "coco:main")
+        XCTAssertTrue(CocoSessionPolicy.isCocoSession(makeSummary(key: "coco:main", cwd: "", mtime: 0, live: false, scope: nil)))
         // Falls back to newest offline Coco when none are live.
         XCTAssertEqual(
             CocoSessionPolicy.selectPreferredExistingSession(from: [codingLive, cocoNewerOffline])?.key,
@@ -250,7 +258,7 @@ final class CocoCoreTests: XCTestCase {
         """.data(using: .utf8)!
         let evResp = try JSONDecoder().decode(CocoThreadEventsResponse.self, from: evJSON)
         XCTAssertEqual(evResp.events.first?.deepLinkSessionKey, "codex:sess-9")
-        XCTAssertTrue(evResp.events.first?.isProactiveBannerCandidate == true)
+        XCTAssertEqual(evResp.events.first?.kind, "proactive_message")
 
         let statusJSON = """
         {

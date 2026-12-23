@@ -38,3 +38,13 @@ if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(macOS/Sidebar/|macOS/Settings/Ma
   echo "==> Pre-push gate (Mac sidebar selection & emphasis): scripts/test_mac_sidebar_selection.py"
   python3 "$ROOT/scripts/test_mac_sidebar_selection.py"
 fi
+
+if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Shared/Core/|Shared/UI/Chat/|Tests/)'; then
+  echo "==> Pre-push gate (Full portable Core suite): swift test"
+  swift test
+fi
+
+if printf '%s\n' "$CHANGED_FILES" | grep -Eq '(\.xcstrings$|^Shared/UI/)'; then
+  echo "==> Pre-push gate (Localizations): scripts/check_localizations.py"
+  python3 "$ROOT/scripts/check_localizations.py"
+fi

@@ -72,6 +72,16 @@ struct HostSettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+
+                Toggle(isOn: Bindable(appModel).autoCollapseCompletedTurns) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("settings.auto_collapse_turns")
+                        Text("settings.auto_collapse_turns.subtitle")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             } header: {
                 sectionHeader("settings.sessions")
             }

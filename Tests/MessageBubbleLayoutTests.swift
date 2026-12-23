@@ -629,5 +629,109 @@ final class MessageBubbleLayoutTests: XCTestCase {
             "User bubble text overflowed trailing margin: userRect=\(userRect) maxAllowed=\(bubbleContentTrailingEdge)"
         )
     }
+
+    func testLowerTierDiskCacheFallbackRendersInlineImageWhenHigherTierMissing() {
+        let loader = ChatImageLoader(
+            client: nil,
+            hostID: "tier-fallback-\(UUID().uuidString)",
+            sessionKey: "pi:b6cd8f6f"
+        )
+        let ref = "/tmp/coco.dFxR9g/coco-studio.png"
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 90)).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 90))
+        }
+        guard let png = image.pngData() else {
+            return XCTFail("Failed to encode fixture PNG")
+        }
+        loader.seedDebugDiskOnlyPreview(png, seq: 45, ref: ref, tier: .medium)
+        defer { loader.removeDebugDiskPreview(seq: 45, ref: ref, tier: .medium) }
+
+        // Strict >= .high lookup stays nil so LAN can still upgrade when online.
+        XCTAssertNil(loader.cachedImage(seq: 45, ref: ref, tier: .high))
+        // Fallback lookup returns the valid lower-tier disk preview.
+        XCTAssertNotNil(loader.bestCachedImage(seq: 45, ref: ref, preferredTier: .high))
+
+        // Even if the higher tier was previously marked failed/missing, the valid
+        // lower-tier cached preview still renders inline instead of bare alt text.
+        loader.seedDebugNegativeState(seq: 45, ref: ref, tier: .high)
+        let rendered = loader.rendered(text: "直接看图。\n\n![Coco 新版](\(ref))", dark: false, seq: 45)
+        let ns = NSAttributedString(rendered)
+        var attachments: [ChatImageAttachment] = []
+        ns.enumerateAttribute(.attachment, in: NSRange(location: 0, length: ns.length)) { value, _, _ in
+            if let att = value as? ChatImageAttachment { attachments.append(att) }
+        }
+        XCTAssertEqual(attachments.count, 1)
+        XCTAssertFalse(attachments[0].isPlaceholder, "Lower-tier disk copy must render as a real inline image")
+    }
+
+    func testSameInstanceClientReconnectClearsStaleFailuresAndBumpsGeneration() {
+        let client = RemoteClient(
+            devicePrivateKey: Data(repeating: 0x22, count: 32),
+            addressDiscovery: { _ in [] }
+        )
+        defer { client.disconnect() }
+
+        let sameHostID = "same-client-\(UUID().uuidString)"
+        let loader = ChatImageLoader(
+            client: client,
+            hostID: sameHostID,
+            sessionKey: "pi:reconnect-test"
+        )
+        let ref = "/tmp/coco.dFxR9g/coco-materials.png"
+        loader.seedDebugNegativeState(seq: 49, ref: ref, tier: .medium)
+        XCTAssertTrue(loader.hasDebugNegativeState(seq: 49, ref: ref, tier: .medium))
+
+        let initialClientGen = loader.clientGeneration
+        let initialRev = loader.revision
+
+        // Simulate in-place hello handshake succeeding on the SAME RemoteClient instance and host.
+        client.supportsMediaImage = true
+        client.connectionGeneration &+= 1
+        loader.bind(client: client, hostID: sameHostID)
+
+        XCTAssertGreaterThan(loader.clientGeneration, initialClientGen)
+        XCTAssertGreaterThan(loader.revision, initialRev)
+        XCTAssertFalse(
+            loader.hasDebugNegativeState(seq: 49, ref: ref, tier: .medium),
+            "In-place reconnect must clear stale missing/failedRefs entries"
+        )
+    }
+
+    func testCocoSpacePaddedAndStandardMarkdownImagesRenderInlineAttachments() async throws {
+        let loader = ChatImageLoader(
+            client: nil,
+            hostID: "coco-markdown-\(UUID().uuidString)",
+            sessionKey: "pi:b6cd8f6f"
+        )
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 100)).image { ctx in
+            UIColor.systemBrown.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
+        }
+        loader.seedDebugPreview(preview, seq: 18, ref: "/tmp/coco.dFxR9g/coco-whole.png")
+        loader.seedDebugPreview(preview, seq: 45, ref: "/tmp/coco.dFxR9g/coco-studio.png")
+        defer {
+            for tier in ChatImageTier.allCases {
+                loader.removeDebugDiskPreview(seq: 18, ref: "/tmp/coco.dFxR9g/coco-whole.png", tier: tier)
+                loader.removeDebugDiskPreview(seq: 45, ref: "/tmp/coco.dFxR9g/coco-studio.png", tier: tier)
+            }
+        }
+
+        let cases: [(seq: Int, alt: String, markdown: String)] = [
+            (45, "Coco 新版", "直接看图。\n\n![Coco 新版](/tmp/coco.dFxR9g/coco-studio.png)"),
+            (18, "Coco", "一颗完整的小椰子。\n\n![Coco]( /tmp/coco.dFxR9g/coco-whole.png )"),
+        ]
+        for item in cases {
+            let rendered = loader.rendered(text: item.markdown, dark: false, seq: item.seq)
+            let ns = NSAttributedString(rendered)
+            var attachments: [ChatImageAttachment] = []
+            ns.enumerateAttribute(.attachment, in: NSRange(location: 0, length: ns.length)) { value, _, _ in
+                if let att = value as? ChatImageAttachment { attachments.append(att) }
+            }
+            XCTAssertEqual(attachments.count, 1, "Expected inline attachment for \(item.markdown)")
+            XCTAssertEqual(attachments.first?.alt, item.alt)
+            XCTAssertEqual(attachments.first?.isPlaceholder, false)
+        }
+    }
 }
 #endif

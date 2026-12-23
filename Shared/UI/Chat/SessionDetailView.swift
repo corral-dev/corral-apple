@@ -337,7 +337,9 @@ struct SessionDetailView: View {
         .sheet(isPresented: $showPlannerSheet, onDismiss: {
             Task { await refreshAttachedPlans() }
         }) {
-            PlannerSheetView(plans: attachedPlans)
+            PlannerSheetView(plans: attachedPlans) { sessionRef in
+                Task { await openPlannerSession(sessionRef) }
+            }
         }
         .task(id: "\(session.key)-\(isHostReady)-\(conversationStore?.visibleMessages.count ?? 0)") {
             await refreshAttachedPlans()
@@ -680,7 +682,7 @@ struct SessionDetailView: View {
 
     private var mediaClientBindingKey: String {
         let clientID = appModel.client.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
-        return "\(clientID)|\(effectiveHostID)"
+        return "\(clientID)|\(effectiveHostID)|\(appModel.supportsMediaImage)|\(appModel.mediaConnectionGeneration)"
     }
 
     private func bindMediaLoaders() {
@@ -826,6 +828,7 @@ struct SessionDetailView: View {
                 scrollToMessageID: $scrollToMessageID,
                 blockedQuestionRequestID: blockedQuestionRequestID,
                 showAgentActivity: appModel.showAgentActivity,
+                autoCollapseCompletedTurns: appModel.autoCollapseCompletedTurns,
                 onQuestionSubmit: submitQuestion,
                 onRetryMessage: retryFailedMessage
             )
@@ -1912,6 +1915,17 @@ struct SessionDetailView: View {
             sessionRefs: extraRefs
         ) {
             attachedPlans = plans
+        }
+    }
+
+    private func openPlannerSession(_ sessionRef: String) async {
+        if let local = metadataStore?.session(for: sessionRef) {
+            onDidCreateSession?(local)
+            return
+        }
+        if let remote = try? await appModel.client?.sessionGet(key: sessionRef) {
+            metadataStore?.patchSession(remote)
+            onDidCreateSession?(remote)
         }
     }
 

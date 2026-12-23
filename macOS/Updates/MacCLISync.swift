@@ -177,12 +177,7 @@ final class MacCLISync {
             hasScriptPrerequisites: hasScriptPrereqs
         )
 
-        // CLIs >= 1.0.15 report the running daemon's `version` in `remote status --json`;
-        // a missing `version` from such a CLI means the live daemon itself is legacy/stale.
         let installedCLIVersion = inspected.snapshot?.version
-        let cliSupportsDaemonVersion = installedCLIVersion.flatMap {
-            CLIVersionSyncPolicy.compareVersions($0, "1.0.15")
-        }.map { $0 != .orderedAscending } ?? false
 
         switch action {
         case .upToDate:
@@ -190,10 +185,9 @@ final class MacCLISync {
             if status != next { status = next }
             lastCompletedCheckAt = .now
             if allowMutate, let corralURL {
-                await MacHostCommand.restartLocalRemoteIfOutdated(
+                await MacHostCommand.syncLocalRemoteLaunchAgentIfNeeded(
                     corral: corralURL,
-                    targetVersion: installedCLIVersion ?? appVersion,
-                    forceWhenVersionUnknown: cliSupportsDaemonVersion
+                    targetVersion: installedCLIVersion ?? appVersion
                 )
             }
         case .ahead(let cliVersion):
@@ -201,10 +195,9 @@ final class MacCLISync {
             if status != next { status = next }
             lastCompletedCheckAt = .now
             if allowMutate, let corralURL {
-                await MacHostCommand.restartLocalRemoteIfOutdated(
+                await MacHostCommand.syncLocalRemoteLaunchAgentIfNeeded(
                     corral: corralURL,
-                    targetVersion: cliVersion,
-                    forceWhenVersionUnknown: cliSupportsDaemonVersion
+                    targetVersion: cliVersion
                 )
             }
         case .devCheckout(let cliVersion):
@@ -263,10 +256,10 @@ final class MacCLISync {
             }
             guard isCurrent() else { return }
             if let installed = await MacHostCommand.locateCorral() {
-                await MacHostCommand.restartLocalRemoteIfOutdated(
+                await MacHostCommand.syncLocalRemoteLaunchAgentIfNeeded(
                     corral: installed,
                     targetVersion: targetVersion,
-                    forceWhenVersionUnknown: true
+                    waitForDaemonSettle: true
                 )
                 let post = await MacHostCommand.inspectCorral(corral: installed)
                 guard isCurrent() else { return }
@@ -309,12 +302,14 @@ final class MacCLISync {
                 viaVersionFlag: viaVersionFlag
             )
             guard isCurrent() else { return }
-            await MacHostCommand.restartLocalRemoteIfOutdated(
-                corral: corral,
+            let installed = await MacHostCommand.locateCorral() ?? corral
+            guard isCurrent() else { return }
+            await MacHostCommand.syncLocalRemoteLaunchAgentIfNeeded(
+                corral: installed,
                 targetVersion: targetVersion,
-                forceWhenVersionUnknown: true
+                waitForDaemonSettle: true
             )
-            let post = await MacHostCommand.inspectCorral(corral: corral)
+            let post = await MacHostCommand.inspectCorral(corral: installed)
             guard isCurrent() else { return }
             let resolvedVersion = post.snapshot?.version ?? targetVersion
             status = .synced(version: resolvedVersion)

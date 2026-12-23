@@ -15,7 +15,6 @@ struct CocoChatScreen: View {
     var hostIDOverride: String? = nil
     var jobsStore: CocoJobsStore? = nil
     var onRequestPair: (() -> Void)? = nil
-    var onOpenCodingSession: ((String) -> Void)? = nil
 
     @State private var draft = ""
     @State private var draftAttachments: [DraftImageAttachment] = []
@@ -40,14 +39,12 @@ struct CocoChatScreen: View {
         agent: CocoAgentSessionStore = .shared,
         hostIDOverride: String? = nil,
         jobsStore: CocoJobsStore? = nil,
-        onRequestPair: (() -> Void)? = nil,
-        onOpenCodingSession: ((String) -> Void)? = nil
+        onRequestPair: (() -> Void)? = nil
     ) {
         self.agent = agent
         self.hostIDOverride = hostIDOverride
         self.jobsStore = jobsStore
         self.onRequestPair = onRequestPair
-        self.onOpenCodingSession = onOpenCodingSession
     }
 
     var body: some View {
@@ -187,6 +184,7 @@ struct CocoChatScreen: View {
                 scrollToMessageID: $scrollToMessageID,
                 blockedQuestionRequestID: blockedQuestionRequestID,
                 showAgentActivity: false,
+                autoCollapseCompletedTurns: false,
                 onQuestionSubmit: submitQuestion,
                 onRetryMessage: retryFailedMessage
             )
@@ -257,64 +255,6 @@ struct CocoChatScreen: View {
 
     private var composerStack: some View {
         VStack(spacing: 0) {
-            if let jobsStore, !jobsStore.unreadProactiveEvents.isEmpty {
-                VStack(spacing: Space.xs) {
-                    ForEach(jobsStore.unreadProactiveEvents) { event in
-                        HStack(alignment: .top, spacing: Space.sm) {
-                            Image(systemName: event.kind == "job_failed" ? "exclamationmark.triangle.fill" : "sparkles")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(event.kind == "job_failed" ? Palette.attentionWaiting : Palette.accent)
-                                .padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: event.text)
-                                    .font(.footnote)
-                                    .foregroundStyle(Palette.inkPrimary)
-                                    .lineLimit(4)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                if let sessionKey = event.deepLinkSessionKey,
-                                   let onOpenCodingSession {
-                                    Button {
-                                        jobsStore.dismissProactive(through: event.seq)
-                                        onOpenCodingSession(sessionKey)
-                                    } label: {
-                                        Label("coco.proactive.open_session", systemImage: "arrow.up.forward.square")
-                                            .font(.caption.weight(.medium))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .accessibilityIdentifier("coco.proactive.open_session")
-                                }
-                            }
-                            Button {
-                                jobsStore.dismissProactive(through: event.seq)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Palette.inkSecondary)
-                                    .frame(width: 20, height: 20)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text("action.dismiss"))
-                            .accessibilityIdentifier("coco.proactive.dismiss")
-                        }
-                        .padding(.horizontal, Space.sm)
-                        .padding(.vertical, Space.xs)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Palette.warmSurface)
-                        )
-                    }
-                }
-                .padding(.horizontal, Space.base)
-                .padding(.vertical, Space.xs)
-                #if os(macOS)
-                .frame(maxWidth: 800 * interfaceScale)
-                .frame(maxWidth: .infinity)
-                #endif
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
-
             if let composerError, !composerError.isEmpty {
                 HStack(spacing: Space.sm) {
                     Text(verbatim: composerError)

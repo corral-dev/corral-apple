@@ -434,7 +434,7 @@ final class SessionPresentationTests: XCTestCase {
         XCTAssertEqual(promoted[0].items.map(\.session.key), ["codex:canon-1", "codex:2"])
     }
 
-    func testSmartListStableOrderStabilizesStagingRowsAcrossTimestampsNewcomersDeletionAndAlias() {
+    func testSmartListStableOrderKeepsUnifiedOtherStableAcrossUpdatesAndMovement() {
         let stable = SessionPresentation.SmartListStableOrder()
 
         func run(
@@ -454,9 +454,6 @@ final class SessionPresentationTests: XCTestCase {
                     default: false
                     }
                 },
-                isStagingSection: { s in
-                    if case .smartStagingNew = s.kind { true } else { false }
-                },
                 sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
                 items: \.items,
                 itemKey: \.session.key,
@@ -464,8 +461,8 @@ final class SessionPresentationTests: XCTestCase {
                 rebuildSection: { s, items in DesktopSidebarProjection.Section(kind: s.kind, items: items) }
             )
         }
-        func staging(_ items: [(String, Double)]) -> DesktopSidebarProjection.Section {
-            .init(kind: .smartStagingNew, items: items.map {
+        func other(_ items: [(String, Double)]) -> DesktopSidebarProjection.Section {
+            .init(kind: .smartFallback, items: items.map {
                 .init(session: SessionSummary(key: $0.0, mtime: $0.1), split: nil)
             })
         }
@@ -478,29 +475,87 @@ final class SessionPresentationTests: XCTestCase {
             sections.first?.items.map(\.session.key) ?? []
         }
 
-        // Host snapshot order seeds staging ranks.
-        XCTAssertEqual(keys(run([staging([("A", 300), ("B", 200), ("C", 100)])])), ["A", "B", "C"])
-        // Three-way live timestamp rotations must preserve visible staging order.
-        XCTAssertEqual(keys(run([staging([("C", 600), ("A", 500), ("B", 400)])])), ["A", "B", "C"])
-        XCTAssertEqual(keys(run([staging([("B", 900), ("C", 800), ("A", 50)])])), ["A", "B", "C"])
-        // Newcomer with an older/equal timestamp still prepends once, in input order.
-        XCTAssertEqual(keys(run([staging([("A", 50), ("B", 900), ("C", 800), ("D", 50)])])), ["D", "A", "B", "C"])
-        // Later timestamp changes never reshuffle, and deletion removes the row preserving order.
-        XCTAssertEqual(keys(run([staging([("C", 999), ("B", 1), ("A", 2), ("D", 999)])])), ["D", "A", "B", "C"])
-        XCTAssertEqual(keys(run([staging([("A", 2), ("C", 999), ("D", 999)])])), ["D", "A", "C"])
-        // Provisional -> canonical alias migration keeps the staging slot.
+        // Initial unified Other order seeds member and section ranks.
+        XCTAssertEqual(keys(run([other([("A", 300), ("B", 200), ("C", 100)])])), ["A", "B", "C"])
+        // Background mtime rotations preserve visible Other row order.
+        XCTAssertEqual(keys(run([other([("C", 600), ("A", 500), ("B", 400)])])), ["A", "B", "C"])
+        XCTAssertEqual(keys(run([other([("B", 900), ("C", 800), ("A", 50)])])), ["A", "B", "C"])
+        // Provisional -> canonical alias migration keeps the Other slot.
         let aliases = ["A": "A_canon"]
-        XCTAssertEqual(keys(run([staging([("A_canon", 2), ("C", 999), ("D", 999)])], resolveKey: { aliases[$0] ?? $0 })), ["D", "A_canon", "C"])
-        // Staging ranks never carry into group member ordering: a promoted member inserts by its own group rank/time.
-        let withGroup = run([
-            staging([("D", 999)]),
-            group("g1", [("gOld", 500)]),
-        ])
-        XCTAssertEqual(keys(withGroup), ["D"])
-        XCTAssertEqual(withGroup[1].items.map(\.session.key), ["gOld"])
+        XCTAssertEqual(keys(run([other([("A_canon", 2), ("B", 900), ("C", 800)])], resolveKey: { aliases[$0] ?? $0 })), ["A_canon", "B", "C"])
+        // Existing section positions stay stable when a background update changes recency.
+        let sectionOrder = SessionPresentation.SmartListStableOrder()
+        _ = sectionOrder.stabilize(
+            hostID: "h2",
+            sections: [group("g1", [("g", 300)]), other([("o", 200)])],
+            hasSnapshot: true,
+            sectionID: \.id,
+            isMovableGroup: { _ in true },
+            sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+            items: \.items,
+            itemKey: \.session.key,
+            itemTime: \.session.mtime,
+            rebuildSection: { s, items in DesktopSidebarProjection.Section(kind: s.kind, items: items) }
+        )
+        let reordered = sectionOrder.stabilize(
+            hostID: "h2",
+            sections: [other([("o", 900)]), group("g1", [("g", 50)])],
+            hasSnapshot: true,
+            sectionID: \.id,
+            isMovableGroup: { _ in true },
+            sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+            items: \.items,
+            itemKey: \.session.key,
+            itemTime: \.session.mtime,
+            rebuildSection: { s, items in DesktopSidebarProjection.Section(kind: s.kind, items: items) }
+        )
+        XCTAssertEqual(reordered.map(\.id), ["smart-group-g1", "smart-fallback"])
+        // A row promoted from Other into a topic keeps its member rank there.
         let promoted = run([
-            group("g1", [("gOld", 500), ("D", 100)]),
+            other([("B", 900), ("C", 800)]),
+            group("g1", [("gOld", 500), ("A", 100)]),
         ])
-        XCTAssertEqual(promoted[0].items.map(\.session.key), ["gOld", "D"])
+        XCTAssertEqual(promoted.map(\.id), ["smart-group-g1", "smart-fallback"])
+        XCTAssertEqual(Set(promoted[0].items.map(\.session.key)), ["A", "gOld"])
+        XCTAssertEqual(promoted[1].items.map(\.session.key), ["B", "C"])
+    }
+
+    func testSmartListRevealTrackerAutoExpandsFoldedDestinationAndFullPreview() {
+        let tracker = SessionPresentation.SmartListRevealTracker()
+        var moved: [(String, String)] = []
+        tracker.record(
+            activeKeys: ["k1", "k2"],
+            membership: [(id: "smart-fallback", keys: ["k1", "k2"])],
+            onMoved: { moved.append(($0, $1)) }
+        )
+        XCTAssertTrue(moved.isEmpty, "Seeding the first snapshot must not look like a row movement")
+
+        tracker.record(
+            activeKeys: ["k1"],
+            membership: [(id: "smart-group-g1", keys: ["k1", "other"]), (id: "smart-fallback", keys: ["k2"])],
+            onMoved: { key, sectionID in
+                moved.append((key, sectionID))
+                if sectionID == "smart-group-g1" {
+                    tracker.markAutoExpanded(sectionID: sectionID, full: true)
+                }
+            }
+        )
+        XCTAssertEqual(moved.count, 1)
+        XCTAssertEqual(moved[0].0, "k1")
+        XCTAssertEqual(moved[0].1, "smart-group-g1")
+        XCTAssertTrue(tracker.isAutoExpanded("smart-group-g1"))
+        XCTAssertTrue(tracker.isAutoFull("smart-group-g1"))
+
+        // Re-rendering the same membership does not replay movement.
+        tracker.record(
+            activeKeys: ["k1"],
+            membership: [(id: "smart-group-g1", keys: ["k1", "other"]), (id: "smart-fallback", keys: ["k2"])],
+            onMoved: { moved.append(($0, $1)) }
+        )
+        XCTAssertEqual(moved.count, 1)
+
+        tracker.clearAutoExpansion(for: "smart-group-g1")
+        XCTAssertFalse(tracker.isAutoExpanded("smart-group-g1"))
+        XCTAssertFalse(tracker.isAutoFull("smart-group-g1"))
     }
 }

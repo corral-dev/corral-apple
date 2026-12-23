@@ -215,7 +215,7 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertEqual(store.newestSequence, 1)
         XCTAssertEqual(store.messages.count, 1)
         XCTAssertEqual(store.userPrompts.count, 1)
-        guard case .message(let draftMsg)? = store.timelineItems.last else {
+        guard case .message(let draftMsg, _)? = store.timelineItems.last else {
             return XCTFail("Expected streaming message in timeline")
         }
         XCTAssertTrue(draftMsg.isStreaming)
@@ -241,7 +241,7 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertTrue(store.streamingDrafts.isEmpty)
         XCTAssertEqual(store.newestSequence, 2)
         XCTAssertEqual(store.timelineItems.count, 2)
-        guard case .message(let officialMsg)? = store.timelineItems.last else {
+        guard case .message(let officialMsg, _)? = store.timelineItems.last else {
             return XCTFail("Expected official message in timeline")
         }
         XCTAssertEqual(officialMsg.seq, 2)
@@ -282,7 +282,7 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertEqual(Array(store.timelineItems.dropLast()), committed)
         XCTAssertEqual(store.messages.count, messageCount)
         XCTAssertEqual(store.newestSequence, messageCount)
-        guard case .message(let draft)? = store.timelineItems.last else {
+        guard case .message(let draft, _)? = store.timelineItems.last else {
             return XCTFail("Missing streaming message")
         }
         XCTAssertTrue(draft.isStreaming)

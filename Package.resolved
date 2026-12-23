@@ -1,6 +1,15 @@
 {
-  "originHash" : "c24c4606506c9573c565a25a6074d838f920f944615bb478eb2c1961c320aae1",
+  "originHash" : "470bcc7b0b54256f0d41689fcda4aa2d6107ae76cd5b159f1cc236402f3eec15",
   "pins" : [
+    {
+      "identity" : "iroh-ffi",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/n0-computer/iroh-ffi",
+      "state" : {
+        "revision" : "66a8d619a4d791d458d582f312df6e0ab42bc541",
+        "version" : "1.2.0"
+      }
+    },
     {
       "identity" : "subswap-kit-swift",
       "kind" : "remoteSourceControl",

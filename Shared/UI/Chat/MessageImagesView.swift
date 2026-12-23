@@ -94,8 +94,8 @@ private struct MessageImageTile: View {
         // A cached preview lays out at its real size in the first pass; a
         // placeholder that later resizes would shove the bubbles below it.
         let tier = loader.inlineTier()
-        let cached = loader.cachedImage(seq: seq, ref: reference.ref, tier: tier)
-        let animated = cached != nil ? loader.cachedAnimatedData(seq: seq, ref: reference.ref, tier: tier) : nil
+        let cached = loader.bestCachedImage(seq: seq, ref: reference.ref, preferredTier: tier)
+        let animated = cached != nil ? loader.bestCachedAnimatedData(seq: seq, ref: reference.ref, preferredTier: tier) : nil
         _phase = State(initialValue: cached.map { .loaded($0, animatedData: animated) } ?? .loading)
     }
 
@@ -116,8 +116,8 @@ private struct MessageImageTile: View {
     private var effectivePhase: Phase {
         _ = loader.revision
         let tier = loader.inlineTier()
-        if let cached = loader.cachedImage(seq: seq, ref: reference.ref, tier: tier) {
-            let animated = loader.cachedAnimatedData(seq: seq, ref: reference.ref, tier: tier)
+        if let cached = loader.bestCachedImage(seq: seq, ref: reference.ref, preferredTier: tier) {
+            let animated = loader.bestCachedAnimatedData(seq: seq, ref: reference.ref, preferredTier: tier)
             return .loaded(cached, animatedData: animated)
         }
         return phase

@@ -355,7 +355,8 @@ extension ConversationStore {
             }
             return message.isLocal
                 && message.role.lowercased() == "user"
-                && ConversationMessageMerge.normalizedText(message.text) == trimmed
+                && (ConversationMessageMerge.normalizedText(message.text) == trimmed
+                    || ConversationMessageMerge.userEchoMatches(localText: trimmed, official: message))
         }) {
             // Prefer honest receipt progression when capability is on; otherwise legacy sent.
             if supportsCommandReceipts {
@@ -371,12 +372,11 @@ extension ConversationStore {
             return
         }
         // A watch delta can win the race with the host's input broadcast.
-        // The transcript includes upload tokens; the broadcast contains only prose.
-        let echoBody = HostPasteAttachment.body(trimmed)
+        // The transcript may also normalize tabs/CRs, strip/rewrite upload paths, or clip at 40k chars.
         if messages.reversed().contains(where: { message in
             guard message.seq > 0, message.role.lowercased() == "user" else { return false }
             return ConversationMessageMerge.normalizedText(message.text) == trimmed
-                || (!echoBody.isEmpty && ConversationMessageMerge.displayBody(message) == echoBody)
+                || ConversationMessageMerge.userEchoMatches(localText: trimmed, official: message)
         }) {
             return
         }

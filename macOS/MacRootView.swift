@@ -62,30 +62,26 @@ struct MacRootView: View {
 
     var body: some View {
         Group {
-            if showPersonal {
-                cocoSurface
-            } else {
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("-CorralInspectWelcome") {
-                    MacPairingView(
-                        localSetup: MacLocalHostSetup(
-                            inspectionState: .ready(corral: URL(fileURLWithPath: "/usr/local/bin/corral"))
-                        )
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-CorralInspectWelcome") {
+                MacPairingView(
+                    localSetup: MacLocalHostSetup(
+                        inspectionState: .ready(corral: URL(fileURLWithPath: "/usr/local/bin/corral"))
                     )
-                    .modifier(MacZoomContent())
-                } else if appModel.hosts.isEmpty {
-                    pairingSurface
-                } else {
-                    splitView
-                }
-                #else
-                if appModel.hosts.isEmpty {
-                    pairingSurface
-                } else {
-                    splitView
-                }
-                #endif
+                )
+                .modifier(MacZoomContent())
+            } else if appModel.hosts.isEmpty {
+                pairingSurface
+            } else {
+                splitView
             }
+            #else
+            if appModel.hosts.isEmpty {
+                pairingSurface
+            } else {
+                splitView
+            }
+            #endif
         }
         .overlay(alignment: .bottom) {
             if !showPersonal {
@@ -283,6 +279,11 @@ struct MacRootView: View {
             if let feed {
                 MacSidebar(
                     feed: feed,
+                    isCocoSelected: showPersonal,
+                    onSelectCoco: { setPersonal(true) },
+                    onSelectCodingSession: {
+                        if showPersonal { setPersonal(false) }
+                    },
                     onNewSession: startNewSession,
                     onPair: { showPairing = true }
                 )
@@ -496,29 +497,15 @@ struct MacRootView: View {
                 setPersonal(false)
                 showPairing = true
             },
-            onOpenCodingSession: { sessionKey in
-                setPersonal(false)
-                workspace.open(sessionKey, sessions: feed?.listStore.windowSessions ?? [], takeKeys: false)
-            }
+            showsCloseButton: sidebarVisibility.wrappedValue == .detailOnly
         )
         .modifier(MacZoomContent())
         .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
-        .toolbar(.hidden, for: .windowToolbar)
     }
 
     private var pairingSurface: some View {
         MacPairingView()
             .modifier(MacZoomContent())
-    }
-
-    private var personalToolbarButton: some View {
-        Button {
-            setPersonal(true)
-        } label: {
-            Label("personal.title", systemImage: "person.crop.circle")
-        }
-        .help(Text("personal.title"))
-        .accessibilityIdentifier("personal.open")
     }
 
     private func setPersonal(_ visible: Bool) {
@@ -537,7 +524,9 @@ struct MacRootView: View {
 
     @ViewBuilder
     private var detailContent: some View {
-        if let feed, workspace.hasDrawnPanes {
+        if showPersonal {
+            cocoSurface
+        } else if let feed, workspace.hasDrawnPanes {
             MacSplitArea(feed: feed, autoFocusKey: autoFocusKey) {
                 AnyView(emptyDetailView)
             }
@@ -757,44 +746,45 @@ struct MacRootView: View {
 
     @ToolbarContentBuilder
     private var detailToolbar: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            MacHistoryControls()
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            Menu {
-                ForEach(runtimeChoices, id: \.id) { runtime in
-                    Button(runtime.name ?? runtime.id) {
-                        Task { await workspace.newSessionPane(runtimeID: runtime.id) }
-                    }
-                }
-                if canUseTerminal {
-                    Divider()
-                    Button(action: openTerminal) {
-                        Label("terminal.panel.title", systemImage: "terminal")
-                    }
-                    Button("terminal.pane.new") {
-                        Task { await workspace.newTerminal(project: focusedProject) }
-                    }
-                }
-            } label: {
-                Label("mac.pane.add", systemImage: "plus.rectangle.on.rectangle")
+        if !showPersonal {
+            ToolbarItem(placement: .navigation) {
+                MacHistoryControls()
             }
-            .help(Text("mac.pane.add.help"))
-            .disabled(!canCreateSession)
-            Button {
-                showSearch = true
-            } label: {
-                Label("mac.search.title", systemImage: "magnifyingglass")
-            }
-            .help(Text("mac.search.title"))
-            personalToolbarButton
-            if subswapPluginAvailable {
-                Button {
-                    showQuotas = true
+            ToolbarItemGroup(placement: .primaryAction) {
+                Menu {
+                    ForEach(runtimeChoices, id: \.id) { runtime in
+                        Button(runtime.name ?? runtime.id) {
+                            Task { await workspace.newSessionPane(runtimeID: runtime.id) }
+                        }
+                    }
+                    if canUseTerminal {
+                        Divider()
+                        Button(action: openTerminal) {
+                            Label("terminal.panel.title", systemImage: "terminal")
+                        }
+                        Button("terminal.pane.new") {
+                            Task { await workspace.newTerminal(project: focusedProject) }
+                        }
+                    }
                 } label: {
-                    Label("quotas.title", systemImage: "gauge.with.dots.needle.67percent")
+                    Label("mac.pane.add", systemImage: "plus.rectangle.on.rectangle")
                 }
-                .help(Text("quotas.title"))
+                .help(Text("mac.pane.add.help"))
+                .disabled(!canCreateSession)
+                Button {
+                    showSearch = true
+                } label: {
+                    Label("mac.search.title", systemImage: "magnifyingglass")
+                }
+                .help(Text("mac.search.title"))
+                if subswapPluginAvailable {
+                    Button {
+                        showQuotas = true
+                    } label: {
+                        Label("quotas.title", systemImage: "gauge.with.dots.needle.67percent")
+                    }
+                    .help(Text("quotas.title"))
+                }
             }
         }
     }

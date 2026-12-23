@@ -177,6 +177,95 @@ struct SessionListLayoutInspection: View {
     }
 }
 
+/// Offline `#if DEBUG` fixture for a sole server-ordered Other section: renders
+/// flat session rows without any section header or collapsible disclosure.
+struct SmartOtherLayoutInspection: View {
+    private let now: Double = 1_797_200_000
+    private var sessions: [SessionSummary] {
+        [
+            SessionSummary(
+                key: "codex:other-1", runtime: "codex", title: "Build expense tracker",
+                cwd: "/work/expense", cwdDisplay: "expense", mtime: now - 25, live: true
+            ),
+            SessionSummary(
+                key: "claude:other-2", runtime: "claude", title: "Tidy release notes",
+                cwd: "/work/docs", cwdDisplay: "docs", mtime: now - 90, live: false
+            ),
+        ]
+    }
+
+    private var sections: [SessionListStore.Section] {
+        let json = """
+        {
+          "revision": 42,
+          "generated_at": \(now),
+          "staging_new": [], "pinned_active": [], "groups": [], "fallback_recent": [],
+          "sections": [
+            {
+              "id": "server-other", "name": "Other", "kind": "other", "last_active_at": \(now - 25),
+              "sessions": [
+                {"key": "codex:other-1", "title": "Build expense tracker", "runtime": "codex", "mtime": \(now - 25), "live": true},
+                {"key": "claude:other-2", "title": "Tidy release notes", "runtime": "claude", "mtime": \(now - 90), "live": false}
+              ]
+            }
+          ]
+        }
+        """
+        guard let snapshot = try? JSONDecoder().decode(SmartListSnapshot.self, from: Data(json.utf8)) else {
+            return []
+        }
+        return SessionListStore.Section.smartSections(
+            snapshot: snapshot,
+            sessions: sessions,
+            now: now,
+            allowEmbeddedFallback: true,
+            isDeleted: { _ in false },
+            resolveKey: { $0 }
+        )
+    }
+
+    var body: some View {
+        let projected = sections
+        NavigationStack {
+            List {
+                SessionListSectionContent.render(
+                    sections: projected,
+                    isExpanded: { _ in true },
+                    displaySessions: { $0.sessions },
+                    isShowingAll: { _ in false },
+                    row: { session in
+                        SessionListItem(
+                            session: session,
+                            onPin: nil,
+                            onStop: {},
+                            onDelete: { _ in }
+                        )
+                        .accessibilityIdentifier("inspection.other.row.\(session.key)")
+                    },
+                    header: { section in
+                        SessionListSectionHeader(
+                            sectionID: section.id,
+                            title: String(localized: "sessions.smart.fallback"),
+                            count: section.sessions.count.formatted(),
+                            isSmartSection: true,
+                            statusMarker: nil,
+                            isExpanded: .constant(true)
+                        )
+                    },
+                    accessory: { _, _, _ in EmptyView() }
+                )
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.top, Space.sm, for: .scrollContent)
+            .environment(\.defaultMinListHeaderHeight, SessionListLayout.sectionHeaderHeight)
+            .accessibilityIdentifier("inspection.smart_other_list")
+            .navigationTitle("Other fixture")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
 /// Offline `#if DEBUG` fixture rendering the production `ComposerBar` and
 /// `ComposerModelPickerPopover` above a 336 pt simulated keyboard obstacle so
 /// XCUITests verify upward popover presentation (`arrowEdge: .bottom` on iOS)
@@ -460,6 +549,127 @@ struct SettingsTextSizeLayoutInspection: View {
     var body: some View {
         NavigationStack {
             SessionTextSizeSettingsView()
+        }
+    }
+}
+
+/// Offline `#if DEBUG` fixture hosting the real `ChatView` with a completed
+/// folded turn (`Worked for 1m 23s`), a short assistant reply, and an
+/// overflowing Markdown assistant reply (>50% screen height) that exposes the
+/// top-right full-screen expand button.
+struct ChatTurnAndExpandInspection: View {
+    @State private var store: ConversationStore = {
+        let base: Double = 1_765_000_000
+        let s = ConversationStore(
+            sessionKey: "fixture-turn-expand",
+            client: nil,
+            live: false,
+            attention: .none,
+            hostID: ""
+        )
+        let longMarkdown = """
+        ## Architecture Summary
+
+        Below is the complete walkthrough of the changes applied across the shared conversation timeline and the iOS full-screen reader:
+
+        - Replaced the left-aligned `Worked for` disclosure row with a **centered editorial hairline divider** that pairs naturally with the surrounding Pine Slate typography and message rhythm.
+        - Matched both `TurnFoldToggleView` and `TurnFoldCollapseButtonView` to the same rule weight, label scale, and trailing chevron so expanding and collapsing feel symmetric.
+        - Added `onOverflowChange` reporting inside `SelectableAttributedText.sizeThatFits` so the bubble knows immediately when its content exceeds the 50% screen height cap without mutating layout mid-pass.
+        - Mounted the full-screen reader cover at `ChatView` level (never inside a `LazyVStack` row) and handed off file-link and diagram inspections inside `onDismiss`.
+
+        ```swift
+        struct ExpandActionMetrics {
+            static let visualCircle: CGFloat = 28
+            static let hitTarget: CGFloat = 40
+            static let cornerInset: CGFloat = 2
+        }
+        ```
+
+        ### Verification Checklist
+
+        1. Confirm the collapsed `Worked for 1m 23s` divider sits centered horizontally with crisp physical hairlines in both light and dark modes.
+        2. Expand the turn and confirm intermediate assistant prose and tool capsules appear inline with a matching centered `Collapse` divider above the final reply.
+        3. Verify the short 2-line assistant reply stays clean with no expand icon button in its top-right corner.
+        4. Open the long assistant reply in full screen, verify Copy Markdown and native Close controls work smoothly, and scroll down to confirm the final paragraph is fully readable.
+
+        **End of full message — every line below the fold is now visible without inner-bubble scrolling.**
+        """
+        s.messages = [
+            RichMessage(
+                seq: 1,
+                role: "user",
+                text: "Polish the Worked for divider and add full-screen expand for long replies.",
+                timestamp: base,
+                turnID: 1
+            ),
+            RichMessage(
+                seq: 2,
+                role: "assistant",
+                text: "Inspecting TurnFoldToggleView and MessageBubbleView layout metrics.",
+                timestamp: base + 12,
+                turnID: 1,
+                phase: "commentary"
+            ),
+            RichMessage(
+                seq: 3,
+                role: "assistant",
+                text: nil,
+                timestamp: base + 40,
+                tools: [
+                    ToolCall(
+                        callID: "t1",
+                        name: "read_file",
+                        kind: "read",
+                        summary: "Read Shared/UI/Chat/TurnFoldToggleView.swift",
+                        status: "ok"
+                    )
+                ],
+                turnID: 1,
+                phase: "commentary"
+            ),
+            RichMessage(
+                seq: 4,
+                role: "assistant",
+                text: "Short summary: updated the divider spacing and verified light/dark contrast.",
+                timestamp: base + 83,
+                turnID: 1,
+                phase: "final",
+                turnDurationSeconds: 83
+            ),
+            RichMessage(
+                seq: 5,
+                role: "user",
+                text: "Can you also write up the full architecture details and checklist?",
+                timestamp: base + 120,
+                turnID: 2
+            ),
+            RichMessage(
+                seq: 6,
+                role: "assistant",
+                text: longMarkdown,
+                timestamp: base + 148,
+                turnID: 2,
+                phase: "final",
+                turnDurationSeconds: 28
+            ),
+        ]
+        return s
+    }()
+
+    var body: some View {
+        NavigationStack {
+            ChatView(
+                store: store,
+                runtimeID: "codex",
+                sessionTitle: "Chat Polish",
+                sessionMarker: nil,
+                isConnected: true,
+                isSending: false,
+                showAgentActivity: true,
+                autoCollapseCompletedTurns: true
+            )
+            .navigationTitle("Chat Polish")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 }

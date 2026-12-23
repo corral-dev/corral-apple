@@ -1,3 +1,7 @@
+#if os(macOS) && canImport(MacKitLifecycle)
+import MacKitLifecycle
+#else
+// Standalone UI probes compile without SwiftPM. Mobile clients use the no-op branch.
 #if os(macOS)
 import AppKit
 #endif
@@ -123,4 +127,5 @@ private final class NativeOverlayScrollerOwner: NSObject {
 
     deinit { NotificationCenter.default.removeObserver(self) }
 }
+#endif
 #endif

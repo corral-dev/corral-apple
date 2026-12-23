@@ -10,6 +10,9 @@ struct MacSidebar: View {
     @Environment(MacWorkspace.self) var workspace
     @Environment(MacCommandCenter.self) private var commands
     let feed: HostSessionFeed
+    var isCocoSelected: Bool = false
+    var onSelectCoco: () -> Void = {}
+    var onSelectCodingSession: () -> Void = {}
     var onNewSession: () -> Void
     var onPair: () -> Void
 
@@ -57,6 +60,7 @@ struct MacSidebar: View {
     final class OrderBox {
         var order = DesktopSidebarProjection.StableOrder()
         let smartOrder = SessionPresentation.SmartListStableOrder()
+        let smartReveal = SessionPresentation.SmartListRevealTracker()
         let projection = DesktopSidebarProjection.Cache()
         var cachedStructureBuild: StructureBuild?
         var cachedStructureExpanded: Set<String> = []
@@ -121,6 +125,11 @@ struct MacSidebar: View {
         let clientToken = appModel.client.map { String(ObjectIdentifier($0).hashValue) } ?? "none"
         return "\(feed.host.hostID)|\(appModel.connectedHostID ?? "")|\(clientToken)|\(smartAvailable)|\(smartEnabled)"
     }
+    private var showsCocoPinnedRow: Bool {
+        let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return q.isEmpty || "coco".contains(q)
+    }
+
     var hasActiveScope: Bool {
         !filter.isEmpty || quickFilter != .all || !runtimeFilter.isEmpty || !projectFilter.isEmpty
     }
@@ -136,6 +145,8 @@ struct MacSidebar: View {
                     orderBox.smartSections = []
                     orderBox.smartPreviews = [:]
                     orderBox.smartDefaults = []
+                    orderBox.smartOrder.reset()
+                    orderBox.smartReveal.reset()
                     if !smartAvailable { smartListFeed = nil }
                     return
                 }
@@ -153,6 +164,7 @@ struct MacSidebar: View {
             .onChange(of: smartEnabled) { _, enabled in
                 if !enabled {
                     orderBox.smartOrder.reset()
+                    orderBox.smartReveal.reset()
                 }
             }
             .task {
@@ -236,6 +248,7 @@ struct MacSidebar: View {
                 sectionExpansion.resetAll()
                 selectedKeys.removeAll()
                 orderBox.smartOrder.reset()
+                orderBox.smartReveal.reset()
             }
             .background {
                 MacSidebarFocusBridge(
@@ -431,7 +444,6 @@ struct MacSidebar: View {
             smartAvailable: smartAvailable,
             smartEnabled: smartEnabled,
             smartCount: smartListFeed?.snapshot?.groups.count ?? 0,
-            smartRefreshing: smartListFeed?.isOrganizing ?? false,
             interfaceScale: interfaceScale,
             filterBinding: Binding(get: { filter }, set: updateFilter),
             quickFilterBinding: $quickFilter,
@@ -443,6 +455,7 @@ struct MacSidebar: View {
                 let liveSelected = orderBox.liveSelectedKeys
                 let candidate = liveSelected.first(where: { liveVisible.contains($0) }) ?? liveVisible.first
                 guard let key = candidate else { return }
+                onSelectCodingSession()
                 selectedKeys = [key]
                 workspace.open(key, sessions: feed.listStore.windowSessions, takeKeys: true)
             }
@@ -450,32 +463,28 @@ struct MacSidebar: View {
         .equatable()
         Divider()
             .opacity(0.55)
-        if isSmartModeActive,
-           let smartFeed = smartListFeed,
-           smartFeed.isOrganizing,
-           smartFeed.snapshot?.groups.isEmpty ?? true,
-           !sessions.isEmpty {
-            HStack(spacing: 6 * interfaceScale) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.72)
-                Text("sessions.smart.organizing_initial")
-                    .font(.system(size: 11.5 * interfaceScale, weight: .medium))
-                    .foregroundStyle(Palette.inkSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
+        if showsCocoPinnedRow {
+            MacCocoPinnedRow(
+                hostID: feed.host.hostID,
+                isSelected: isCocoSelected
+            ) {
+                selectedKeys.removeAll()
+                onSelectCoco()
             }
-            .padding(.horizontal, Space.md * interfaceScale)
-            .padding(.vertical, 6 * interfaceScale)
-            .accessibilityIdentifier("corral.smart.organizing-strip")
             Divider()
                 .opacity(0.45)
         }
         List(selection: selectionBinding(for: sections, expanded: expanded)) {
+            if isFlatSoleOther(sections), let only = sections.first {
+                ForEach(only.items, id: \.session.key) { item in
+                    itemView(item)
+                }
+            } else {
             ForEach(sections) { section in
                 let displayItems = visibleItems(for: section)
                 let hiddenCount = section.items.count - displayItems.count
                 let isShowingAll = expandedSmartGroupFullIDs.contains(section.id)
+                    || orderBox.smartReveal.isAutoFull(section.id)
                 Section(isExpanded: expansion(for: section)) {
                     ForEach(displayItems, id: \.session.key) { item in
                         itemView(item)
@@ -491,6 +500,7 @@ struct MacSidebar: View {
                         Button {
                             if isShowingAll {
                                 expandedSmartGroupFullIDs.remove(section.id)
+                                orderBox.smartReveal.clearAutoFull(for: section.id)
                             } else {
                                 expandedSmartGroupFullIDs.insert(section.id)
                             }
@@ -538,6 +548,7 @@ struct MacSidebar: View {
                     .help(sectionHelp(for: section))
                     .accessibilityIdentifier("corral.date-section.\(section.id)")
                 }
+            }
             }
         }
         .listStyle(.sidebar)
@@ -918,6 +929,7 @@ struct MacSidebar: View {
             let now = Date().timeIntervalSince1970
             if orderBox.smartInput == input,
                now >= orderBox.smartValidFrom, now <= orderBox.smartValidThrough {
+                trackSmartSectionMoves(sections: orderBox.smartSections, hasActiveScope: input.hasScope)
                 return orderBox.smartSections
             }
             let scoped = SessionListFiltering.apply(
@@ -931,31 +943,36 @@ struct MacSidebar: View {
                 allowEmbeddedFallback: !input.hasScope,
                 installedRuntimeIDs: input.installed,
                 isDeleted: store.isDeleted,
-                resolveKey: store.resolvedKey
-            )
-            let sections = orderBox.smartOrder.stabilize(
-                hostID: feed.host.hostID,
-                sections: raw,
-                hasSnapshot: input.snapshot != nil,
                 resolveKey: store.resolvedKey,
-                sectionID: \.id,
-                isMovableGroup: { section in
-                    switch section.kind {
-                    case .smartGroup, .smartFallback: true
-                    default: false
-                    }
-                },
-                isStagingSection: { section in
-                    if case .smartStagingNew = section.kind { true } else { false }
-                },
-                sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
-                items: \.items,
-                itemKey: \.session.key,
-                itemTime: \.session.mtime,
-                rebuildSection: { section, items in
-                    DesktopSidebarProjection.Section(kind: section.kind, items: items)
-                }
+                now: now
             )
+            // When the server supplies ordered `sections`, consume them verbatim;
+            // client-side stabilization is only for the legacy bucket fallback.
+            let sections: [DesktopSidebarProjection.Section]
+            if input.snapshot?.sections != nil {
+                sections = raw
+            } else {
+                sections = orderBox.smartOrder.stabilize(
+                    hostID: feed.host.hostID,
+                    sections: raw,
+                    hasSnapshot: input.snapshot != nil,
+                    resolveKey: store.resolvedKey,
+                    sectionID: \.id,
+                    isMovableGroup: { section in
+                        switch section.kind {
+                        case .smartGroup, .smartFallback: true
+                        default: false
+                        }
+                    },
+                    sectionLastActive: { $0.items.map(\.session.mtime).max() ?? 0 },
+                    items: \.items,
+                    itemKey: \.session.key,
+                    itemTime: \.session.mtime,
+                    rebuildSection: { section, items in
+                        DesktopSidebarProjection.Section(kind: section.kind, items: items)
+                    }
+                )
+            }
             // The optimistic live-session staging rule also changes with time,
             // even without a new snapshot, window revision or alias event.
             let window = SessionListStore.Section.optimisticStagingRecencyWindow
@@ -988,6 +1005,7 @@ struct MacSidebar: View {
                     )
                 }
             }
+            trackSmartSectionMoves(sections: sections, hasActiveScope: input.hasScope)
             return sections
         }
         orderBox.order.reconcileAliases(resolveKey: feed.listStore.resolvedKey)
@@ -1001,6 +1019,51 @@ struct MacSidebar: View {
             now: feed.listStore.presentationDate,
             calendar: feed.listStore.presentationCalendar
         )
+    }
+
+    private func isFlatSoleOther(_ sections: [DesktopSidebarProjection.Section]) -> Bool {
+        guard sections.count == 1, case .smartFallback = sections[0].kind else { return false }
+        return true
+    }
+
+    private func trackSmartSectionMoves(
+        sections: [DesktopSidebarProjection.Section],
+        hasActiveScope: Bool
+    ) {
+        var active = selectedKeys
+        if let focused = workspace.focusedKey { active.insert(focused) }
+        orderBox.smartReveal.record(
+            activeKeys: active,
+            membership: sections.map { section in
+                (id: section.id, keys: section.items.map(\.session.key))
+            }
+        ) { key, newSectionID in
+            guard !isFlatSoleOther(sections),
+                  let destination = sections.first(where: { $0.id == newSectionID }) else { return }
+            let baseDefault: Bool
+            switch destination.kind {
+            case .smartGroup, .smartFallback:
+                baseDefault = orderBox.smartDefaults.contains(destination.id)
+            default:
+                baseDefault = true
+            }
+            let baseExpanded = sectionExpansion.isExpanded(
+                destination.id,
+                hasActiveScope: hasActiveScope,
+                defaultExpanded: baseDefault
+            )
+            if !baseExpanded {
+                orderBox.smartReveal.markAutoExpanded(sectionID: destination.id)
+            }
+            if case .smartGroup = destination.kind,
+               !hasActiveScope,
+               destination.items.count > Self.smartGroupPreviewLimit,
+               let idx = destination.items.firstIndex(where: { $0.session.key == key }),
+               idx >= Self.smartGroupPreviewLimit,
+               !expandedSmartGroupFullIDs.contains(destination.id) {
+                orderBox.smartReveal.markAutoExpanded(sectionID: destination.id, full: true)
+            }
+        }
     }
 
     private func expandedIDs(in sections: [DesktopSidebarProjection.Section]) -> Set<String> {
@@ -1046,7 +1109,7 @@ struct MacSidebar: View {
            orderBox.cachedDescriptorsExpanded == expanded {
             return orderBox.cachedDescriptors
         }
-        let built: [MacSidebarSectionDockBridge.SectionDescriptor] = sections.map {
+        let built: [MacSidebarSectionDockBridge.SectionDescriptor] = isFlatSoleOther(sections) ? [] : sections.map {
             let displayed = visibleItems(for: $0)
             return .init(
                 id: $0.id,
@@ -1124,6 +1187,7 @@ struct MacSidebar: View {
                 guard selectedKeys.count == 1, let key = selectedKeys.first,
                       NSEvent.modifierFlags.intersection([.command, .shift]).isEmpty else { return }
                 let deliberate = MacWorkspace.selectionCameFromPointer
+                onSelectCodingSession()
                 orderBox.pendingOpenSerial &+= 1
                 let serial = orderBox.pendingOpenSerial
                 if workspace.isWarmOpen(key, sessions: sessions) {
@@ -1144,6 +1208,7 @@ struct MacSidebar: View {
     }
 
     func toggleSection(_ section: DesktopSidebarProjection.Section) {
+        orderBox.smartReveal.clearAutoExpansion(for: section.id)
         expansion(for: section).wrappedValue.toggle()
     }
 
@@ -1163,6 +1228,7 @@ struct MacSidebar: View {
         guard case .smartGroup = section.kind,
               !hasActiveScope,
               !expandedSmartGroupFullIDs.contains(section.id),
+              !orderBox.smartReveal.isAutoFull(section.id),
               section.items.count > Self.smartGroupPreviewLimit else {
             return section.items
         }
@@ -1172,7 +1238,9 @@ struct MacSidebar: View {
     private func hasPreviewControl(_ section: DesktopSidebarProjection.Section, displayed: Int) -> Bool {
         guard case .smartGroup = section.kind, !hasActiveScope,
               section.items.count > Self.smartGroupPreviewLimit else { return false }
-        return displayed < section.items.count || expandedSmartGroupFullIDs.contains(section.id)
+        return displayed < section.items.count
+            || expandedSmartGroupFullIDs.contains(section.id)
+            || orderBox.smartReveal.isAutoFull(section.id)
     }
 
     private var structureAnimationContext: String {
@@ -1207,7 +1275,7 @@ struct MacSidebar: View {
     func expansion(for section: DesktopSidebarProjection.Section) -> Binding<Bool> {
         let defaultExpanded: Bool
         switch section.kind {
-        case .pinned, .bucket(.today), .smartStagingNew, .smartPinnedActive:
+        case .pinned, .bucket(.today), .smartPinnedActive:
             defaultExpanded = true
         case .smartGroup, .smartFallback:
             defaultExpanded = orderBox.smartDefaults.contains(section.id)
@@ -1216,13 +1284,15 @@ struct MacSidebar: View {
         }
         return Binding(
             get: {
-                sectionExpansion.isExpanded(
+                if orderBox.smartReveal.isAutoExpanded(section.id) { return true }
+                return sectionExpansion.isExpanded(
                     section.id,
                     hasActiveScope: hasActiveScope,
                     defaultExpanded: defaultExpanded
                 )
             },
             set: { expanded in
+                orderBox.smartReveal.clearAutoExpansion(for: section.id)
                 sectionExpansion.setExpanded(
                     expanded,
                     for: section.id,
@@ -1239,7 +1309,6 @@ struct MacSidebar: View {
         case .bucket(.yesterday): String(localized: "sessions.section.yesterday")
         case .bucket(.weekday(let day)): Calendar.current.weekdaySymbols[(day - 1 + 7) % 7]
         case .bucket(.older): String(localized: "sessions.section.earlier")
-        case .smartStagingNew: String(localized: "sessions.smart.staging_new")
         case .smartPinnedActive: String(localized: "sessions.smart.pinned_active")
         case .smartGroup(_, let name, _): name
         case .smartFallback: String(localized: "sessions.smart.fallback")
@@ -1393,7 +1462,6 @@ private struct MacSidebarHeaderBar: View, Equatable {
     let smartAvailable: Bool
     let smartEnabled: Bool
     let smartCount: Int
-    let smartRefreshing: Bool
     let interfaceScale: CGFloat
     let filterBinding: Binding<String>
     let quickFilterBinding: Binding<SessionQuickFilter>
@@ -1414,7 +1482,6 @@ private struct MacSidebarHeaderBar: View, Equatable {
             && lhs.smartAvailable == rhs.smartAvailable
             && lhs.smartEnabled == rhs.smartEnabled
             && lhs.smartCount == rhs.smartCount
-            && lhs.smartRefreshing == rhs.smartRefreshing
             && lhs.interfaceScale == rhs.interfaceScale
     }
 
@@ -1435,8 +1502,7 @@ private struct MacSidebarHeaderBar: View, Equatable {
                     hostRuntimes: hostRuntimes,
                     smartAvailable: smartAvailable,
                     smartEnabled: smartEnabledBinding,
-                    smartCount: smartCount,
-                    smartRefreshing: smartRefreshing
+                    smartCount: smartCount
                 )
                 .id(hostID)
             }

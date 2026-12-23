@@ -7,20 +7,22 @@ import PackageDescription
 let package = Package(
     name: "Corral",
     platforms: [
-        .iOS(.v17),
-        .macOS(.v14),
+        .iOS("17.5"),
+        .macOS("14.5"),
     ],
     products: [
         .library(name: "Corral", targets: ["Corral"]),
     ],
     dependencies: [
         .package(url: "https://github.com/x0c/subswap-kit-swift.git", from: "0.1.2"),
+        .package(url: "https://github.com/n0-computer/iroh-ffi", exact: "1.2.0"),
     ],
     targets: [
         .target(
             name: "Corral",
             dependencies: [
                 .product(name: "SubswapQuotaCore", package: "subswap-kit-swift"),
+                .product(name: "IrohLib", package: "iroh-ffi"),
             ],
             // Shared/Core is the Foundation-only layer compiled into every Apple
             // client (iOS and macOS app targets); SwiftUI shells and views stay on
@@ -52,6 +54,7 @@ let package = Package(
                 "ChatTopAlignmentLayoutTests.swift",
                 "ChatWorkingLayoutTests.swift",
                 "ConversationLoadEarlierLifecycleTests.swift",
+                "ConversationProvisionalWorkingTests.swift",
                 "FloatingImagePreviewTests.swift",
                 "FulltextSearchStoreTests.swift",
                 "HostConnectionTests.swift",
@@ -74,7 +77,6 @@ let package = Package(
                 "ChatHistoryPullTests.swift",
                 "ChatImageReferenceTests.swift",
                 "ChatFileReferenceTests.swift",
-                "ConversationProvisionalWorkingTests.swift",
                 "ConversationPresentationTests.swift",
                 "ConversationRetentionTests.swift",
                 "ConversationSendCoordinatorTests.swift",
@@ -133,6 +135,8 @@ let package = Package(
                 "LegacyDefaultsMigrationTests.swift",
                 "NearbyHostDiscoveryTests.swift",
                 "MarkdownConformanceAndTortureTests.swift",
+                "P2PTransportTests.swift",
+                "PushGatewayTests.swift",
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),

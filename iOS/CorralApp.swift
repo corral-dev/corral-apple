@@ -47,6 +47,8 @@ struct CorralApp: App {
                     SessionDeletionInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSessionListLayout") {
                     SessionListLayoutInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSmartOtherLayout") {
+                    SmartOtherLayoutInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectComposerPopover") {
                     ComposerPopoverLayoutInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectComposerCompletions") {
@@ -55,6 +57,8 @@ struct CorralApp: App {
                     TerminalShortcutStripInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSettingsTextSize") {
                     SettingsTextSizeLayoutInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectChatTurnAndExpand") {
+                    ChatTurnAndExpandInspection()
                 } else {
                     SessionSplitRoot()
                 }
