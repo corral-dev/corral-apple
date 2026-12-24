@@ -234,46 +234,16 @@ enum SessionPresentation {
         return best
     }
 
-    /// Preview slice for a collapsed smart group: strictly keeps the first `previewLimit` items
-    /// so background status-dot changes never pop hidden rows in or out and shift sections below.
-    /// Hidden activity is rolled up onto the "Show N more" row via `smartGroupHiddenStatusMarker`.
-    static func smartGroupPreviewItems<T>(
-        _ items: [T],
-        previewLimit: Int,
-        session: (T) -> SessionSummary
-    ) -> [T] {
-        _ = session
-        guard items.count > previewLimit else { return items }
-        return Array(items.prefix(previewLimit))
-    }
-
-    /// Rolled-up status dot (`Red > Yellow > Green`) for members currently hidden behind "Show N more".
-    static func smartGroupHiddenStatusMarker<T>(
-        _ items: [T],
-        previewLimit: Int,
-        session: (T) -> SessionSummary
-    ) -> StatusMarker? {
-        guard items.count > previewLimit else { return nil }
-        return dominantStatusMarker(in: items.dropFirst(previewLimit).lazy.map(session))
-    }
-
     /// Default expansion rule shared by Mac and iOS for Smart List groups and fallback:
-    /// expands up to `defaultExpandedCount` leading groups (or the sole group if only one exists).
-    /// Collapsed groups beyond the default limit stay calmly collapsed even when status dots appear
-    /// because their inline and sticky headers already surface the rolled-up status dot.
+    /// all active Smart List sections expand by default (owner ruling 2026-12-23).
+    /// Manual collapse remains persisted per section in `SessionSectionExpansion`.
     static func defaultSmartSectionExpanded<S: Sequence>(
         sectionID: String,
         sessions: S,
         orderedSmartSectionIDs: [String],
         defaultExpandedCount: Int
     ) -> Bool where S.Element == SessionSummary {
-        _ = sessions
-        if orderedSmartSectionIDs.count <= 1 {
-            return true
-        }
-        if let idx = orderedSmartSectionIDs.firstIndex(of: sectionID) {
-            return idx < defaultExpandedCount
-        }
+        _ = (sectionID, sessions, orderedSmartSectionIDs, defaultExpandedCount)
         return true
     }
 
@@ -447,16 +417,14 @@ enum SessionPresentation {
     }
 
     /// Tracks focused/selected rows across section rebuilds so a row that moves into a
-    /// folded destination section (or beyond its preview limit) is revealed without
-    /// discarding selection or focus. Shared by Mac and iPhone.
+    /// manually folded destination section is revealed without discarding selection or focus.
+    /// Shared by Mac and iPhone.
     final class SmartListRevealTracker {
         private(set) var autoExpandedSectionIDs: Set<String> = []
-        private(set) var autoExpandedFullSectionIDs: Set<String> = []
         private var previousSectionByKey: [String: String] = [:]
 
         func reset() {
             autoExpandedSectionIDs.removeAll()
-            autoExpandedFullSectionIDs.removeAll()
             previousSectionByKey.removeAll()
         }
 
@@ -464,24 +432,12 @@ enum SessionPresentation {
             autoExpandedSectionIDs.contains(sectionID)
         }
 
-        func isAutoFull(_ sectionID: String) -> Bool {
-            autoExpandedFullSectionIDs.contains(sectionID)
-        }
-
         func clearAutoExpansion(for sectionID: String) {
             autoExpandedSectionIDs.remove(sectionID)
-            autoExpandedFullSectionIDs.remove(sectionID)
         }
 
-        func clearAutoFull(for sectionID: String) {
-            autoExpandedFullSectionIDs.remove(sectionID)
-        }
-
-        func markAutoExpanded(sectionID: String, full: Bool = false) {
+        func markAutoExpanded(sectionID: String) {
             autoExpandedSectionIDs.insert(sectionID)
-            if full {
-                autoExpandedFullSectionIDs.insert(sectionID)
-            }
         }
 
         /// Registers current section membership and reports keys whose section changed

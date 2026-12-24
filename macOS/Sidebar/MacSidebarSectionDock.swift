@@ -409,7 +409,6 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
         let isPinned: Bool
         let isToday: Bool
         let isExpanded: Bool
-        let hasPreviewControl: Bool
         let displayItemKeys: [String]
     }
 
@@ -615,7 +614,7 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
                 guard cursor < rowCount else { return nil }
                 computed.append(cursor)
                 cursor += 1
-                if desc.isExpanded { cursor += desc.displayItemKeys.count + (desc.hasPreviewControl ? 1 : 0) }
+                if desc.isExpanded { cursor += desc.displayItemKeys.count }
             }
             if cursor == rowCount {
                 return computed

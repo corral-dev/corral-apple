@@ -83,9 +83,6 @@ struct SessionListView: View {
     @State private var smartListFeed: HostSmartListFeed?
     @State private var smartOrder = SessionPresentation.SmartListStableOrder()
     @State private var smartReveal = SessionPresentation.SmartListRevealTracker()
-    @State private var expandedSmartGroupFullIDs: Set<String> = []
-    private static let smartGroupPreviewLimit = 3
-    private static let smartDefaultExpandedGroupCount = 4
     @State private var runtimeFilter: Set<SessionRuntimeFilter> = []
     @State private var projectFilter: Set<SessionProjectFilter> = []
     @State private var showProjectPicker = false
@@ -202,67 +199,23 @@ struct SessionListView: View {
                                 .listRowBackground(listBackground)
                         }
                     }
-                    Section {
-                        CocoPinnedRow(hostID: host.hostID) {
-                            split.showCoco()
+                    if appModel.hostCapabilities.cocoEnabled {
+                        Section {
+                            CocoPinnedRow(hostID: host.hostID) {
+                                split.showCoco()
+                            }
+                            .listRowBackground(listBackground)
                         }
-                        .listRowBackground(listBackground)
+                        .listSectionSeparator(.hidden, edges: .top)
                     }
-                    .listSectionSeparator(.hidden, edges: .top)
                     SessionListSectionContent.render(
                         sections: sections,
                         isExpanded: { isSectionExpanded($0, in: sections) },
-                        displaySessions: { visibleSessions(for: $0) },
-                        isShowingAll: { section in
-                            expandedSmartGroupFullIDs.contains(section.id)
-                                || smartReveal.isAutoFull(section.id)
-                        },
                         row: { session in
                             sessionRow(session)
                         },
                         header: { section in
                             sectionHeader(section)
-                        },
-                        accessory: { section, hiddenCount, isShowingAll in
-                            if case .smartGroup = section, section.sessions.count > Self.smartGroupPreviewLimit, !hasActiveScope, (hiddenCount > 0 || isShowingAll) {
-                                let hiddenMarker = isShowingAll
-                                    ? nil
-                                    : SessionPresentation.smartGroupHiddenStatusMarker(
-                                        section.sessions,
-                                        previewLimit: Self.smartGroupPreviewLimit,
-                                        session: { $0 }
-                                    )
-                                Button {
-                                    if isShowingAll {
-                                        expandedSmartGroupFullIDs.remove(section.id)
-                                        smartReveal.clearAutoFull(for: section.id)
-                                    } else {
-                                        expandedSmartGroupFullIDs.insert(section.id)
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: isShowingAll ? "chevron.up" : "chevron.down")
-                                            .font(.caption2.weight(.semibold))
-                                        if isShowingAll {
-                                            Text("sessions.smart.show_less")
-                                        } else {
-                                            Text(String(format: String(localized: "sessions.smart.show_more"), hiddenCount))
-                                            if let hiddenMarker {
-                                                Circle()
-                                                    .fill(Palette.statusDotColor(for: hiddenMarker))
-                                                    .frame(width: 7, height: 7)
-                                                    .accessibilityLabel(Text(Palette.statusDotLabel(for: hiddenMarker)))
-                                            }
-                                        }
-                                    }
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(Palette.inkSecondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                                .buttonStyle(.plain)
-                                .selectionDisabled(true)
-                                .listRowBackground(listBackground)
-                            }
                         }
                     )
                 }
@@ -929,18 +882,7 @@ struct SessionListView: View {
             guard expanded else {
                 return SessionListStructureSignature.Section(id: section.id, rowIDs: [])
             }
-            let displaySessions = visibleSessions(for: section)
-            let hiddenCount = section.sessions.count - displaySessions.count
-            let isShowingAll = expandedSmartGroupFullIDs.contains(section.id)
-                || smartReveal.isAutoFull(section.id)
-            var rowIDs = displaySessions.map(\.key)
-            if case .smartGroup = section,
-               section.sessions.count > Self.smartGroupPreviewLimit,
-               !hasActiveScope,
-               (hiddenCount > 0 || isShowingAll) {
-                rowIDs.append("control:\(section.id)")
-            }
-            return SessionListStructureSignature.Section(id: section.id, rowIDs: rowIDs)
+            return SessionListStructureSignature.Section(id: section.id, rowIDs: section.sessions.map(\.key))
         })
     }
 
@@ -1044,7 +986,7 @@ struct SessionListView: View {
             membership: sections.map { section in
                 (id: section.id, keys: section.sessions.map(\.key))
             }
-        ) { key, newSectionID in
+        ) { _, newSectionID in
             guard !SessionListSectionContent.isFlatSoleOther(sections),
                   let destination = sections.first(where: { $0.id == newSectionID }) else { return }
             let baseExpanded = sectionExpansion.isExpanded(
@@ -1055,14 +997,6 @@ struct SessionListView: View {
             if !baseExpanded {
                 smartReveal.markAutoExpanded(sectionID: destination.id)
             }
-            if case .smartGroup = destination,
-               !hasActiveScope,
-               destination.sessions.count > Self.smartGroupPreviewLimit,
-               let idx = destination.sessions.firstIndex(where: { $0.key == key }),
-               idx >= Self.smartGroupPreviewLimit,
-               !expandedSmartGroupFullIDs.contains(destination.id) {
-                smartReveal.markAutoExpanded(sectionID: destination.id, full: true)
-            }
         }
     }
 
@@ -1070,41 +1004,13 @@ struct SessionListView: View {
         _ section: SessionListStore.Section,
         in allSections: [SessionListStore.Section]? = nil
     ) -> Bool {
+        _ = allSections
         switch section {
-        case .waiting, .pinned, .today, .smartPinnedActive:
+        case .waiting, .pinned, .today, .smartPinnedActive, .smartGroup, .smartFallback:
             return true
-        case .smartGroup, .smartFallback:
-            let pool = allSections ?? visibleSections
-            let smartIDs = pool.compactMap { s -> String? in
-                switch s {
-                case .smartGroup, .smartFallback: return s.id
-                default: return nil
-                }
-            }
-            return SessionPresentation.defaultSmartSectionExpanded(
-                sectionID: section.id,
-                sessions: section.sessions,
-                orderedSmartSectionIDs: smartIDs,
-                defaultExpandedCount: Self.smartDefaultExpandedGroupCount
-            )
         case .yesterday, .earlier:
             return false
         }
-    }
-
-    private func visibleSessions(for section: SessionListStore.Section) -> [SessionSummary] {
-        guard case .smartGroup = section,
-              !hasActiveScope,
-              !expandedSmartGroupFullIDs.contains(section.id),
-              !smartReveal.isAutoFull(section.id),
-              section.sessions.count > Self.smartGroupPreviewLimit else {
-            return section.sessions
-        }
-        return SessionPresentation.smartGroupPreviewItems(
-            section.sessions,
-            previewLimit: Self.smartGroupPreviewLimit,
-            session: { $0 }
-        )
     }
 
     private func isSectionExpanded(
@@ -1529,14 +1435,11 @@ enum SessionListSectionContent {
 
     @MainActor
     @ViewBuilder
-    static func render<Row: View, Header: View, Accessory: View>(
+    static func render<Row: View, Header: View>(
         sections: [SessionListStore.Section],
         isExpanded: @escaping (SessionListStore.Section) -> Bool,
-        displaySessions: @escaping (SessionListStore.Section) -> [SessionSummary],
-        isShowingAll: @escaping (SessionListStore.Section) -> Bool,
         @ViewBuilder row: @escaping (SessionSummary) -> Row,
-        @ViewBuilder header: @escaping (SessionListStore.Section) -> Header,
-        @ViewBuilder accessory: @escaping (SessionListStore.Section, Int, Bool) -> Accessory
+        @ViewBuilder header: @escaping (SessionListStore.Section) -> Header
     ) -> some View {
         if isFlatSoleOther(sections), let only = sections.first {
             ForEach(only.sessions) { session in
@@ -1545,15 +1448,11 @@ enum SessionListSectionContent {
         } else {
             ForEach(sections) { section in
                 let expanded = isExpanded(section)
-                let visible = displaySessions(section)
-                let hiddenCount = section.sessions.count - visible.count
-                let showingAll = isShowingAll(section)
                 Section {
                     if expanded {
-                        ForEach(visible) { session in
+                        ForEach(section.sessions) { session in
                             row(session)
                         }
-                        accessory(section, hiddenCount, showingAll)
                     }
                 } header: {
                     header(section)

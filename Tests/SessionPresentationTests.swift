@@ -197,12 +197,9 @@ final class SessionPresentationTests: XCTestCase {
         XCTAssertEqual(SessionPresentation.preview(for: store.session(for: "pi:u")!), "新提问")
     }
 
-    func testSmartGroupStatusDotDetectionAndPreviewReveal() {
+    func testSmartGroupStatusDotDetection() {
         let plain1 = SessionSummary(key: "codex:1", attention: .none, marker: "")
-        let plain2 = SessionSummary(key: "codex:2", attention: .none, marker: "")
-        let plain3 = SessionSummary(key: "codex:3", attention: .none, marker: "")
         let unreadDot = SessionSummary(key: "codex:4", attention: .unread, marker: "unread")
-        let plain5 = SessionSummary(key: "codex:5", attention: .none, marker: "")
         let workingDot = SessionSummary(key: "codex:6", attention: .working, marker: "working")
         let waitingDot = SessionSummary(key: "codex:7", attention: .waiting, marker: "waiting")
         let recentDot = SessionSummary(key: "codex:8", attention: .none, marker: "recent")
@@ -212,30 +209,6 @@ final class SessionPresentationTests: XCTestCase {
         XCTAssertTrue(SessionPresentation.hasStatusDot(for: workingDot))
         XCTAssertTrue(SessionPresentation.hasStatusDot(for: waitingDot))
         XCTAssertFalse(SessionPresentation.hasStatusDot(for: recentDot))
-
-        let all = [plain1, plain2, plain3, unreadDot, plain5, workingDot];
-        let preview = SessionPresentation.smartGroupPreviewItems(all, previewLimit: 3, session: { $0 })
-        XCTAssertEqual(
-            preview.map(\.key),
-            ["codex:1", "codex:2", "codex:3"],
-            "Collapsed smart group preview must strictly keep first 3 rows without popping hidden rows in/out"
-        )
-        XCTAssertEqual(
-            SessionPresentation.smartGroupHiddenStatusMarker(all, previewLimit: 3, session: { $0 }),
-            .unread,
-            "Hidden members' highest-priority status dot must roll up onto the Show more disclosure row"
-        )
-        XCTAssertEqual(
-            SessionPresentation.smartGroupHiddenStatusMarker(
-                [plain1, plain2, plain3, plain5, workingDot],
-                previewLimit: 3,
-                session: { $0 }
-            ),
-            .working
-        )
-        XCTAssertNil(
-            SessionPresentation.smartGroupHiddenStatusMarker([plain1, plain2, plain3, plain5], previewLimit: 3, session: { $0 })
-        )
     }
 
     func testDominantStatusMarkerPrecedenceAndNormalization() {
@@ -262,22 +235,15 @@ final class SessionPresentationTests: XCTestCase {
         let working = SessionSummary(key: "codex:2", attention: .working, marker: "working")
         let ids = ["g0", "g1", "g2", "g3", "g4", "g5"]
 
-        // Leading groups within defaultExpandedCount expand even without dots.
+        // All active smart sections default expanded regardless of index or dot state.
+        for id in ids {
+            XCTAssertTrue(SessionPresentation.defaultSmartSectionExpanded(
+                sectionID: id, sessions: [plain], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
+            ))
+        }
         XCTAssertTrue(SessionPresentation.defaultSmartSectionExpanded(
-            sectionID: "g0", sessions: [plain], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
+            sectionID: "g4", sessions: [plain, working], orderedSmartSectionIDs: ids, defaultExpandedCount: 0
         ))
-        XCTAssertTrue(SessionPresentation.defaultSmartSectionExpanded(
-            sectionID: "g3", sessions: [plain], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
-        ))
-        // Groups past defaultExpandedCount stay calmly collapsed even when a member has a status dot,
-        // relying on the section header's rolled-up status dot instead of auto-expanding/collapsing.
-        XCTAssertFalse(SessionPresentation.defaultSmartSectionExpanded(
-            sectionID: "g4", sessions: [plain], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
-        ))
-        XCTAssertFalse(SessionPresentation.defaultSmartSectionExpanded(
-            sectionID: "g4", sessions: [plain, working], orderedSmartSectionIDs: ids, defaultExpandedCount: 4
-        ))
-        // A sole group always expands.
         XCTAssertTrue(SessionPresentation.defaultSmartSectionExpanded(
             sectionID: "only", sessions: [plain], orderedSmartSectionIDs: ["only"], defaultExpandedCount: 0
         ))
@@ -520,7 +486,7 @@ final class SessionPresentationTests: XCTestCase {
         XCTAssertEqual(promoted[1].items.map(\.session.key), ["B", "C"])
     }
 
-    func testSmartListRevealTrackerAutoExpandsFoldedDestinationAndFullPreview() {
+    func testSmartListRevealTrackerAutoExpandsFoldedDestination() {
         let tracker = SessionPresentation.SmartListRevealTracker()
         var moved: [(String, String)] = []
         tracker.record(
@@ -536,7 +502,7 @@ final class SessionPresentationTests: XCTestCase {
             onMoved: { key, sectionID in
                 moved.append((key, sectionID))
                 if sectionID == "smart-group-g1" {
-                    tracker.markAutoExpanded(sectionID: sectionID, full: true)
+                    tracker.markAutoExpanded(sectionID: sectionID)
                 }
             }
         )
@@ -544,7 +510,6 @@ final class SessionPresentationTests: XCTestCase {
         XCTAssertEqual(moved[0].0, "k1")
         XCTAssertEqual(moved[0].1, "smart-group-g1")
         XCTAssertTrue(tracker.isAutoExpanded("smart-group-g1"))
-        XCTAssertTrue(tracker.isAutoFull("smart-group-g1"))
 
         // Re-rendering the same membership does not replay movement.
         tracker.record(
@@ -556,6 +521,5 @@ final class SessionPresentationTests: XCTestCase {
 
         tracker.clearAutoExpansion(for: "smart-group-g1")
         XCTAssertFalse(tracker.isAutoExpanded("smart-group-g1"))
-        XCTAssertFalse(tracker.isAutoFull("smart-group-g1"))
     }
 }

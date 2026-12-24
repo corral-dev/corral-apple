@@ -284,6 +284,8 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
     var chatStreaming: Bool = false
     /// Host serves read-only agent runtime quota snapshots (`quotas.*`).
     var quotas: Bool = false
+    /// Host has Coco personal assistant enabled in Settings (default OFF).
+    var cocoEnabled: Bool = false
     /// Host exposes plugin management RPCs (`plugin.*`).
     var pluginManagement: Bool = false
     /// Host exposes composer completions (`session.skills`, `session.files`) and model/effort metadata.
@@ -326,6 +328,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         case inputFile = "input_file"
         case chatStreaming = "chat_streaming"
         case quotas
+        case cocoEnabled = "coco_enabled"
         case pluginManagement = "plugin_management"
         case composerCompletions = "composer_completions"
         case sessionModelSwitch = "session_model_switch"
@@ -355,6 +358,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         inputFile = (try? container.decode(Bool.self, forKey: .inputFile)) ?? features.contains("input_file")
         chatStreaming = (try? container.decode(Bool.self, forKey: .chatStreaming)) ?? features.contains("chat_streaming")
         quotas = (try? container.decode(Bool.self, forKey: .quotas)) ?? features.contains("quotas")
+        cocoEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .cocoEnabled)) ?? false
         pluginManagement = (try? container.decode(Bool.self, forKey: .pluginManagement)) ?? features.contains("plugin_management")
         composerCompletions = (try? container.decode(Bool.self, forKey: .composerCompletions)) ?? features.contains("composer_completions")
         sessionModelSwitch = (try? container.decode(Bool.self, forKey: .sessionModelSwitch)) ?? features.contains("session_model_switch")
@@ -400,6 +404,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         try container.encode(inputFile, forKey: .inputFile)
         try container.encode(chatStreaming, forKey: .chatStreaming)
         try container.encode(quotas, forKey: .quotas)
+        try container.encode(cocoEnabled, forKey: .cocoEnabled)
         try container.encode(pluginManagement, forKey: .pluginManagement)
         try container.encode(composerCompletions, forKey: .composerCompletions)
         try container.encode(sessionModelSwitch, forKey: .sessionModelSwitch)
@@ -407,6 +412,11 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
             try container.encode(plugins, forKey: .plugins)
         }
     }
+}
+
+/// Host reply shape for `coco.settings.get` / `coco.settings.set`.
+nonisolated struct CocoSettingsResponse: Codable, Sendable, Equatable {
+    let enabled: Bool
 }
 
 /// Host reply shape for `command.status` (and optional receipt fields on `input.*`).

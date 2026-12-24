@@ -59,6 +59,8 @@ struct CorralApp: App {
                     SettingsTextSizeLayoutInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectChatTurnAndExpand") {
                     ChatTurnAndExpandInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectCocoChatLayout") {
+                    CocoChatLayoutInspection()
                 } else {
                     SessionSplitRoot()
                 }

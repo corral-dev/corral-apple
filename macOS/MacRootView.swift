@@ -93,8 +93,15 @@ struct MacRootView: View {
         .onChange(of: showPersonal, initial: true) { _, visible in
             commands.isCocoPresented = visible
         }
+        .onChange(of: appModel.hostCapabilities.cocoEnabled, initial: true) { _, enabled in
+            commands.isCocoEnabled = enabled
+            if !enabled && showPersonal {
+                setPersonal(false)
+            }
+        }
         .onChange(of: commands.toggleVoiceInputRequest) { _, _ in toggleVoiceInput() }
         .onChange(of: notifications.openCocoRequest) { _, _ in
+            guard appModel.hostCapabilities.cocoEnabled else { return }
             setPersonal(true)
         }
         .onChange(of: interfaceScale, initial: true) { _, scale in workspace.interfaceScale = scale }
@@ -161,6 +168,7 @@ struct MacRootView: View {
             NSApp.activate(ignoringOtherApps: true)
         }
         .onChange(of: commands.showPersonalRequest) { _, _ in
+            guard appModel.hostCapabilities.cocoEnabled else { return }
             setPersonal(!showPersonal)
         }
         .onChange(of: commands.pairRequest) { _, _ in

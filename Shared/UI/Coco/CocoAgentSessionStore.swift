@@ -20,6 +20,8 @@ final class CocoAgentSessionStore {
     private(set) var textDocument = MacConversationTextDocument()
     #endif
     private(set) var isStarting = false
+    private(set) var isResolving = false
+    private(set) var isFeatureDisabled = false
     private(set) var errorMessage: String?
 
     @ObservationIgnored private var activeClientIdentity: ObjectIdentifier?
@@ -109,7 +111,6 @@ final class CocoAgentSessionStore {
             }
             return
         }
-        CocoSessionIsolation.register(sessionKey: savedKey)
         let conv = ConversationStore(
             sessionKey: savedKey,
             client: client,
@@ -117,6 +118,12 @@ final class CocoAgentSessionStore {
             attention: .none,
             hostID: hostID
         )
+        // Only install the cached store synchronously when it already holds
+        // persisted messages; mounting an empty unstarted store flashes
+        // "No messages yet" before `ensureSession` resolves or discovers that
+        // Coco is disabled on the host.
+        guard !conv.visibleMessages.isEmpty else { return }
+        CocoSessionIsolation.register(sessionKey: savedKey)
         let imgLoader = ChatImageLoader(client: client, hostID: hostID, sessionKey: savedKey)
         let docLoader = ChatFileLoader(client: client, hostID: hostID, sessionKey: savedKey)
         activeHostID = hostID
@@ -145,8 +152,10 @@ final class CocoAgentSessionStore {
             }
         }
 
-        if let mainSession = await probeCanonicalMainSession(client: client) {
+        switch await probeCanonicalMainSession(client: client) {
+        case .found(let mainSession):
             guard appModel.connectedHostID == hostID, appModel.client === client else { return }
+            isFeatureDisabled = false
             CocoSessionIsolation.register(sessionKey: mainSession.key)
             UserDefaults.standard.set(mainSession.key, forKey: Self.sessionDefaultsKey(for: hostID))
             previewHostID = hostID
@@ -155,6 +164,12 @@ final class CocoAgentSessionStore {
             // so stale Smart List caches can never display them inside coding groups.
             await registerAllLegacyCocoKeys(client: client)
             return
+        case .featureDisabled:
+            guard appModel.connectedHostID == hostID, appModel.client === client else { return }
+            previewSession = nil
+            return
+        case .unavailable:
+            break
         }
 
         if let savedKey = Self.savedSessionKey(for: hostID) {
@@ -230,14 +245,28 @@ final class CocoAgentSessionStore {
         }
 
         let generation = sessionGeneration
+        isResolving = true
+        isFeatureDisabled = false
+        defer {
+            isResolving = false
+        }
 
         // Step 0: Prefer canonical fast front-office virtual session (`coco:main`) when supported.
-        if let mainSession = await probeCanonicalMainSession(client: client) {
+        switch await probeCanonicalMainSession(client: client) {
+        case .found(let mainSession):
             guard generation == sessionGeneration,
                   appModel.connectedHostID == hostID,
                   appModel.client === client else { return }
             attach(session: mainSession, hostID: hostID, client: client)
             return
+        case .featureDisabled:
+            guard generation == sessionGeneration,
+                  appModel.connectedHostID == hostID,
+                  appModel.client === client else { return }
+            applyFeatureDisabled(hostID: hostID)
+            return
+        case .unavailable:
+            break
         }
 
         // Step 1: fast path via cached sessionKey.
@@ -257,6 +286,12 @@ final class CocoAgentSessionStore {
                 }
                 // The saved key now names a non-Coco session; clear and discover.
                 clearSavedSessionKey(savedKey, hostID: hostID)
+            } catch let error as RemoteCallError where error.code == WireProtocol.eFeatureDisabled {
+                guard generation == sessionGeneration,
+                      appModel.connectedHostID == hostID,
+                      appModel.client === client else { return }
+                applyFeatureDisabled(hostID: hostID)
+                return
             } catch let error as RemoteCallError where error.code == WireProtocol.eNotFound {
                 guard generation == sessionGeneration,
                       appModel.connectedHostID == hostID,
@@ -268,8 +303,8 @@ final class CocoAgentSessionStore {
                 guard generation == sessionGeneration,
                       appModel.connectedHostID == hostID,
                       appModel.client === client else { return }
-                // Transient lookup failure: keep cached conversation in place.
-                if activeHostID != hostID || conversationStore == nil {
+                // Transient lookup failure: keep cached conversation in place only if populated.
+                if activeHostID != hostID || conversationStore?.visibleMessages.isEmpty != false {
                     errorMessage = error.localizedDescription
                 }
                 return
@@ -344,6 +379,8 @@ final class CocoAgentSessionStore {
                   observedHostID == hostID,
                   observedClientIdentity == clientID else { return }
             attach(session: session, hostID: hostID, client: client)
+        } catch let error as RemoteCallError where error.code == WireProtocol.eFeatureDisabled {
+            applyFeatureDisabled(hostID: hostID)
         } catch let error as RemoteCallError {
             errorMessage = error.message
         } catch is CancellationError {
@@ -360,8 +397,7 @@ final class CocoAgentSessionStore {
     }
 
     /// Seamlessly starts a fresh backend loop session when the daemon reports
-    /// an unbound rotated active loop (`active_loop.session_key == nil`),
-    /// while `CocoJobsStore.earlierEvents` keeps prior canonical history visible.
+    /// an unbound rotated active loop (`active_loop.session_key == nil`).
     func handleRotatedLoopIfNeeded(appModel: AppModel, feed: HostSessionFeed?, preferredRuntime: String) async {
         guard !CocoSessionPolicy.isCanonicalMainKey(activeSession?.key) else { return }
         guard appModel.connectionState == .connected,
@@ -369,16 +405,47 @@ final class CocoAgentSessionStore {
         await startNewSession(appModel: appModel, feed: feed, runtimeID: preferredRuntime)
     }
 
-    private func probeCanonicalMainSession(client: RemoteClient) async -> SessionSummary? {
+    private enum CanonicalMainProbeResult {
+        case found(SessionSummary)
+        case featureDisabled
+        case unavailable
+    }
+
+    private func probeCanonicalMainSession(client: RemoteClient) async -> CanonicalMainProbeResult {
         do {
             let fetched = try await client.call(
                 WireProtocol.mSessionGet,
                 params: ["key": CocoSessionPolicy.canonicalMainKey],
                 as: SessionSummary.self
             )
-            return CocoSessionPolicy.isCocoSession(fetched) ? fetched : nil
+            return CocoSessionPolicy.isCocoSession(fetched) ? .found(fetched) : .unavailable
+        } catch let error as RemoteCallError where error.code == WireProtocol.eFeatureDisabled {
+            return .featureDisabled
         } catch {
-            return nil
+            return .unavailable
+        }
+    }
+
+    private func applyFeatureDisabled(hostID: String) {
+        watchTask?.cancel()
+        watchTask = nil
+        let previousStore = conversationStore
+        conversationStore = nil
+        activeHostID = hostID
+        activeClientIdentity = nil
+        activeSession = nil
+        if previewHostID == hostID {
+            previewSession = nil
+        }
+        imageLoader = nil
+        fileLoader = nil
+        #if os(macOS)
+        textDocument = MacConversationTextDocument()
+        #endif
+        isFeatureDisabled = true
+        errorMessage = nil
+        if let previousStore {
+            Task { @MainActor in await previousStore.stop() }
         }
     }
 
@@ -424,6 +491,8 @@ final class CocoAgentSessionStore {
         sessionGeneration += 1
         startToken = nil
         isStarting = false
+        isResolving = false
+        isFeatureDisabled = false
         startingHostID = nil
         startingClientIdentity = nil
         ensureHostID = nil
@@ -445,6 +514,34 @@ final class CocoAgentSessionStore {
             Task { @MainActor in await previousStore.stop() }
         }
     }
+
+    #if DEBUG
+    func seedForInspection(hostID: String, store: ConversationStore) {
+        activeHostID = hostID
+        conversationStore = store
+        isFeatureDisabled = false
+        isStarting = false
+        isResolving = false
+        errorMessage = nil
+    }
+
+    func resetForTesting() {
+        watchTask?.cancel()
+        watchTask = nil
+        conversationStore = nil
+        activeHostID = nil
+        activeClientIdentity = nil
+        activeSession = nil
+        previewHostID = nil
+        previewSession = nil
+        imageLoader = nil
+        fileLoader = nil
+        isStarting = false
+        isResolving = false
+        isFeatureDisabled = false
+        errorMessage = nil
+    }
+    #endif
 
     private func attach(
         session: SessionSummary,
@@ -477,6 +574,7 @@ final class CocoAgentSessionStore {
         #if os(macOS)
         textDocument = MacConversationTextDocument()
         #endif
+        isFeatureDisabled = false
         errorMessage = nil
 
         watchTask = Task { @MainActor [weak conv] in

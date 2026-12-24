@@ -231,8 +231,6 @@ struct SmartOtherLayoutInspection: View {
                 SessionListSectionContent.render(
                     sections: projected,
                     isExpanded: { _ in true },
-                    displaySessions: { $0.sessions },
-                    isShowingAll: { _ in false },
                     row: { session in
                         SessionListItem(
                             session: session,
@@ -251,8 +249,7 @@ struct SmartOtherLayoutInspection: View {
                             statusMarker: nil,
                             isExpanded: .constant(true)
                         )
-                    },
-                    accessory: { _, _, _ in EmptyView() }
+                    }
                 )
             }
             .listStyle(.plain)
@@ -670,6 +667,127 @@ struct ChatTurnAndExpandInspection: View {
             )
             .navigationTitle("Chat Polish")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+/// Offline `#if DEBUG` fixture hosting the real `CocoChatScreen` inside a
+/// `NavigationStack` with seeded conversation messages so layout contract tests
+/// verify no legacy `"Earlier in Coco"` strip or false `"No messages yet"` empty
+/// state reappears, and that transcript content stays cleanly below the bar.
+struct CocoChatLayoutInspection: View {
+    @Environment(AppModel.self) private var appModel
+    @State private var agent = CocoAgentSessionStore.shared
+    @State private var jobsStore = CocoJobsStore.shared
+    @State private var navBarRect: CGRect = .zero
+    @State private var chatRect: CGRect = .zero
+    @State private var composerRect: CGRect = .zero
+    @State private var didSeed = false
+
+    private let fixtureHost = HostInfo(
+        hostID: "fixture-coco-host",
+        name: "Fixture Mac",
+        publicKeyHex: String(repeating: "0", count: 64)
+    )
+
+    private var geometryJSON: String {
+        func box(_ rect: CGRect) -> [String: Double] {
+            [
+                "x": Double(rect.minX),
+                "y": Double(rect.minY),
+                "width": Double(rect.width),
+                "height": Double(rect.height),
+            ]
+        }
+        let payload: [String: Any] = [
+            "sections": [
+                "coco": [
+                    "navBar": box(navBarRect),
+                    "chat": box(chatRect),
+                    "composer": box(composerRect),
+                ]
+            ]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let string = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return string
+    }
+
+    var body: some View {
+        NavigationStack {
+            CocoChatScreen(
+                agent: agent,
+                hostIDOverride: fixtureHost.hostID,
+                jobsStore: jobsStore
+            )
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear {
+                            let f = proxy.frame(in: .global)
+                            chatRect = f
+                            navBarRect = CGRect(x: 0, y: 0, width: f.width, height: f.minY)
+                        }
+                        .onChange(of: proxy.frame(in: .global)) { _, f in
+                            chatRect = f
+                            navBarRect = CGRect(x: 0, y: 0, width: f.width, height: f.minY)
+                        }
+                }
+            }
+            .navigationTitle("personal.title")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(action: {}) {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel(Text("personal.close"))
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: {}) {
+                        Image(systemName: "brain.head.profile")
+                    }
+                    .accessibilityLabel(Text("coco.memory.title"))
+                }
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            Text("probe")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("inspection.geometry_json")
+                .accessibilityValue(geometryJSON)
+        }
+        .onAppear {
+            guard !didSeed else { return }
+            didSeed = true
+            appModel.setHostsForInspection([fixtureHost])
+            let base: Double = 1_798_015_740
+            let store = ConversationStore(
+                sessionKey: "coco:main",
+                client: nil,
+                live: false,
+                attention: .none,
+                hostID: fixtureHost.hostID
+            )
+            store.messages = [
+                RichMessage(
+                    seq: 1,
+                    role: "user",
+                    text: "Why didn't you send the reminder yet?",
+                    timestamp: base
+                ),
+                RichMessage(
+                    seq: 2,
+                    role: "assistant",
+                    text: "Sorry, the 16:49 reminder fired without completing the follow-up dispatch. I am checking quota availability and sending the message to both sessions now.",
+                    timestamp: base + 3
+                ),
+            ]
+            agent.seedForInspection(hostID: fixtureHost.hostID, store: store)
         }
     }
 }

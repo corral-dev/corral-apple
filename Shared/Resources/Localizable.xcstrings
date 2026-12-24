@@ -2575,25 +2575,25 @@
         }
       }
     },
-    "coco.earlier_history": {
+    "coco.disabled.description": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Earlier in Coco"
+            "value": "Turn on Coco in Settings to chat here."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以前の履歴"
+            "value": "設定で Coco をオンにすると、ここで会話できます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更早的对话"
+            "value": "在设置中开启 Coco 后即可在此对话。"
           }
         }
       }
@@ -13604,6 +13604,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "自动折叠已完成步骤"
+          }
+        }
+      }
+    },
+    "settings.coco.subtitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin your personal assistant at the top of the session list for fast chat, background tasks, and scheduled actions."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "セッション一覧の先頭にパーソナルアシスタントを固定し、高速チャット、バックグラウンド実行、予約タスクを使えます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在会话列表顶部固定个人助手，用于快速对话、后台任务与定时执行。"
+          }
+        }
+      }
+    },
+    "settings.coco.toggle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coco"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coco"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 Coco"
           }
         }
       }

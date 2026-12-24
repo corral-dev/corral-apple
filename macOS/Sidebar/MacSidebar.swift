@@ -21,9 +21,6 @@ struct MacSidebar: View {
     @State var quickFilter: SessionQuickFilter = .all
     @AppStorage("sessions.smartlist.enabled") private var smartEnabled: Bool = true
     @State var smartListFeed: HostSmartListFeed?
-    @State private var expandedSmartGroupFullIDs: Set<String> = []
-    private static let smartGroupPreviewLimit = 3
-    private static let smartDefaultExpandedGroupCount = 4
     @State var runtimeFilter: Set<SessionRuntimeFilter> = []
     @State var projectFilter: Set<SessionProjectFilter> = []
     @State var orderBox = OrderBox()
@@ -66,11 +63,9 @@ struct MacSidebar: View {
         var cachedStructureExpanded: Set<String> = []
         var cachedStructure: [StructureEntry] = []
         var cachedVisibleBuild: StructureBuild?
-        var cachedVisibleFullGroups: Set<String> = []
         var cachedVisibleExpanded: Set<String> = []
         var cachedVisibleKeys: Set<String> = []
         var cachedDescriptorsBuild: StructureBuild?
-        var cachedDescriptorsFullGroups: Set<String> = []
         var cachedDescriptorsExpanded: Set<String> = []
         var cachedDescriptors: [MacSidebarSectionDockBridge.SectionDescriptor] = []
         var liveVisibleKeys: Set<String> = []
@@ -79,11 +74,8 @@ struct MacSidebar: View {
         var smartBuilds = 0
         var smartInput: SmartInput?
         var smartSections: [DesktopSidebarProjection.Section] = []
-        var smartDefaults: Set<String> = []
-        var smartPreviews: [String: [DesktopSidebarProjection.Item]] = [:]
         var smartValidFrom: TimeInterval = 0
         var smartValidThrough: TimeInterval = 0
-        var cachedFullGroups: Set<String> = []
     }
 
     private static let tracksSelectionDebugKeys: Bool = {
@@ -126,6 +118,7 @@ struct MacSidebar: View {
         return "\(feed.host.hostID)|\(appModel.connectedHostID ?? "")|\(clientToken)|\(smartAvailable)|\(smartEnabled)"
     }
     private var showsCocoPinnedRow: Bool {
+        guard appModel.hostCapabilities.cocoEnabled else { return false }
         let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return q.isEmpty || "coco".contains(q)
     }
@@ -143,8 +136,6 @@ struct MacSidebar: View {
                     smartListFeed?.deactivate()
                     orderBox.smartInput = nil
                     orderBox.smartSections = []
-                    orderBox.smartPreviews = [:]
-                    orderBox.smartDefaults = []
                     orderBox.smartOrder.reset()
                     orderBox.smartReveal.reset()
                     if !smartAvailable { smartListFeed = nil }
@@ -481,55 +472,9 @@ struct MacSidebar: View {
                 }
             } else {
             ForEach(sections) { section in
-                let displayItems = visibleItems(for: section)
-                let hiddenCount = section.items.count - displayItems.count
-                let isShowingAll = expandedSmartGroupFullIDs.contains(section.id)
-                    || orderBox.smartReveal.isAutoFull(section.id)
                 Section(isExpanded: expansion(for: section)) {
-                    ForEach(displayItems, id: \.session.key) { item in
+                    ForEach(section.items, id: \.session.key) { item in
                         itemView(item)
-                    }
-                    if hasPreviewControl(section, displayed: displayItems.count) {
-                        let hiddenMarker = isShowingAll
-                            ? nil
-                            : SessionPresentation.smartGroupHiddenStatusMarker(
-                                section.items,
-                                previewLimit: Self.smartGroupPreviewLimit,
-                                session: \.session
-                            )
-                        Button {
-                            if isShowingAll {
-                                expandedSmartGroupFullIDs.remove(section.id)
-                                orderBox.smartReveal.clearAutoFull(for: section.id)
-                            } else {
-                                expandedSmartGroupFullIDs.insert(section.id)
-                            }
-                        } label: {
-                            HStack(spacing: 4 * interfaceScale) {
-                                Image(systemName: isShowingAll ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 9 * interfaceScale, weight: .semibold))
-                                if isShowingAll {
-                                    Text("sessions.smart.show_less")
-                                } else {
-                                    Text(String(format: String(localized: "sessions.smart.show_more"), hiddenCount))
-                                    if let hiddenMarker {
-                                        Circle()
-                                            .fill(Palette.statusDotColor(for: hiddenMarker))
-                                            .frame(width: 6 * interfaceScale, height: 6 * interfaceScale)
-                                            .accessibilityLabel(Text(Palette.statusDotLabel(for: hiddenMarker)))
-                                    }
-                                }
-                            }
-                            .font(.system(size: 11 * interfaceScale, weight: .medium))
-                            .foregroundStyle(Palette.inkSecondary)
-                            .padding(.vertical, 4 * interfaceScale)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(.interaction, Rectangle())
-                        }
-                        .buttonStyle(SidebarBoundsTrackingButtonStyle())
-                        .allowsWindowActivationEvents(true)
-                        .selectionDisabled(true)
-                        .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 2, trailing: 10))
                     }
                 } header: {
                     MacSidebarInlineSectionHeader(
@@ -720,10 +665,6 @@ struct MacSidebar: View {
         if quickFilter.apply(sessions: [session]).isEmpty { quickFilter = .all }
         guard let section = sidebarSections.first(where: { $0.items.contains { $0.session.key == key } }) else { return nil }
         sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
-        if case .smartGroup = section.kind,
-           !visibleItems(for: section).contains(where: { $0.session.key == key }) {
-            expandedSmartGroupFullIDs.insert(section.id)
-        }
         return key
     }
 
@@ -757,11 +698,6 @@ struct MacSidebar: View {
                 sectionExpansion.setExpanded(true, for: section.id, hasActiveScope: hasActiveScope)
                 needsLayoutTick = true
             }
-            if case .smartGroup = section.kind,
-               !visibleItems(for: section).contains(where: { $0.session.key == key }) {
-                expandedSmartGroupFullIDs.insert(section.id)
-                needsLayoutTick = true
-            }
         }
 
         selectedKeys = [key]
@@ -789,7 +725,6 @@ struct MacSidebar: View {
     enum StructureEntry: Hashable {
         case section(String)
         case session(String)
-        case previewControl(String)
     }
 
     private func listStructure(_ sections: [DesktopSidebarProjection.Section],
@@ -797,7 +732,6 @@ struct MacSidebar: View {
         let expandedIDs = expanded ?? self.expandedIDs(in: sections)
         let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
         if orderBox.cachedStructureBuild == build,
-           orderBox.cachedFullGroups == expandedSmartGroupFullIDs,
            orderBox.cachedStructureExpanded == expandedIDs {
             return orderBox.cachedStructure
         }
@@ -806,15 +740,10 @@ struct MacSidebar: View {
         for section in sections {
             entries.append(.section(section.id))
             if expandedIDs.contains(section.id) {
-                let displayed = visibleItems(for: section)
-                for item in displayed { entries.append(.session(item.session.key)) }
-                if hasPreviewControl(section, displayed: displayed.count) {
-                    entries.append(.previewControl(section.id))
-                }
+                for item in section.items { entries.append(.session(item.session.key)) }
             }
         }
         orderBox.cachedStructureBuild = build
-        orderBox.cachedFullGroups = expandedSmartGroupFullIDs
         orderBox.cachedStructureExpanded = expandedIDs
         orderBox.cachedStructure = entries
         return entries
@@ -981,30 +910,6 @@ struct MacSidebar: View {
                 .filter { $0 >= now }.min() ?? .infinity
             orderBox.smartInput = input
             orderBox.smartSections = sections
-            orderBox.smartDefaults.removeAll(keepingCapacity: true)
-            orderBox.smartPreviews.removeAll(keepingCapacity: true)
-            let ids = sections.compactMap { section -> String? in
-                switch section.kind {
-                case .smartGroup, .smartFallback: section.id
-                default: nil
-                }
-            }
-            for section in sections {
-                switch section.kind {
-                case .smartGroup, .smartFallback:
-                    if SessionPresentation.defaultSmartSectionExpanded(
-                        sectionID: section.id, sessions: section.items.lazy.map(\.session),
-                        orderedSmartSectionIDs: ids, defaultExpandedCount: Self.smartDefaultExpandedGroupCount
-                    ) { orderBox.smartDefaults.insert(section.id) }
-                default: break
-                }
-                if case .smartGroup = section.kind, !input.hasScope,
-                   section.items.count > Self.smartGroupPreviewLimit {
-                    orderBox.smartPreviews[section.id] = SessionPresentation.smartGroupPreviewItems(
-                        section.items, previewLimit: Self.smartGroupPreviewLimit, session: \.session
-                    )
-                }
-            }
             trackSmartSectionMoves(sections: sections, hasActiveScope: input.hasScope)
             return sections
         }
@@ -1037,13 +942,13 @@ struct MacSidebar: View {
             membership: sections.map { section in
                 (id: section.id, keys: section.items.map(\.session.key))
             }
-        ) { key, newSectionID in
+        ) { _, newSectionID in
             guard !isFlatSoleOther(sections),
                   let destination = sections.first(where: { $0.id == newSectionID }) else { return }
             let baseDefault: Bool
             switch destination.kind {
             case .smartGroup, .smartFallback:
-                baseDefault = orderBox.smartDefaults.contains(destination.id)
+                baseDefault = true
             default:
                 baseDefault = true
             }
@@ -1054,14 +959,6 @@ struct MacSidebar: View {
             )
             if !baseExpanded {
                 orderBox.smartReveal.markAutoExpanded(sectionID: destination.id)
-            }
-            if case .smartGroup = destination.kind,
-               !hasActiveScope,
-               destination.items.count > Self.smartGroupPreviewLimit,
-               let idx = destination.items.firstIndex(where: { $0.session.key == key }),
-               idx >= Self.smartGroupPreviewLimit,
-               !expandedSmartGroupFullIDs.contains(destination.id) {
-                orderBox.smartReveal.markAutoExpanded(sectionID: destination.id, full: true)
             }
         }
     }
@@ -1078,7 +975,6 @@ struct MacSidebar: View {
     private func visibleKeys(in sections: [DesktopSidebarProjection.Section], expanded: Set<String>) -> Set<String> {
         let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
         if orderBox.cachedVisibleBuild == build,
-           orderBox.cachedVisibleFullGroups == expandedSmartGroupFullIDs,
            orderBox.cachedVisibleExpanded == expanded {
             return orderBox.cachedVisibleKeys
         }
@@ -1086,14 +982,13 @@ struct MacSidebar: View {
         if isSmartModeActive {
             var set = Set<String>()
             for section in sections where expanded.contains(section.id) {
-                set.formUnion(visibleItems(for: section).lazy.map(\.session.key))
+                set.formUnion(section.items.lazy.map(\.session.key))
             }
             keys = set
         } else {
             keys = orderBox.projection.visibleKeys(expanding: expanded)
         }
         orderBox.cachedVisibleBuild = build
-        orderBox.cachedVisibleFullGroups = expandedSmartGroupFullIDs
         orderBox.cachedVisibleExpanded = expanded
         orderBox.cachedVisibleKeys = keys
         return keys
@@ -1105,23 +1000,19 @@ struct MacSidebar: View {
     ) -> [MacSidebarSectionDockBridge.SectionDescriptor] {
         let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
         if orderBox.cachedDescriptorsBuild == build,
-           orderBox.cachedDescriptorsFullGroups == expandedSmartGroupFullIDs,
            orderBox.cachedDescriptorsExpanded == expanded {
             return orderBox.cachedDescriptors
         }
         let built: [MacSidebarSectionDockBridge.SectionDescriptor] = isFlatSoleOther(sections) ? [] : sections.map {
-            let displayed = visibleItems(for: $0)
-            return .init(
+            .init(
                 id: $0.id,
                 isPinned: $0.kind == .pinned,
                 isToday: $0.kind == .bucket(.today),
                 isExpanded: expanded.contains($0.id),
-                hasPreviewControl: hasPreviewControl($0, displayed: displayed.count),
-                displayItemKeys: displayed.map(\.session.key)
+                displayItemKeys: $0.items.map(\.session.key)
             )
         }
         orderBox.cachedDescriptorsBuild = build
-        orderBox.cachedDescriptorsFullGroups = expandedSmartGroupFullIDs
         orderBox.cachedDescriptorsExpanded = expanded
         orderBox.cachedDescriptors = built
         return built
@@ -1225,22 +1116,7 @@ struct MacSidebar: View {
     }
 
     func visibleItems(for section: DesktopSidebarProjection.Section) -> [DesktopSidebarProjection.Item] {
-        guard case .smartGroup = section.kind,
-              !hasActiveScope,
-              !expandedSmartGroupFullIDs.contains(section.id),
-              !orderBox.smartReveal.isAutoFull(section.id),
-              section.items.count > Self.smartGroupPreviewLimit else {
-            return section.items
-        }
-        return orderBox.smartPreviews[section.id] ?? section.items
-    }
-
-    private func hasPreviewControl(_ section: DesktopSidebarProjection.Section, displayed: Int) -> Bool {
-        guard case .smartGroup = section.kind, !hasActiveScope,
-              section.items.count > Self.smartGroupPreviewLimit else { return false }
-        return displayed < section.items.count
-            || expandedSmartGroupFullIDs.contains(section.id)
-            || orderBox.smartReveal.isAutoFull(section.id)
+        section.items
     }
 
     private var structureAnimationContext: String {
@@ -1259,12 +1135,7 @@ struct MacSidebar: View {
             guard expanded.contains(section.id) else {
                 return SessionListStructureSignature.Section(id: section.id, rowIDs: [])
             }
-            let displayed = visibleItems(for: section)
-            var rowIDs = displayed.map(\.session.key)
-            if hasPreviewControl(section, displayed: displayed.count) {
-                rowIDs.append("control:\(section.id)")
-            }
-            return SessionListStructureSignature.Section(id: section.id, rowIDs: rowIDs)
+            return SessionListStructureSignature.Section(id: section.id, rowIDs: section.items.map(\.session.key))
         })
     }
 
@@ -1275,10 +1146,8 @@ struct MacSidebar: View {
     func expansion(for section: DesktopSidebarProjection.Section) -> Binding<Bool> {
         let defaultExpanded: Bool
         switch section.kind {
-        case .pinned, .bucket(.today), .smartPinnedActive:
+        case .pinned, .bucket(.today), .smartPinnedActive, .smartGroup, .smartFallback:
             defaultExpanded = true
-        case .smartGroup, .smartFallback:
-            defaultExpanded = orderBox.smartDefaults.contains(section.id)
         case .bucket:
             defaultExpanded = false
         }

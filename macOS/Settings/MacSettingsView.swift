@@ -292,6 +292,25 @@ private struct MacSessionBehaviorSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+
+            Toggle(isOn: Binding(
+                get: { appModel.hostCapabilities.cocoEnabled },
+                set: { newValue in
+                    guard let client = appModel.client else { return }
+                    Task {
+                        _ = try? await client.setCocoEnabled(newValue)
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("settings.coco.toggle")
+                    Text("settings.coco.subtitle")
+                        .interfaceFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .disabled(appModel.client == nil)
         } header: {
             Text("settings.sessions")
                 .font(.footnote.weight(.medium))

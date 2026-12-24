@@ -6,12 +6,6 @@ import UserNotifications
 @main
 enum CorralMacEntry {
     @MainActor static func main() {
-        #if DEBUG && CORRAL_DIRECT_DOWNLOAD
-        if CommandLine.arguments.contains("-CorralProbeInWindowUpdate") {
-            MacInWindowUpdateProbe.run()
-            return
-        }
-        #endif
         MacScrollerPreference.install()
         LaunchPrewarmer.start()
         CorralMacApp.main()
@@ -114,11 +108,6 @@ struct CorralMacApp: App {
                 .environment(settingsState)
                 .tint(Palette.accent)
                 .focusEffectDisabled()
-                #if CORRAL_DIRECT_DOWNLOAD
-                .modifier(MacInWindowUpdateOverlay(
-                    reminder: MacUpdater.shared.inWindowPrompt,
-                    isActive: !commands.isCocoPresented))
-                #endif
                 .modifier(MacSceneAppearanceAndLocale(appModel: appModel))
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
@@ -238,6 +227,8 @@ final class MacCommandCenter {
     /// Coco owns the main window: Corral's coding commands and shortcuts are
     /// absent until the user returns to the coding workspace.
     var isCocoPresented = false
+    /// Mirrors the connected host's Coco feature toggle (default OFF).
+    var isCocoEnabled = false
     var copyDiagnosticsRequest = 0
     var openSettingsRequest = 0
     var requestedSettingsPane: MacSettingsPane?
@@ -361,8 +352,10 @@ struct MacCommands: Commands {
                     .disabled(!center.canUseTerminal)
                 Divider()
             }
-            Button("personal.title") { center.showPersonalRequest += 1 }
-                .keyboardShortcut("j", modifiers: .command)
+            if center.isCocoEnabled {
+                Button("personal.title") { center.showPersonalRequest += 1 }
+                    .keyboardShortcut("j", modifiers: .command)
+            }
             if center.isCocoPresented, VoiceInputPluginRegistry.shared.isEnabled {
                 Button("voice.input.toggle") { center.toggleVoiceInputRequest += 1 }
                     .keyboardShortcut("i", modifiers: .command)

@@ -145,7 +145,10 @@ private struct SessionSplitView: View {
                     showSettings: { showSettings = true },
                     showPairing: onPair,
                     showQuotas: { showQuotas = true },
-                    showCoco: { showCoco = true },
+                    showCoco: {
+                        guard appModel.hostCapabilities.cocoEnabled else { return }
+                        showCoco = true
+                    },
                     newSessionRequest: newSessionRequest,
                     notificationDismissNonce: notificationDismissNonce,
                     isCollapsed: horizontalSizeClass != .regular
@@ -250,6 +253,11 @@ private struct SessionSplitView: View {
                 host: host,
                 onClose: { showCoco = false }
             )
+        }
+        .onChange(of: appModel.hostCapabilities.cocoEnabled, initial: true) { _, enabled in
+            if !enabled && showCoco {
+                showCoco = false
+            }
         }
         .focusedSceneValue(\.corralShowQuotas, CorralCommandAction(id: "quotas-\(host.hostID)") { showQuotas = true })
     }
@@ -427,6 +435,7 @@ private struct SessionSplitView: View {
         }
         if CocoSessionIsolation.isIsolated(key: request.sessionKey) || request.sessionKey.hasPrefix("coco:") {
             if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                guard appModel.hostCapabilities.cocoEnabled else { return }
                 if showSettings { showSettings = false }
                 if showQuotas { showQuotas = false }
                 notificationDismissNonce &+= 1

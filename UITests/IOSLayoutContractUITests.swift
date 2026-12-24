@@ -461,4 +461,43 @@ nonisolated final class IOSLayoutContractUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.4)
         attachScreenshot(darkApp, name: "fullscreen-message-dark")
     }
+
+    @MainActor func testCocoChatScreenRendersSingleContinuousTimelineWithoutLegacyStrip() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CorralInspectCocoChatLayout",
+            "-CorralInspectLight",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        defer { app.terminate() }
+
+        let navBar = app.navigationBars.firstMatch
+        XCTAssertTrue(navBar.waitForExistence(timeout: 8), "Coco navigation bar missing")
+        Thread.sleep(forTimeInterval: 0.5)
+
+        XCTAssertFalse(app.staticTexts["Earlier in Coco"].exists, "Legacy 'Earlier in Coco' strip must not appear")
+        XCTAssertFalse(app.staticTexts["更早的对话"].exists, "Legacy Chinese earlier-history strip must not appear")
+        XCTAssertFalse(app.staticTexts["No messages yet"].exists, "Empty state must not appear when Coco has messages")
+
+        let messageNode = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS '16:49 reminder'"))
+            .firstMatch
+        XCTAssertTrue(messageNode.waitForExistence(timeout: 5), "Seeded Coco assistant reply missing from timeline")
+
+        let report = try readLayoutReport(app)
+        let parts = try XCTUnwrap(report.sections["coco"], "Missing geometry for coco")
+        let chat = try XCTUnwrap(parts["chat"], "Missing chat rect")
+        let reportedNav = try XCTUnwrap(parts["navBar"], "Missing navBar rect")
+        XCTAssertGreaterThanOrEqual(
+            chat.y, reportedNav.maxY - 1.0,
+            "Coco chat container must sit cleanly below the navigation bar (chat=\(chat), navBar=\(reportedNav))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            messageNode.frame.minY, navBar.frame.maxY - 1.0,
+            "First visible Coco message clipped behind navigation bar (msg=\(messageNode.frame), navBar=\(navBar.frame))"
+        )
+
+        attachScreenshot(app, name: "coco-chat-layout")
+    }
 }

@@ -15,6 +15,11 @@ final class AppModel {
     }
 
     private(set) var hosts: [HostInfo] = []
+    #if DEBUG
+    func setHostsForInspection(_ hosts: [HostInfo]) {
+        self.hosts = hosts
+    }
+    #endif
     var selectedHostID: String?
     /// 当前这条连接真正对应的开发机。和「界面刚点中的那一台」分开记，切机时不能先改选中再拿它判断要不要换连接。
     private(set) var connectedHostID: String?

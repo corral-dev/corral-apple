@@ -6,6 +6,20 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.1.5 (245) / iPhone 1.1.5 (291)
+
+### English
+
+- Added a host-authoritative Coco Settings toggle (off by default) across Mac and iPhone, and removed the legacy "Earlier in Coco" banner while handling the disabled state cleanly.
+- Smart Session List sections now expand by default on Mac and iPhone, with the three-row preview truncation removed.
+- Unified the Mac updater onto MacKitUpdater v0.9.7 for auto-downloaded update prompts.
+
+### 简体中文
+
+- Mac 与 iPhone 新增由宿主机统一下发的 Coco 设置开关（默认关闭），移除旧的「Earlier in Coco」横幅并妥善处理关闭状态。
+- Mac 与 iPhone 智能会话列表分组全部默认展开，并移除三行预览截断。
+- Mac 更新器统一迁移至 MacKitUpdater v0.9.7，支持自动下载更新提示。
+
 ## Mac 1.1.4 (244) / iPhone 1.1.4 (290)
 
 ### English

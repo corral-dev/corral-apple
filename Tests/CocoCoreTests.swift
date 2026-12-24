@@ -329,4 +329,32 @@ final class CocoCoreTests: XCTestCase {
             scope: scope
         )
     }
+
+    func testHostCapabilitiesCocoEnabledDefaultsOffAndDecodes() throws {
+        let missing = Data(#"{"command_receipts":true,"tool_detail":false}"#.utf8)
+        let decodedMissing = try JSONDecoder().decode(HostCapabilities.self, from: missing)
+        XCTAssertFalse(decodedMissing.cocoEnabled)
+
+        let enabled = Data(#"{"command_receipts":true,"tool_detail":false,"coco_enabled":true}"#.utf8)
+        let decodedEnabled = try JSONDecoder().decode(HostCapabilities.self, from: enabled)
+        XCTAssertTrue(decodedEnabled.cocoEnabled)
+        XCTAssertEqual(WireProtocol.eFeatureDisabled, "feature_disabled")
+    }
+
+    #if !SWIFT_PACKAGE
+    @MainActor
+    func testPrepareCachedSessionDoesNotInstallEmptyStore() {
+        let hostID = "test-empty-coco-host-\(UUID().uuidString)"
+        let key = CocoAgentSessionStore.sessionDefaultsKey(for: hostID)
+        UserDefaults.standard.set("coco:main", forKey: key)
+        defer {
+            UserDefaults.standard.removeObject(forKey: key)
+            CocoAgentSessionStore.shared.resetForTesting()
+        }
+
+        CocoAgentSessionStore.shared.resetForTesting()
+        CocoAgentSessionStore.shared.prepareCachedSession(hostID: hostID, client: nil)
+        XCTAssertNil(CocoAgentSessionStore.shared.conversationStore)
+    }
+    #endif
 }

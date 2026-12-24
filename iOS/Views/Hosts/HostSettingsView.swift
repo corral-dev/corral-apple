@@ -82,6 +82,26 @@ struct HostSettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+
+                Toggle(isOn: Binding(
+                    get: { appModel.hostCapabilities.cocoEnabled },
+                    set: { newValue in
+                        guard appModel.connectedHostID == host.hostID,
+                              let client = appModel.client else { return }
+                        Task {
+                            _ = try? await client.setCocoEnabled(newValue)
+                        }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("settings.coco.toggle")
+                        Text("settings.coco.subtitle")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(appModel.connectedHostID != host.hostID || appModel.client == nil)
             } header: {
                 sectionHeader("settings.sessions")
             }

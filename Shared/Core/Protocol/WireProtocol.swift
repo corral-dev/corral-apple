@@ -81,6 +81,8 @@ nonisolated enum WireProtocol {
     static let capabilityChatStreaming = "chat_streaming"
     /// Host serves read-only agent runtime quota snapshots (`quotas.*`).
     static let capabilityQuotas = "quotas"
+    /// Host has Coco personal assistant enabled in Settings (`~/.config/corral/coco.json`).
+    static let capabilityCocoEnabled = "coco_enabled"
     /// Host supports plugin lifecycle RPCs (`plugin.*`) and `plugins` events.
     static let capabilityPluginManagement = "plugin_management"
     /// Host supports composer completions (`session.skills`, `session.files`) and model/effort metadata.
@@ -175,6 +177,8 @@ nonisolated enum WireProtocol {
     static let mCocoMattersList = "coco.matters.list"
     static let mCocoMattersSnooze = "coco.matters.snooze"
     static let mCocoMattersDone = "coco.matters.done"
+    static let mCocoSettingsGet = "coco.settings.get"
+    static let mCocoSettingsSet = "coco.settings.set"
 
     static let chSessions = "sessions"
     static let chLayout = "layout"
@@ -191,6 +195,7 @@ nonisolated enum WireProtocol {
 
     static let eUsage = "usage_error"
     static let eNotFound = "not_found"
+    static let eFeatureDisabled = "feature_disabled"
     static let eUnauthorized = "unauthorized"
     static let eForbidden = "forbidden"
     static let eConflict = "conflict"

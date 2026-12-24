@@ -542,6 +542,21 @@ nonisolated enum RemoteEventSizing {
         if let quotasEnabled = caps[WireProtocol.capabilityQuotas] as? Bool {
             hostCapabilities.quotas = quotasEnabled
         }
+        if let cocoEnabled = caps[WireProtocol.capabilityCocoEnabled] as? Bool {
+            hostCapabilities.cocoEnabled = cocoEnabled
+        }
+    }
+
+    /// Calls `coco.settings.set` and updates local `hostCapabilities.cocoEnabled` immediately.
+    @discardableResult
+    func setCocoEnabled(_ enabled: Bool) async throws -> Bool {
+        let resp = try await call(
+            WireProtocol.mCocoSettingsSet,
+            params: ["enabled": enabled],
+            as: CocoSettingsResponse.self
+        )
+        hostCapabilities.cocoEnabled = resp.enabled
+        return resp.enabled
     }
 
     /// A slow consumer lost events. Recovery is explicit and coalesced: the

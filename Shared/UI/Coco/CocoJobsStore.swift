@@ -1,15 +1,14 @@
 import Foundation
 import Observation
 
-/// Lightweight client store for Coco's concurrent background sub-loops (`coco.jobs.*`),
-/// canonical timeline events (`coco.thread.events`), and loop-rotation status (`coco.thread.status`).
+/// Lightweight client store for Coco's concurrent background sub-loops (`coco.jobs.*`)
+/// and loop-rotation status (`coco.thread.status`).
 @MainActor
 @Observable
 final class CocoJobsStore {
     static let shared = CocoJobsStore()
 
     private(set) var jobs: [CocoJobRecord] = []
-    private(set) var events: [CocoTimelineEvent] = []
     private(set) var threadStatus: CocoThreadStatusResponse?
     private(set) var boundHostID: String = ""
     private(set) var isLoading = false
@@ -22,10 +21,6 @@ final class CocoJobsStore {
 
     var recentJobs: [CocoJobRecord] {
         jobs.filter { !$0.isActive }
-    }
-
-    var earlierEvents: [CocoTimelineEvent] {
-        events.filter { $0.visibility == "user" }
     }
 
     var pendingRotatedLoopRuntime: String? {
@@ -41,7 +36,6 @@ final class CocoJobsStore {
         guard let client, client.state == .ready else { return }
         if !hostID.isEmpty, boundHostID != hostID {
             boundHostID = hostID
-            events = []
             threadStatus = nil
         }
         if isLoading { return }
@@ -57,6 +51,12 @@ final class CocoJobsStore {
             hasLoadedOnce = true
             errorMessage = nil
         } catch let error as RemoteCallError {
+            if error.code == WireProtocol.eFeatureDisabled {
+                jobs = []
+                threadStatus = nil
+                errorMessage = nil
+                return
+            }
             // Older hosts without `coco.jobs.list` stay quietly empty.
             if error.code == WireProtocol.eNotFound {
                 jobs = []
@@ -70,18 +70,6 @@ final class CocoJobsStore {
             errorMessage = error.localizedDescription
         }
 
-        // Best-effort sync of canonical events (rotated history).
-        do {
-            let evResp = try await client.call(
-                WireProtocol.mCocoThreadEvents,
-                params: ["after_seq": 0, "limit": 80],
-                as: CocoThreadEventsResponse.self
-            )
-            events = evResp.events
-        } catch {
-            // Keep prior events on transient errors or older hosts.
-        }
-
         // Best-effort sync of active loop status (detects daemon auto-rotation).
         do {
             let statusResp = try await client.call(
@@ -90,6 +78,8 @@ final class CocoJobsStore {
                 as: CocoThreadStatusResponse.self
             )
             threadStatus = statusResp
+        } catch let error as RemoteCallError where error.code == WireProtocol.eFeatureDisabled {
+            threadStatus = nil
         } catch {
             // Keep prior status on transient errors or older hosts.
         }

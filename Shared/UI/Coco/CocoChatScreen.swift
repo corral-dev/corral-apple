@@ -30,7 +30,6 @@ struct CocoChatScreen: View {
     @State private var blockedQuestionRequestID: String?
     @State private var focusRequest = 0
     @State private var didRequestMacFocus = false
-    @State private var showEarlierHistory = false
     @State private var followUpDispatcherToken = UUID()
 
     private let sendCoordinator = ConversationSendCoordinator()
@@ -137,42 +136,15 @@ struct CocoChatScreen: View {
 
     @ViewBuilder
     private var transcriptArea: some View {
-        if let store = ownedConversationStore {
-            VStack(spacing: 0) {
-                if let earlier = jobsStore?.earlierEvents,
-                   !earlier.isEmpty,
-                   store.visibleMessages.count < 2 {
-                    DisclosureGroup(isExpanded: $showEarlierHistory) {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: Space.xs) {
-                                ForEach(earlier.suffix(20)) { ev in
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(ev.role == "user" ? "You" : "Coco")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(Palette.inkSecondary)
-                                        Text(verbatim: ev.text)
-                                            .font(.footnote)
-                                            .foregroundStyle(Palette.inkPrimary)
-                                            .textSelection(.enabled)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.vertical, 3)
-                                }
-                            }
-                            .padding(.horizontal, Space.base)
-                            .padding(.bottom, Space.xs)
-                        }
-                        .frame(maxHeight: 180)
-                    } label: {
-                        Text("coco.earlier_history")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Palette.inkSecondary)
-                    }
-                    .padding(.horizontal, Space.base)
-                    .padding(.vertical, Space.xs)
-                    .background(Palette.warmSurface.opacity(0.6))
-                }
-                ChatView(
+        if agent.isFeatureDisabled {
+            ContentUnavailableView {
+                Label("personal.title", systemImage: "sparkles")
+            } description: {
+                Text("coco.disabled.description")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let store = ownedConversationStore {
+            ChatView(
                 store: store,
                 runtimeID: ownedSession?.runtime,
                 sessionTitle: String(localized: "personal.title"),
@@ -232,8 +204,7 @@ struct CocoChatScreen: View {
                 )
             }
             #endif
-            }
-        } else if agent.isStarting {
+        } else if agent.isStarting || agent.isResolving {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = agent.errorMessage {
