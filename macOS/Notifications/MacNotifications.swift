@@ -268,6 +268,12 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         guard let library = manager.urls(for: .libraryDirectory, in: .userDomainMask).first else { return }
         let directory = library.appendingPathComponent("Sounds", isDirectory: true)
         try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let activeNames = Set(NotificationSound.allCases.map(\.fileName))
+        if let existing = try? manager.contentsOfDirectory(atPath: directory.path) {
+            for name in existing where name.hasPrefix("corral-") && name.hasSuffix(".caf") && !activeNames.contains(name) {
+                try? manager.removeItem(at: directory.appendingPathComponent(name))
+            }
+        }
         for sound in NotificationSound.allCases {
             guard let source = Bundle.main.url(forResource: sound.fileName, withExtension: nil) else { continue }
             let target = directory.appendingPathComponent(sound.fileName)
@@ -293,8 +299,18 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         } catch { failure = String(localized: "settings.notifications.registration_failed") }
     }
 
-    func open(hostID: String, key: String) async {
-        pendingOpen.store(hostID: hostID, sessionKey: key)
+    func open(
+        hostID: String,
+        key: String,
+        preferredView: CorralDeepLink.ViewMode? = nil,
+        openInSplit: Bool = false
+    ) async {
+        pendingOpen.store(
+            hostID: hostID,
+            sessionKey: key,
+            preferredView: preferredView,
+            openInSplit: openInSplit
+        )
         guard let model else { return }
         guard let host = model.hosts.first(where: { $0.hostID == hostID }) else {
             failure = String(localized: "notification.unavailable")
@@ -305,6 +321,32 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         NotificationCenter.default.post(name: .corralPendingNotificationOpen, object: nil)
         if !model.isConnected(to: host) { await model.connect(to: host) }
         else { model.selectHost(host) }
+    }
+
+    private func openResolvedSession(
+        _ session: SessionSummary,
+        request: NotificationOpenRequest,
+        feed: HostSessionFeed,
+        workspace: MacWorkspace
+    ) {
+        feed.listStore.rememberOpened(session)
+        if request.openInSplit && !workspace.paneKeys.isEmpty && !workspace.paneKeys.contains(session.key) {
+            workspace.addPane(session.key, project: session.cwd)
+            if !workspace.paneKeys.contains(session.key) {
+                workspace.actionError = nil
+                workspace.open(session.key, sessions: feed.listStore.windowSessions, takeKeys: true)
+            }
+        } else {
+            workspace.open(session.key, sessions: feed.listStore.windowSessions, takeKeys: true)
+        }
+        if let preferredView = request.preferredView {
+            switch preferredView {
+            case .chat:
+                workspace.setMode(.chat, for: session.key)
+            case .terminal:
+                workspace.setMode(.terminal, for: session.key)
+            }
+        }
     }
 
     func resolvePending(feed: HostSessionFeed, workspace: MacWorkspace) async {
@@ -323,14 +365,13 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
         let ticket = pendingOpen.ticket
         feed.loadCacheIfNeeded()
         // Open cached sessions immediately without waiting for network reconnect.
-        if let cached = feed.listStore.session(for: request.sessionKey) {
+        if let cached = feed.listStore.session(matchingRef: request.sessionKey) {
             guard ActiveRuntimeVisibility.isListVisible(cached) else {
                 pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
                 failure = String(localized: "notification.unavailable")
                 return
             }
-            feed.listStore.rememberOpened(cached)
-            workspace.open(cached.key, sessions: feed.listStore.windowSessions, takeKeys: true)
+            openResolvedSession(cached, request: request, feed: feed, workspace: workspace)
             pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
             return
         }
@@ -345,12 +386,11 @@ final class MacNotifications: NSObject, UNUserNotificationCenterDelegate {
                 failure = String(localized: "notification.unavailable")
                 return
             }
-            if session.key != request.sessionKey {
+            if session.key != request.sessionKey && !CorralID.matches(session, query: request.sessionKey) {
                 feed.listStore.migrateSession(from: request.sessionKey, to: session.key)
             }
             feed.listStore.patchSession(session)
-            feed.listStore.rememberOpened(session)
-            workspace.open(session.key, sessions: feed.listStore.windowSessions, takeKeys: true)
+            openResolvedSession(session, request: request, feed: feed, workspace: workspace)
             pendingOpen.consume(hostID: request.hostID, sessionKey: request.sessionKey)
         } catch {
             guard ticket == pendingOpen.ticket, model.client === client else { return }

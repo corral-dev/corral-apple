@@ -39,12 +39,11 @@ enum WireProtocol {{
 
 enum SessionListStore {{
     enum Section {{
-        case waiting([SessionSummary])
         case pinned([SessionSummary])
         case today([SessionSummary])
         case yesterday([SessionSummary])
+        case weekday(Int, [SessionSummary])
         case earlier([SessionSummary])
-        case smartStagingNew([SessionSummary])
         case smartPinnedActive([SessionSummary])
         case smartGroup(id: String, name: String, desc: String?, sessions: [SessionSummary])
         case smartFallback([SessionSummary])

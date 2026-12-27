@@ -299,20 +299,25 @@ nonisolated enum SmartListSectionAdapter {
 
         func resolveMember(
             _ member: SmartListMember,
-            seen: inout Set<String>,
+            seenResolved: inout Set<String>,
+            seenRowKeys: inout Set<String>,
             allowFallback: Bool
         ) -> SmartListResolvedItem? {
             let resolved = resolveKey(member.key)
             if isDeleted(member.key) || isDeleted(resolved) || (!member.ref.isEmpty && isDeleted(member.ref)) {
                 return nil
             }
-            guard seen.insert(resolved).inserted else { return nil }
+            guard !seenResolved.contains(resolved) else { return nil }
             if let live = byKey[resolved] ?? byKey[member.key] {
+                guard seenRowKeys.insert(live.key).inserted else { return nil }
+                seenResolved.insert(resolved)
                 return item(live, resolved: resolved, raw: member.key)
             }
             if allowFallback {
                 let fallback = member.fallbackSessionSummary()
                 if ActiveRuntimeVisibility.isListVisible(fallback, installedIDs: installedRuntimeIDs) {
+                    guard seenRowKeys.insert(fallback.key).inserted else { return nil }
+                    seenResolved.insert(resolved)
                     return item(fallback, resolved: resolved, raw: member.key)
                 }
             }
@@ -321,20 +326,29 @@ nonisolated enum SmartListSectionAdapter {
 
         func resolveMembers(
             _ members: [SmartListMember],
-            seen: inout Set<String>,
+            seenResolved: inout Set<String>,
+            seenRowKeys: inout Set<String>,
             allowFallback: Bool
         ) -> [SmartListResolvedItem] {
             var items: [SmartListResolvedItem] = []
             items.reserveCapacity(members.count)
             for member in members {
-                if let resolved = resolveMember(member, seen: &seen, allowFallback: allowFallback) {
+                if let resolved = resolveMember(
+                    member,
+                    seenResolved: &seenResolved,
+                    seenRowKeys: &seenRowKeys,
+                    allowFallback: allowFallback
+                ) {
                     items.append(resolved)
                 }
             }
             return items
         }
 
-        func legacyOptimisticItems(seen: inout Set<String>) -> [SmartListResolvedItem] {
+        func legacyOptimisticItems(
+            seenResolved: inout Set<String>,
+            seenRowKeys: inout Set<String>
+        ) -> [SmartListResolvedItem] {
             var items: [SmartListResolvedItem] = []
             for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
                 && !isDeleted(s.key)
@@ -343,7 +357,8 @@ nonisolated enum SmartListSectionAdapter {
                 && (now - s.mtime) <= optimisticStagingRecencyWindow
             {
                 let resolved = resolveKey(s.key)
-                guard seen.insert(resolved).inserted else { continue }
+                guard !seenResolved.contains(resolved), seenRowKeys.insert(s.key).inserted else { continue }
+                seenResolved.insert(resolved)
                 items.append(item(s, resolved: resolved, raw: s.key))
             }
             return items
@@ -353,7 +368,8 @@ nonisolated enum SmartListSectionAdapter {
         // local creation when it is newer than a positive snapshot generation time;
         // mere recent activity within the legacy staging window must not resurrect it.
         func serverPendingOptimisticItems(
-            seen: inout Set<String>,
+            seenResolved: inout Set<String>,
+            seenRowKeys: inout Set<String>,
             snapshot: SmartListSnapshot
         ) -> [SmartListResolvedItem] {
             guard snapshot.generatedAt > 0 else { return [] }
@@ -365,10 +381,27 @@ nonisolated enum SmartListSectionAdapter {
                 && s.mtime > snapshot.generatedAt
             {
                 let resolved = resolveKey(s.key)
-                guard seen.insert(resolved).inserted else { continue }
+                guard !seenResolved.contains(resolved), seenRowKeys.insert(s.key).inserted else { continue }
+                seenResolved.insert(resolved)
                 items.append(item(s, resolved: resolved, raw: s.key))
             }
             return items
+        }
+
+        func deduplicatedFallbackItems() -> [SmartListResolvedItem] {
+            var seenResolved = Set<String>()
+            var seenRowKeys = Set<String>()
+            var items: [SmartListResolvedItem] = []
+            for s in sessions where ActiveRuntimeVisibility.isListVisible(s)
+                && !isDeleted(s.key)
+                && !isDeleted(resolveKey(s.key))
+            {
+                let resolved = resolveKey(s.key)
+                guard !seenResolved.contains(resolved), seenRowKeys.insert(s.key).inserted else { continue }
+                seenResolved.insert(resolved)
+                items.append(item(s, resolved: resolved, raw: s.key))
+            }
+            return sortedByActivity(items)
         }
 
         func sortedByActivity(_ items: [SmartListResolvedItem]) -> [SmartListResolvedItem] {
@@ -382,46 +415,73 @@ nonisolated enum SmartListSectionAdapter {
 
         // Cold start without any snapshot: flat live window under Other.
         guard let snapshot else {
-            let fallback = sortedByActivity(
-                sessions
-                    .filter { ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key)) }
-                    .map { item($0, resolved: resolveKey($0.key), raw: $0.key) }
-            )
+            let fallback = deduplicatedFallbackItems()
             return fallback.isEmpty ? [] : [SmartListResolvedSection(kind: .other, items: fallback)]
         }
 
         // New server: authoritative ordered sections and member order.
         if let serverSections = snapshot.sections {
-            var seen = Set<String>()
+            var seenResolved = Set<String>()
+            var seenRowKeys = Set<String>()
             var result: [SmartListResolvedSection] = []
+            var sectionIndexByID: [String: Int] = [:]
             result.reserveCapacity(serverSections.count)
+
+            func appendOrMerge(_ candidate: SmartListResolvedSection) {
+                guard !candidate.items.isEmpty else { return }
+                if let existingIdx = sectionIndexByID[candidate.id] {
+                    let existing = result[existingIdx]
+                    result[existingIdx] = SmartListResolvedSection(
+                        kind: existing.kind,
+                        items: existing.items + candidate.items
+                    )
+                } else {
+                    sectionIndexByID[candidate.id] = result.count
+                    result.append(candidate)
+                }
+            }
 
             for section in serverSections {
                 switch section.kind {
                 case .pinnedActive:
-                    let items = resolveMembers(section.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
-                    if !items.isEmpty {
-                        result.append(SmartListResolvedSection(kind: .pinnedActive, items: items))
-                    }
+                    let items = resolveMembers(
+                        section.sessions,
+                        seenResolved: &seenResolved,
+                        seenRowKeys: &seenRowKeys,
+                        allowFallback: allowEmbeddedFallback
+                    )
+                    appendOrMerge(SmartListResolvedSection(kind: .pinnedActive, items: items))
                 case .topic:
-                    let items = resolveMembers(section.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
-                    if !items.isEmpty {
-                        result.append(SmartListResolvedSection(
-                            kind: .topic(id: section.id, name: section.effectiveName, desc: section.desc),
-                            items: items
-                        ))
-                    }
+                    let items = resolveMembers(
+                        section.sessions,
+                        seenResolved: &seenResolved,
+                        seenRowKeys: &seenRowKeys,
+                        allowFallback: allowEmbeddedFallback
+                    )
+                    appendOrMerge(SmartListResolvedSection(
+                        kind: .topic(id: section.id, name: section.effectiveName, desc: section.desc),
+                        items: items
+                    ))
                 case .other:
                     // Trust Other exactly like topics: embedded fallback eligibility is
                     // the same, with no dependency on the legacy staging_new bucket.
-                    let items = resolveMembers(section.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
-                    if !items.isEmpty {
-                        result.append(SmartListResolvedSection(kind: .other, items: items))
-                    }
+                    let items = resolveMembers(
+                        section.sessions,
+                        seenResolved: &seenResolved,
+                        seenRowKeys: &seenRowKeys,
+                        allowFallback: allowEmbeddedFallback
+                    )
+                    appendOrMerge(SmartListResolvedSection(kind: .other, items: items))
                 }
             }
 
-            let optimistic = sortedByActivity(serverPendingOptimisticItems(seen: &seen, snapshot: snapshot))
+            let optimistic = sortedByActivity(
+                serverPendingOptimisticItems(
+                    seenResolved: &seenResolved,
+                    seenRowKeys: &seenRowKeys,
+                    snapshot: snapshot
+                )
+            )
             if !optimistic.isEmpty {
                 if let idx = result.firstIndex(where: { $0.kind == .other }) {
                     let merged = optimistic + result[idx].items
@@ -436,27 +496,56 @@ nonisolated enum SmartListSectionAdapter {
 
         // Legacy snapshot buckets: merge staging, optimistic and fallback rows into
         // one Other section while preserving pinned active and topic sections.
-        var seen = Set<String>()
-        let stagingItems = resolveMembers(snapshot.stagingNew, seen: &seen, allowFallback: false)
-        let pinnedItems = resolveMembers(snapshot.pinnedActive, seen: &seen, allowFallback: allowEmbeddedFallback)
+        var seenResolved = Set<String>()
+        var seenRowKeys = Set<String>()
+        let stagingItems = resolveMembers(
+            snapshot.stagingNew,
+            seenResolved: &seenResolved,
+            seenRowKeys: &seenRowKeys,
+            allowFallback: false
+        )
+        let pinnedItems = resolveMembers(
+            snapshot.pinnedActive,
+            seenResolved: &seenResolved,
+            seenRowKeys: &seenRowKeys,
+            allowFallback: allowEmbeddedFallback
+        )
 
         var topicSections: [(lastActiveAt: Double, section: SmartListResolvedSection)] = []
+        var topicIndexByID: [String: Int] = [:]
         for group in snapshot.groups {
-            let items = resolveMembers(group.sessions, seen: &seen, allowFallback: allowEmbeddedFallback)
+            let items = resolveMembers(
+                group.sessions,
+                seenResolved: &seenResolved,
+                seenRowKeys: &seenRowKeys,
+                allowFallback: allowEmbeddedFallback
+            )
             if !items.isEmpty {
                 let lastActive = items.map(\.session.mtime).max() ?? group.lastActiveAt
-                topicSections.append((
-                    lastActive,
-                    SmartListResolvedSection(
-                        kind: .topic(id: group.id, name: group.name.isEmpty ? group.id : group.name, desc: group.desc),
-                        items: items
+                let candidate = SmartListResolvedSection(
+                    kind: .topic(id: group.id, name: group.name.isEmpty ? group.id : group.name, desc: group.desc),
+                    items: items
+                )
+                if let existingIdx = topicIndexByID[candidate.id] {
+                    let existing = topicSections[existingIdx]
+                    topicSections[existingIdx] = (
+                        max(existing.lastActiveAt, lastActive),
+                        SmartListResolvedSection(kind: existing.section.kind, items: existing.section.items + items)
                     )
-                ))
+                } else {
+                    topicIndexByID[candidate.id] = topicSections.count
+                    topicSections.append((lastActive, candidate))
+                }
             }
         }
 
-        let fallbackItems = resolveMembers(snapshot.fallbackRecent, seen: &seen, allowFallback: allowEmbeddedFallback)
-        let optimistic = legacyOptimisticItems(seen: &seen)
+        let fallbackItems = resolveMembers(
+            snapshot.fallbackRecent,
+            seenResolved: &seenResolved,
+            seenRowKeys: &seenRowKeys,
+            allowFallback: allowEmbeddedFallback
+        )
+        let optimistic = legacyOptimisticItems(seenResolved: &seenResolved, seenRowKeys: &seenRowKeys)
         let otherItems = sortedByActivity(stagingItems + fallbackItems + optimistic)
 
         var result: [SmartListResolvedSection] = []
@@ -476,11 +565,7 @@ nonisolated enum SmartListSectionAdapter {
         result.append(contentsOf: combined.map(\.section))
 
         if result.isEmpty {
-            let fallback = sortedByActivity(
-                sessions
-                    .filter { ActiveRuntimeVisibility.isListVisible($0) && !isDeleted($0.key) && !isDeleted(resolveKey($0.key)) }
-                    .map { item($0, resolved: resolveKey($0.key), raw: $0.key) }
-            )
+            let fallback = deduplicatedFallbackItems()
             if !fallback.isEmpty {
                 result.append(SmartListResolvedSection(kind: .other, items: fallback))
             }

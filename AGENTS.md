@@ -6,6 +6,11 @@ Product overview and cross-component rules live in the terminal repository: `htt
 
 ## Apple documentation
 
+- [Session links](https://github.com/corral-dev/corral-tui/blob/main/docs/design/DEEP_LINK_DESIGN.md): Corral session URL routing on Mac and iPhone.
+- Media and shared text view changes: run `swift test --filter ChatImageStateMachineTests`, [the real media pipeline](scripts/test_mac_chat_media.py), and verify image send and retry in the app.
+- Route live subscriptions through `DurableWatchDriver`, including reconnects with cached data. Run [the watch contract check](scripts/check_durable_watch_contract.py).
+- Reuse persistent DerivedData and package caches for release archives and temporary worktrees.
+
 Read the documents whose described content is relevant before deciding or editing.
 
 - [Task routing](docs/AGENT_TASK_ROUTING_GUIDE.md): Detailed domain preconditions, symptom routes and exceptions.

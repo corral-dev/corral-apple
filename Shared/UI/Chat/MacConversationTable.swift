@@ -147,6 +147,12 @@ struct MacConversationTable: NSViewRepresentable {
         context.coordinator.update(self, environment: context.environment)
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height,
+              width.isFinite, height.isFinite else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         coordinator.detach()
     }

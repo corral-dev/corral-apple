@@ -4,20 +4,31 @@ import XCTest
 @testable import Corral
 
 final class NotificationSoundTests: XCTestCase {
-    func testUnknownOrMissingChoiceFallsBackToElectronicChime() {
-        XCTAssertEqual(NotificationSound.resolve(stored: nil), .electronicChime)
-        XCTAssertEqual(NotificationSound.resolve(stored: "default"), .electronicChime)
-        XCTAssertEqual(NotificationSound.resolve(stored: ""), .electronicChime)
+    func testUnknownOrMissingChoiceFallsBackToGlassCelesta() {
+        XCTAssertEqual(NotificationSound.resolve(stored: nil), .glassCelesta)
+        XCTAssertEqual(NotificationSound.resolve(stored: "default"), .glassCelesta)
+        XCTAssertEqual(NotificationSound.resolve(stored: ""), .glassCelesta)
     }
 
-    func testLegacyChoicesResolveWithoutOpeningTheAppFirst() {
-        XCTAssertEqual(NotificationSound.resolve(stored: "chime"), .electronicChime)
-        XCTAssertEqual(NotificationSound.resolve(stored: "marimba"), .woodenDuet)
-        XCTAssertEqual(NotificationSound.resolve(stored: "tap"), .waterDrop)
+    func testRetiredLegacyChoicesResolveToDefaultWithoutOpeningTheAppFirst() {
+        for retired in ["electronic-chime", "wooden-duet", "water-drop", "chime", "marimba", "tap"] {
+            XCTAssertEqual(NotificationSound.resolve(stored: retired), .glassCelesta, retired)
+        }
     }
 
-    func testExactlyThreeApprovedChoicesRoundTrip() {
-        XCTAssertEqual(NotificationSound.allCases, [.woodenDuet, .waterDrop, .electronicChime])
+    func testAllTenApprovedChoicesRoundTrip() {
+        XCTAssertEqual(NotificationSound.allCases, [
+            .rhodesBloom,
+            .kotoDew,
+            .kalimbaSpark,
+            .synthwavePulse,
+            .bossaPluck,
+            .glassCelesta,
+            .chiptuneSpark,
+            .handpanZen,
+            .pizzicatoHop,
+            .futureBell,
+        ])
         for sound in NotificationSound.allCases {
             XCTAssertEqual(NotificationSound.resolve(stored: sound.rawValue), sound)
             XCTAssertEqual(sound.id, sound.rawValue)

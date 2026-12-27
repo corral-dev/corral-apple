@@ -12,7 +12,7 @@ struct MacSidebarFilters: View {
     @Binding var smartEnabled: Bool
     var smartCount: Int = 0
     private static let projectCandidateLimit = 24
-    private static let projectMaxRows = 2
+    private static let projectMaxRows = 1
 
     @State private var showProjects = false
     @State private var choices: [SessionProjectOption] = []
@@ -78,7 +78,8 @@ struct MacSidebarFilters: View {
 
     var body: some View {
         let activeRuntimes = SessionListFiltering.visibleRuntimes(hostRuntimes: hostRuntimes)
-        VStack(alignment: .leading, spacing: 6 * interfaceScale) {
+        let trayShape = Capsule(style: .continuous)
+        VStack(alignment: .leading, spacing: 7 * interfaceScale) {
             MacAdaptiveFilterScrollView(
                 dividerIndex: 1,
                 dividerGap: 2.5 * interfaceScale,
@@ -113,20 +114,22 @@ struct MacSidebarFilters: View {
                 }
                 if !activeRuntimes.isEmpty {
                     // HStack gives SwiftUI Divider its vertical-hairline orientation inside a custom Layout.
-                    HStack(spacing: 0) { Divider() }.interfaceFrame(width: 1, height: 16)
+                    HStack(spacing: 0) { Divider().opacity(0.45) }.interfaceFrame(width: 1, height: 14)
                 }
                 ForEach(activeRuntimes, id: \.self) { runtime in
-                    MacQuickFilterButton(selected: runtimes.contains(runtime), sidebar: true, flexibleWidth: true, labelWidth: 18) {
+                    let isSelected = runtimes.contains(runtime)
+                    MacQuickFilterButton(selected: isSelected, sidebar: true, flexibleWidth: true, labelWidth: 18) {
                         if let logo = Palette.runtimeLogoName(runtime.rawValue) {
                             Image(logo)
                                 .resizable()
                                 .renderingMode(.original)
                                 .scaledToFit()
-                                .interfaceFrame(width: 17, height: 17)
+                                .interfaceFrame(width: 15.5, height: 15.5)
+                                .opacity(isSelected ? 1 : 0.72)
                                 // All assistant logos ship as monochrome light/dark
                                 // pairs; the flipped scheme picks the contrasting
                                 // variant on the accent fill. No per-assistant cases.
-                                .environment(\.colorScheme, logoScheme(selected: runtimes.contains(runtime)))
+                                .environment(\.colorScheme, logoScheme(selected: isSelected))
                         }
                     } action: {
                         SessionListFiltering.toggle(runtime, all: .all, in: &runtimes)
@@ -135,6 +138,19 @@ struct MacSidebarFilters: View {
                     .help(Text(verbatim: Palette.runtimeDisplayName(runtime.rawValue)))
                     .accessibilityIdentifier("corral.filter.runtime." + runtime.rawValue)
                 }
+            }
+            .padding(3 * interfaceScale)
+            .background(
+                Palette.inkPrimary.opacity(colorScheme == .dark ? 0.065 : 0.04),
+                in: trayShape
+            )
+            .overlay {
+                trayShape
+                    .strokeBorder(
+                        Palette.inkPrimary.opacity(colorScheme == .dark ? 0.09 : 0.055),
+                        lineWidth: 0.5
+                    )
+                    .allowsHitTesting(false)
             }
             .accessibilityLabel(Text("sessions.filter.runtime"))
 

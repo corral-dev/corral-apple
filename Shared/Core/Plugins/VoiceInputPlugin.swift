@@ -13,6 +13,9 @@ enum VoiceInputPhase: Equatable, Sendable {
 /// Immutable snapshot emitted by a voice input plugin during dictation.
 struct VoiceInputSnapshot: Equatable, Sendable {
     var phase: VoiceInputPhase = .idle
+    /// True once local microphone capture is actually open and recording PCM audio
+    /// (independent of network `.connecting` vs `.listening`, since early audio is buffered).
+    var isCaptureReady: Bool = false
     var rmsLevel: Float = 0
     var committedText: String = ""
     var interimText: String = ""
@@ -66,11 +69,13 @@ protocol VoiceInputPlugin: AnyObject {
     func stopDictation()
     func cancelDictation()
     func warmUp()
+    func releaseStandby()
     func makeSettingsSheet() -> AnyView
 }
 
 extension VoiceInputPlugin {
     func warmUp() {}
+    func releaseStandby() {}
     func statusSummary(for locale: Locale) -> String { statusSummary }
 }
 

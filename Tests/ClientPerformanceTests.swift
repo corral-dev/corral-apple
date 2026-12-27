@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if os(macOS) && !SWIFT_PACKAGE
+import AppKit
+#endif
 import XCTest
 @testable import Corral
 
@@ -249,6 +252,48 @@ final class ClientPerformanceTests: XCTestCase {
         XCTAssertFalse(CocoSessionIsolation.isCocoCwd("/fixture/.local/state/corral/coco-backup"))
         XCTAssertFalse(CocoSessionIsolation.isCocoCwd("/fixture/workspace/Corral"))
     }
+
+    #if os(macOS) && !SWIFT_PACKAGE
+    func testMacMessageTextRendererReusesFontInstancesAcrossMessages() {
+        let bodyFont = NSFont.systemFont(ofSize: 13.5)
+        let fg = NSColor.labelColor
+        let samples = [
+            "Alpha 中文测试 *italic* 和 ***bold italic*** 以及 [a link](corral://link/1) 和 `code_中文` → ✅",
+            "Beta 内存优化 *italic* 和 ***bold italic*** 以及 [another link](corral://link/2) 和 `code_优化` → ✅",
+            "Gamma 性能验证 *italic* 和 ***bold italic*** 以及 [third link](corral://link/3) 和 `code_验证` → ✅"
+        ]
+
+        var fontIDsPerMessage: [Set<ObjectIdentifier>] = []
+        var engines: [MacSingleTextEngine] = []
+        for text in samples {
+            let parsed = ChatMarkdown.attributed(text)
+            let converted = MacMessageTextRenderer.convert(parsed, font: bodyFont, foreground: fg)
+            let engine = MacSingleTextEngine()
+            engine.setText(converted, font: bodyFont)
+            _ = engine.size(forProposalWidth: 420, font: bodyFont, hugWidth: false)
+
+            var ids: Set<ObjectIdentifier> = []
+            let full = NSRange(location: 0, length: engine.storage.length)
+            engine.storage.enumerateAttributes(in: full, options: []) { attrs, _, _ in
+                XCTAssertNil(attrs[NSAttributedString.Key("NSMarkdownSourcePosition")])
+                if let font = attrs[.font] as? NSFont {
+                    ids.insert(ObjectIdentifier(font))
+                }
+            }
+            XCTAssertFalse(ids.isEmpty)
+            fontIDsPerMessage.append(ids)
+            engines.append(engine)
+        }
+        withExtendedLifetime(engines) {}
+
+        // All three messages have the exact same style and script set (including
+        // CJK PingFang SC and Emoji fallbacks); every NSFont instance must be
+        // shared by pointer identity across conversions and NSTextStorage layout
+        // so UIFoundation does not allocate per-message ~368 KB glyph caches.
+        XCTAssertEqual(fontIDsPerMessage[0], fontIDsPerMessage[1])
+        XCTAssertEqual(fontIDsPerMessage[1], fontIDsPerMessage[2])
+    }
+    #endif
 }
 
 private final class PerfObservationCounter: @unchecked Sendable {

@@ -55,7 +55,8 @@ final class CocoMemoryStore {
         kind: CocoMemoryKind,
         pinned: Bool,
         content: String,
-        tags: [String] = []
+        tags: [String] = [],
+        expiresAt: Int64? = nil
     ) async -> Bool {
         guard let client, client.state == .ready else {
             errorMessage = String(localized: "error.not_connected")
@@ -73,6 +74,9 @@ final class CocoMemoryStore {
         ]
         if let id, !id.isEmpty {
             params["id"] = id
+        }
+        if let expiresAt {
+            params["expires_at"] = expiresAt
         }
         do {
             let response = try await client.call(
@@ -109,7 +113,8 @@ final class CocoMemoryStore {
             kind: record.kind,
             pinned: !record.pinned,
             content: record.content,
-            tags: record.tags
+            tags: record.tags,
+            expiresAt: record.expiresAt
         )
     }
 
@@ -141,13 +146,7 @@ final class CocoMemoryStore {
         }
     }
 
-    var groupedMemories: [(kind: CocoMemoryKind, items: [CocoMemoryRecord])] {
-        let grouped = Dictionary(grouping: memories, by: \.kind)
-        return CocoMemoryKind.allCases
-            .sorted { $0.displayOrder < $1.displayOrder }
-            .compactMap { kind in
-                guard let items = grouped[kind], !items.isEmpty else { return nil }
-                return (kind: kind, items: items)
-            }
+    var tieredSections: [CocoMemorySection] {
+        CocoMemoryPolicy.tieredSections(from: memories)
     }
 }

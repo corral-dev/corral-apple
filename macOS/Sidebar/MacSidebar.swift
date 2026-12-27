@@ -20,6 +20,8 @@ struct MacSidebar: View {
     @State var sectionExpansion = SessionSectionExpansion()
     @State var quickFilter: SessionQuickFilter = .all
     @AppStorage("sessions.smartlist.enabled") private var smartEnabled: Bool = true
+    @AppStorage(MacSessionHoverPreviewController.enabledPreferenceKey)
+    private var sessionHoverPreviewEnabled = MacSessionHoverPreviewController.defaultEnabled
     @State var smartListFeed: HostSmartListFeed?
     @State var runtimeFilter: Set<SessionRuntimeFilter> = []
     @State var projectFilter: Set<SessionProjectFilter> = []
@@ -30,7 +32,8 @@ struct MacSidebar: View {
     @State private var listWidthBox = MacSidebarListWidthBox()
     @State private var revealedPulseKey: String?
     @State private var revealedPulseSerial = 0
-    @State private var hoverPreview = MacSessionHoverPreviewController()
+    @State var hoverPreview = MacSessionHoverPreviewController()
+    @State var hoverFreeze = MacSidebarHoverFreezeState()
     @State private var pendingRevealSerial: Int?
     @State private var acknowledgedRevealSerial = 0
     @State private var revealGuardUntil: Date?
@@ -57,6 +60,7 @@ struct MacSidebar: View {
     final class OrderBox {
         var order = DesktopSidebarProjection.StableOrder()
         let smartOrder = SessionPresentation.SmartListStableOrder()
+        let hoverFreeze = SidebarHoverFreezeBuffer()
         let smartReveal = SessionPresentation.SmartListRevealTracker()
         let projection = DesktopSidebarProjection.Cache()
         var cachedStructureBuild: StructureBuild?
@@ -76,6 +80,18 @@ struct MacSidebar: View {
         var smartSections: [DesktopSidebarProjection.Section] = []
         var smartValidFrom: TimeInterval = 0
         var smartValidThrough: TimeInterval = 0
+        var filterInput: FilterInput?
+        var cachedFilteredSessions: [SessionSummary] = []
+    }
+
+    struct FilterInput: Equatable {
+        let hostID: String
+        let store: ObjectIdentifier
+        let windowRevision: UInt64
+        let metadataEpoch: UInt64
+        let quickFilter: SessionQuickFilter
+        let runtimes: Set<SessionRuntimeFilter>
+        let projects: Set<SessionProjectFilter>
     }
 
     private static let tracksSelectionDebugKeys: Bool = {
@@ -100,10 +116,34 @@ struct MacSidebar: View {
         return feed.listStore.filteredSessions
     }
     var filteredSessions: [SessionSummary] {
-        quickFilter.apply(sessions: searchScopedSessions, runtimes: runtimeFilter, projects: projectFilter)
+        if filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let store = feed.listStore
+            let input = FilterInput(
+                hostID: feed.host.hostID,
+                store: ObjectIdentifier(store),
+                windowRevision: store.windowRevision,
+                metadataEpoch: store.metadataEpoch,
+                quickFilter: quickFilter,
+                runtimes: runtimeFilter,
+                projects: projectFilter
+            )
+            if orderBox.filterInput == input {
+                return orderBox.cachedFilteredSessions
+            }
+            let result = quickFilter.apply(
+                sessions: sessions,
+                runtimes: runtimeFilter,
+                projects: projectFilter
+            )
+            orderBox.filterInput = input
+            orderBox.cachedFilteredSessions = result
+            return result
+        }
+        return quickFilter.apply(sessions: feed.listStore.filteredSessions, runtimes: runtimeFilter, projects: projectFilter)
     }
     func updateFilter(_ query: String) {
         filter = query
+        hoverFreeze.rebase()
         feed.listStore.searchQuery = query
         feed.scheduleRemoteSearch(query)
     }
@@ -153,11 +193,19 @@ struct MacSidebar: View {
                 await activeFeed.activate(appModel: appModel)
             }
             .onChange(of: smartEnabled) { _, enabled in
+                hoverFreeze.rebase()
                 if !enabled {
                     orderBox.smartOrder.reset()
                     orderBox.smartReveal.reset()
                 }
             }
+            .onChange(of: sessionHoverPreviewEnabled, initial: true) { _, enabled in
+                hoverPreview.setEnabled(enabled)
+            }
+            .onChange(of: quickFilter) { _, _ in hoverFreeze.rebase() }
+            .onChange(of: runtimeFilter) { _, _ in hoverFreeze.rebase() }
+            .onChange(of: projectFilter) { _, _ in hoverFreeze.rebase() }
+            .onChange(of: workspace.sidebarMutationRevision) { _, _ in hoverFreeze.rebase() }
             .task {
                   feed.listStore.refreshCalendar()
                 #if DEBUG
@@ -175,6 +223,14 @@ struct MacSidebar: View {
                   }
                   if ProcessInfo.processInfo.arguments.contains("-CorralInspectSidebarClickSwitch") {
                       await inspectSidebarClickSwitch()
+                      return
+                  }
+                  if ProcessInfo.processInfo.arguments.contains("-CorralInspectSidebarHoverAndDeadZone") {
+                      await inspectSidebarHoverFreezeAndDeadZones()
+                      return
+                  }
+                  if ProcessInfo.processInfo.arguments.contains("-CorralInspectHoverPreviewPreference") {
+                      await inspectHoverPreviewPreference()
                       return
                   }
                 await MacScrollbarInspection.runIfRequested()
@@ -240,6 +296,8 @@ struct MacSidebar: View {
                 selectedKeys.removeAll()
                 orderBox.smartOrder.reset()
                 orderBox.smartReveal.reset()
+                orderBox.hoverFreeze.reset()
+                hoverFreeze.rebase()
             }
             .background {
                 MacSidebarFocusBridge(
@@ -499,7 +557,7 @@ struct MacSidebar: View {
         .listStyle(.sidebar)
         .sessionListStructureAnimation(
             signature: structure,
-            context: structureAnimationContext
+            context: structureAnimationContext(for: sections)
         )
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width.rounded() }) { width in
             if abs(listWidthBox.width - width) >= 1 {
@@ -508,6 +566,8 @@ struct MacSidebar: View {
         }
         .onDisappear {
             hoverPreview.tearDown()
+            hoverFreeze.setHovering(false)
+            orderBox.hoverFreeze.reset()
             smartListFeed?.deactivate()
         }
         .onChange(of: visible) { _, _ in
@@ -522,6 +582,7 @@ struct MacSidebar: View {
                 rowHeight: MacSidebarSectionDockStack.baseRowHeight * interfaceScale
             )
         )
+        .background(MacSidebarHoverFreezeTracker(state: hoverFreeze))
         .overlay(alignment: .top) {
             MacSidebarTopDockOverlay(
                 feed: feed,
@@ -670,6 +731,7 @@ struct MacSidebar: View {
 
     private func locateCurrentSession() {
         guard let session = focusedSession else { return }
+        hoverFreeze.rebase()
         let key = session.key
         var needsLayoutTick = false
 
@@ -718,8 +780,8 @@ struct MacSidebar: View {
     /// Titles, previews, timestamps and attention update in place. Selection
     /// and disclosure state are owned outside the native list lifetime.
     enum StructureBuild: Equatable {
-        case date(Int)
-        case smart(Int)
+        case date(Int, UInt64)
+        case smart(Int, UInt64)
     }
 
     enum StructureEntry: Hashable {
@@ -727,10 +789,17 @@ struct MacSidebar: View {
         case session(String)
     }
 
+    private func currentStructureBuild() -> StructureBuild {
+        let freezeGen = orderBox.hoverFreeze.structureGeneration
+        return isSmartModeActive
+            ? .smart(orderBox.smartBuilds, freezeGen)
+            : .date(orderBox.projection.buildCount, freezeGen)
+    }
+
     private func listStructure(_ sections: [DesktopSidebarProjection.Section],
                                expanded: Set<String>? = nil) -> [StructureEntry] {
         let expandedIDs = expanded ?? self.expandedIDs(in: sections)
-        let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
+        let build = currentStructureBuild()
         if orderBox.cachedStructureBuild == build,
            orderBox.cachedStructureExpanded == expandedIDs {
             return orderBox.cachedStructure
@@ -758,10 +827,6 @@ struct MacSidebar: View {
     private func sessionRow(_ session: SessionSummary, split: DesktopGroup?) -> some View {
         let isRowSelected = selectedKeys.contains(session.key)
         let box = orderBox
-        let hoverItem = MacSessionHoverItem(
-            session: session,
-            interfaceScale: interfaceScale
-        )
         return MacSessionRow(
             session: session,
             splitHelp: split.map(splitHelp),
@@ -777,7 +842,17 @@ struct MacSidebar: View {
                 interfaceScale: interfaceScale
             ))
             .contentShape(.interaction, Rectangle())
-            .background(MacSessionRowHoverAnchor(item: hoverItem, controller: hoverPreview))
+            .background {
+                if sessionHoverPreviewEnabled {
+                    MacSessionRowHoverAnchor(
+                        item: MacSessionHoverItem(
+                            session: session,
+                            interfaceScale: interfaceScale
+                        ),
+                        controller: hoverPreview
+                    )
+                }
+            }
             // Opt in on the mounted cell, including the empty space within its content.
             .allowsWindowActivationEvents(true)
             .listRowInsets(.vertical, 0)
@@ -794,6 +869,10 @@ struct MacSidebar: View {
                 selectedState: {
                     guard box.liveVisibleKeys.contains(session.key) else { return nil }
                     return box.liveSelectedKeys.contains(session.key)
+                },
+                sessionKey: session.key,
+                onEnsureRowSelected: { key in
+                    openSessionFromSidebarClick(key, deliberate: true)
                 },
                 debugKey: Self.tracksSelectionDebugKeys ? session.key : nil))
             .tag(session.key)
@@ -846,6 +925,47 @@ struct MacSidebar: View {
     // MARK: - Selection and expansion
 
     var sidebarSections: [DesktopSidebarProjection.Section] {
+        // Bind synchronous enter/exit callbacks so entering hover locks the last
+        // rendered sections immediately and exiting without deferred diffs skips redraws.
+        let buffer = orderBox.hoverFreeze
+        if hoverFreeze.onHoverWillEnter == nil {
+            hoverFreeze.onHoverWillEnter = { [weak buffer] in
+                buffer?.anchorCurrentSnapshot()
+            }
+            hoverFreeze.hasDeferredStructuralUpdate = { [weak buffer] in
+                buffer?.hasDeferredStructuralUpdate ?? false
+            }
+            hoverFreeze.onHoverDidExitWithoutFlush = { [weak buffer] in
+                buffer?.clearFrozenWithoutFlush()
+            }
+        }
+        // Read flush/rebase generations so pointer exit and explicit user actions
+        // immediately re-evaluate and flush deferred structural updates.
+        let _ = hoverFreeze.exitFlushGeneration
+        let rebaseGen = hoverFreeze.rebaseGeneration
+        let isHovered = hoverFreeze.isPointerHoveringList
+        let live = liveSidebarSections
+        var byKey: [String: SessionSummary] = [:]
+        if isHovered || buffer.isFrozen {
+            byKey.reserveCapacity(sessions.count)
+            for s in sessions { byKey[s.key] = s }
+            for section in live {
+                for item in section.items where byKey[item.session.key] == nil {
+                    byKey[item.session.key] = item.session
+                }
+            }
+        }
+        return buffer.resolve(
+            liveSections: live,
+            liveSessionsByKey: byKey,
+            resolveKey: feed.listStore.resolvedKey,
+            isDeleted: feed.listStore.isDeleted,
+            isHovered: isHovered,
+            rebaseGeneration: rebaseGen
+        )
+    }
+
+    private var liveSidebarSections: [DesktopSidebarProjection.Section] {
         if isSmartModeActive {
             let store = feed.listStore
             let input = SmartInput(
@@ -973,20 +1093,14 @@ struct MacSidebar: View {
     }
 
     private func visibleKeys(in sections: [DesktopSidebarProjection.Section], expanded: Set<String>) -> Set<String> {
-        let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
+        let build = currentStructureBuild()
         if orderBox.cachedVisibleBuild == build,
            orderBox.cachedVisibleExpanded == expanded {
             return orderBox.cachedVisibleKeys
         }
-        let keys: Set<String>
-        if isSmartModeActive {
-            var set = Set<String>()
-            for section in sections where expanded.contains(section.id) {
-                set.formUnion(section.items.lazy.map(\.session.key))
-            }
-            keys = set
-        } else {
-            keys = orderBox.projection.visibleKeys(expanding: expanded)
+        var keys = Set<String>()
+        for section in sections where expanded.contains(section.id) {
+            keys.formUnion(section.items.lazy.map(\.session.key))
         }
         orderBox.cachedVisibleBuild = build
         orderBox.cachedVisibleExpanded = expanded
@@ -998,7 +1112,7 @@ struct MacSidebar: View {
         for sections: [DesktopSidebarProjection.Section],
         expanded: Set<String>
     ) -> [MacSidebarSectionDockBridge.SectionDescriptor] {
-        let build: StructureBuild = isSmartModeActive ? .smart(orderBox.smartBuilds) : .date(orderBox.projection.buildCount)
+        let build = currentStructureBuild()
         if orderBox.cachedDescriptorsBuild == build,
            orderBox.cachedDescriptorsExpanded == expanded {
             return orderBox.cachedDescriptors
@@ -1047,16 +1161,17 @@ struct MacSidebar: View {
                     workspace.navigation.host.inspectionEvents.append("native selection: \(keys.sorted()) focus=\(workspace.focusedKey ?? "nil")")
                 }
                 #endif
+                guard !NativeSidebarSelection.isReconcilingSelection else { return }
+                let userInitiated = NativeSidebarSelection.isUserInitiatedSidebarInteraction()
                 // A retired native outline can report its previous row index
-                // after a structural update. That is reconciliation, not input.
-                guard !NativeSidebarSelection.isReconcilingSelection,
-                      structure == listStructure(sidebarSections) else { return }
+                // after a structural update. Never discard an explicit user click.
+                guard userInitiated || structure == listStructure(sidebarSections) else { return }
                 if pendingRevealSerial != nil, keys != Set(workspace.navigation.host.revealKey.map { [$0] } ?? []) { return }
                 // Only pointer gestures inside the sidebar list or keyboard navigation
                 // while the sidebar list holds first responder may change selection or
                 // switch the active pane; AppKit structural diff callbacks while typing
                 // in the composer or receiving background snapshots must reconcile back.
-                guard NativeSidebarSelection.isUserInitiatedSidebarInteraction() else {
+                guard userInitiated else {
                     let reconciled = keepingCurrentSession([])
                     if selectedKeys != reconciled {
                         selectedKeys = reconciled
@@ -1077,25 +1192,35 @@ struct MacSidebar: View {
                 // or reducing a batch never navigates away from the open pane.
                 guard selectedKeys.count == 1, let key = selectedKeys.first,
                       NSEvent.modifierFlags.intersection([.command, .shift]).isEmpty else { return }
-                let deliberate = MacWorkspace.selectionCameFromPointer
-                onSelectCodingSession()
-                orderBox.pendingOpenSerial &+= 1
-                let serial = orderBox.pendingOpenSerial
-                if workspace.isWarmOpen(key, sessions: sessions) {
-                    workspace.open(key, sessions: sessions, takeKeys: deliberate)
-                } else {
-                    // Cold session: commit the sidebar highlight immediately on
-                    // this frame, then mount the new pane on the next runloop
-                    // turn; rapid clicks supersede obsolete cold mounts.
-                    let box = orderBox
-                    let currentSessions = sessions
-                    DispatchQueue.main.async {
-                        guard box.pendingOpenSerial == serial else { return }
-                        workspace.open(key, sessions: currentSessions, takeKeys: deliberate)
-                    }
-                }
+                openSessionFromSidebarClick(key, deliberate: MacWorkspace.selectionCameFromPointer)
             }
         )
+    }
+
+    private func openSessionFromSidebarClick(_ key: String, deliberate: Bool) {
+        let resolvedKey = feed.listStore.resolvedKey(key)
+        let targetKey = visibleKeys.contains(resolvedKey) ? resolvedKey : key
+        guard visibleKeys.contains(targetKey) else { return }
+        if selectedKeys != [targetKey] {
+            selectedKeys = [targetKey]
+            orderBox.liveSelectedKeys = [targetKey]
+        }
+        onSelectCodingSession()
+        orderBox.pendingOpenSerial &+= 1
+        let serial = orderBox.pendingOpenSerial
+        if workspace.isWarmOpen(targetKey, sessions: sessions) {
+            workspace.open(targetKey, sessions: sessions, takeKeys: deliberate)
+        } else {
+            // Cold session: commit the sidebar highlight immediately on
+            // this frame, then mount the new pane on the next runloop
+            // turn; rapid clicks supersede obsolete cold mounts.
+            let box = orderBox
+            let currentSessions = sessions
+            DispatchQueue.main.async {
+                guard box.pendingOpenSerial == serial else { return }
+                workspace.open(targetKey, sessions: currentSessions, takeKeys: deliberate)
+            }
+        }
     }
 
     func toggleSection(_ section: DesktopSidebarProjection.Section) {
@@ -1119,10 +1244,11 @@ struct MacSidebar: View {
         section.items
     }
 
-    private var structureAnimationContext: String {
+    private func structureAnimationContext(for sections: [DesktopSidebarProjection.Section]) -> String {
         let mode = isSmartModeActive ? "smart" : "date"
         let snapshot = isSmartModeActive && smartListFeed?.snapshot != nil ? "ready" : "pending"
-        return "\(feed.host.hostID)|\(mode)|\(snapshot)"
+        let branch = isFlatSoleOther(sections) ? "flat" : "sec"
+        return "\(feed.host.hostID)|\(mode)|\(snapshot)|\(branch)"
     }
 
     /// Stable ordered identities of visible sections and rows. Content-only

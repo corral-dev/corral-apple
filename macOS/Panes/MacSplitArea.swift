@@ -67,7 +67,7 @@ struct MacSplitArea: View {
             // A reserved pane draws before its session exists (owner request
             // 2026-11-07); it is promoted to the real key in the same slot.
             if MacWorkspace.PendingPane.isPending(key) { return true }
-            guard let session = store.session(for: key) else { return false }
+            guard let session = store.observedSession(for: key) else { return false }
             return sessions.insert(session.key).inserted
         }
     }
@@ -75,10 +75,10 @@ struct MacSplitArea: View {
     /// Only a canonical key whose session is not on screen may stay warm;
     /// an alias would mount a second host over the visible pane's surface.
     static func canRetain(_ key: String, visible: [String], store: SessionListStore) -> Bool {
-        guard !ProjectShell.isShellKey(key), let session = store.session(for: key), session.key == key else {
+        guard !ProjectShell.isShellKey(key), let session = store.observedSession(for: key), session.key == key else {
             return false
         }
-        return !visible.contains { store.session(for: $0)?.key == key }
+        return !visible.contains { store.observedSession(for: $0)?.key == key }
     }
 
     /// The window must hold the sidebar plus every pane at its minimum while
@@ -152,7 +152,7 @@ private struct MacRetainedPanes: View {
                     visible: visible,
                     showsDivider: showsDivider,
                     isShownPane: visible && workspace.isShownPane(key),
-                    session: feed.listStore.session(for: key),
+                    session: feed.listStore.observedSession(for: key),
                     pending: workspace.pendingPane(for: key),
                     autoFocusComposer: autoFocusKey == key,
                     entering: workspace.pendingEntrances.contains(key),
@@ -208,7 +208,7 @@ private struct MacRetainedPaneSlot: View, Equatable {
     var body: some View {
         HStack(spacing: 0) {
             Divider().frame(width: showsDivider ? 1 : 0)
-                .opacity(visible ? 1 : 0)
+                .opacity(visible ? 0.65 : 0)
             Group {
                 if let pending {
                     MacPendingPaneView(pending: pending)
@@ -448,7 +448,7 @@ private struct PaneSlot: ViewModifier {
         content
             .background {
                 Rectangle()
-                    .fill(Color(nsColor: .windowBackgroundColor))
+                    .fill(Palette.pageCanvas)
                     .shadow(color: .black.opacity(lifted ? 0.28 : 0), radius: 18, x: 0, y: 4)
                     .opacity(lifted ? 1 : 0)
                     .allowsHitTesting(false)

@@ -12,6 +12,8 @@ struct HostSettingsView: View {
     @State private var confirmUnpair = false
     @State private var fingerprint = ""
     @State private var copiedFingerprint = false
+    @State private var copiedVersion = false
+    @State private var copyVersionTask: Task<Void, Never>?
     @State private var customName = ""
     @State private var customNameSaved = ""
     @State private var didLoadCustomName = false
@@ -52,61 +54,20 @@ struct HostSettingsView: View {
             }
 
             Section {
-                if ProductFeatures.terminalPaneEnabled {
-                    Picker("mac.settings.new_session_view", selection: Binding(
-                        get: { SessionDetailModeStore.shared.defaultMode },
-                        set: { SessionDetailModeStore.shared.defaultMode = $0 }
-                    )) {
-                        ForEach(SessionDetailMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                NavigationLink {
+                    HostSessionBehaviorSettingsView(host: host)
+                } label: {
+                    LabeledContent {
+                        if ProductFeatures.terminalPaneEnabled {
+                            Text(SessionDetailModeStore.shared.defaultMode.title)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
                         }
+                    } label: {
+                        settingsRowLabel("settings.sessions", systemImage: "bubble.left.and.bubble.right")
                     }
                 }
 
-                Toggle(isOn: Bindable(appModel).showAgentActivity) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("settings.show_agent_activity")
-                        Text("settings.show_agent_activity.subtitle")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                Toggle(isOn: Bindable(appModel).autoCollapseCompletedTurns) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("settings.auto_collapse_turns")
-                        Text("settings.auto_collapse_turns.subtitle")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                Toggle(isOn: Binding(
-                    get: { appModel.hostCapabilities.cocoEnabled },
-                    set: { newValue in
-                        guard appModel.connectedHostID == host.hostID,
-                              let client = appModel.client else { return }
-                        Task {
-                            _ = try? await client.setCocoEnabled(newValue)
-                        }
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("settings.coco.toggle")
-                        Text("settings.coco.subtitle")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .disabled(appModel.connectedHostID != host.hostID || appModel.client == nil)
-            } header: {
-                sectionHeader("settings.sessions")
-            }
-
-            Section {
                 NavigationLink {
                     HostNotificationSettingsView(
                         host: host,
@@ -120,6 +81,12 @@ struct HostSettingsView: View {
                     } label: {
                         settingsRowLabel("settings.notifications", systemImage: "bell.badge")
                     }
+                }
+
+                NavigationLink {
+                    HostCustomRuntimesView(host: host)
+                } label: {
+                    settingsRowLabel("settings.runtimes", systemImage: "cpu")
                 }
 
                 if showsPluginsLink || VoiceInputPluginRegistry.shared.isAvailable {
@@ -147,7 +114,7 @@ struct HostSettingsView: View {
                 LabeledContent {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(connected ? Palette.accent : Color.secondary.opacity(0.45))
+                            .fill(connected ? Palette.attentionWorking : Color.secondary.opacity(0.45))
                             .frame(width: 7, height: 7)
                         Text(connected ? "settings.machine.status_connected" : "settings.machine.status_standby")
                             .font(.subheadline)
@@ -245,6 +212,30 @@ struct HostSettingsView: View {
                 Text("settings.machine.unpair_detail")
                     .font(.footnote)
             }
+
+            Section {
+                Button {
+                    copyAppVersion()
+                } label: {
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            Text(verbatim: Self.appVersionDisplay)
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Image(systemName: copiedVersion ? "checkmark" : "doc.on.doc")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(copiedVersion ? Palette.accent : Palette.inkTertiary)
+                        }
+                    } label: {
+                        Text("settings.version")
+                            .foregroundStyle(.primary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.app_version")
+            } header: {
+                sectionHeader("settings.about")
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Palette.pageCanvas)
@@ -261,12 +252,31 @@ struct HostSettingsView: View {
             saveCustomName()
         }
         .onDisappear {
+            copyVersionTask?.cancel()
             guard didLoadCustomName else { return }
             saveCustomName()
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             Task { await refreshNotificationStatus() }
+        }
+    }
+
+    private static var appVersionDisplay: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? short : "\(short) (\(build))"
+    }
+
+    private func copyAppVersion() {
+        UIPasteboard.general.string = "Corral \(Self.appVersionDisplay)"
+        HapticFeedback.shared.emit(.selection, scope: hapticScope)
+        copiedVersion = true
+        copyVersionTask?.cancel()
+        copyVersionTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copiedVersion = false
         }
     }
 
@@ -367,6 +377,77 @@ struct HostSettingsView: View {
     }
 }
 
+/// Progressive-disclosure 2nd-level Session & Chat behavior preferences.
+private struct HostSessionBehaviorSettingsView: View {
+    @Environment(AppModel.self) private var appModel
+    let host: HostInfo
+
+    var body: some View {
+        Form {
+            if ProductFeatures.terminalPaneEnabled {
+                Section {
+                    Picker("mac.settings.new_session_view", selection: Binding(
+                        get: { SessionDetailModeStore.shared.defaultMode },
+                        set: { SessionDetailModeStore.shared.defaultMode = $0 }
+                    )) {
+                        ForEach(SessionDetailMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                }
+            }
+
+            Section {
+                Toggle(isOn: Bindable(appModel).showAgentActivity) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("settings.show_agent_activity")
+                        Text("settings.show_agent_activity.subtitle")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Toggle(isOn: Bindable(appModel).autoCollapseCompletedTurns) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("settings.auto_collapse_turns")
+                        Text("settings.auto_collapse_turns.subtitle")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            Section {
+                Toggle(isOn: Binding(
+                    get: { appModel.hostCapabilities.cocoEnabled },
+                    set: { newValue in
+                        guard appModel.connectedHostID == host.hostID,
+                              let client = appModel.client else { return }
+                        Task {
+                            _ = try? await client.setCocoEnabled(newValue)
+                        }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("settings.coco.toggle")
+                        Text("settings.coco.subtitle")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(appModel.connectedHostID != host.hostID || appModel.client == nil)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Palette.pageCanvas)
+        .navigationTitle("settings.sessions")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 /// Progressive-disclosure 2nd-level Notification preferences & sound picker.
 private struct HostNotificationSettingsView: View {
     @Environment(AppModel.self) private var appModel
@@ -392,10 +473,10 @@ private struct HostNotificationSettingsView: View {
                 if let error = notificationPreferences.registrationError {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Palette.danger)
                         Text(verbatim: error)
                             .font(.footnote)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Palette.danger)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         Button("action.retry") {
@@ -495,7 +576,7 @@ private struct HostNotificationSettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "bell.slash.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Palette.attentionWaiting)
                         .font(.body)
                     Text("settings.notifications.denied")
                         .font(.subheadline)
@@ -603,13 +684,16 @@ struct SessionTextSizeSettingsView: View {
 
             VStack(spacing: Space.sm) {
                 scaleLabel
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.inkHeading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
+                    .background(Palette.pageCanvas, in: Capsule())
 
                 HStack(spacing: Space.md) {
                     Text("A")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Palette.inkSecondary)
                         .accessibilityHidden(true)
                     Slider(
                         value: Binding(
@@ -628,14 +712,34 @@ struct SessionTextSizeSettingsView: View {
                     .accessibilityLabel(Text("settings.session_text_size"))
                     .accessibilityValue(accessibilityScaleValue)
                     Text("A")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.secondary)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Palette.inkSecondary)
                         .accessibilityHidden(true)
                 }
+
+                // Discrete preset tick dots aligned under the slider track.
+                HStack(spacing: 0) {
+                    ForEach(Array(SessionTextSize.allCases.enumerated()), id: \.element.id) { index, preset in
+                        let isActive = SessionTextSize.nearest(to: activeScale) == preset
+                        let isDefault = preset == .default
+                        Circle()
+                            .fill(isActive ? Palette.accent : (isDefault ? Palette.inkSecondary : Palette.inkTertiary.opacity(0.45)))
+                            .frame(width: isActive ? 7 : (isDefault ? 5 : 4), height: isActive ? 7 : (isDefault ? 5 : 4))
+                        if index < SessionTextSize.allCases.count - 1 {
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.horizontal, 34)
+                .accessibilityHidden(true)
             }
             .padding(.horizontal, Space.base)
-            .padding(.vertical, Space.md)
-            .background(.bar)
+            .padding(.top, Space.md)
+            .padding(.bottom, Space.base)
+            .background(Palette.elevatedCanvas)
+            .overlay(alignment: .top) {
+                Divider().opacity(0.6)
+            }
         }
         .environment(\.sessionTextScale, activeScale)
         .navigationTitle("settings.session_text_size")

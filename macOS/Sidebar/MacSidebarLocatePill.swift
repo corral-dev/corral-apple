@@ -86,10 +86,17 @@ struct MacSidebarLocatePill: View {
                 Capsule()
                     .strokeBorder(
                         reduceTransparency
-                            ? Color(nsColor: .separatorColor).opacity(0.65)
-                            : Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08),
+                            ? AnyShapeStyle(Color(nsColor: .separatorColor).opacity(0.65))
+                            : AnyShapeStyle(LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.18), Color.white.opacity(0.07)]
+                                    : [Color.white.opacity(0.88), Palette.inkPrimary.opacity(0.09)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )),
                         lineWidth: 0.5
                     )
+                    .allowsHitTesting(false)
             }
             .shadow(
                 color: Color.black.opacity(colorScheme == .dark ? 0.34 : 0.12),

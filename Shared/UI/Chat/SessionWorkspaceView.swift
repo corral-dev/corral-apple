@@ -87,6 +87,8 @@ struct SessionWorkspaceSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Palette.pageCanvas)
             .navigationTitle("session.workspace.title")
             .inlineNavigationTitle()
             .toolbar {
@@ -95,11 +97,13 @@ struct SessionWorkspaceSheet: View {
                         Button(role: .close) {
                             dismiss()
                         }
+                        .tint(.primary)
                     } else {
                         Button("action.dismiss", systemImage: "xmark") {
                             dismiss()
                         }
                         .labelStyle(.iconOnly)
+                        .tint(.primary)
                     }
                 }
             }

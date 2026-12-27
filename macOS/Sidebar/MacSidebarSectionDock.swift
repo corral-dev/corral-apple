@@ -149,18 +149,19 @@ struct MacSidebarSectionHeaderContent: View {
     private var standardBody: some View {
         HStack(spacing: Space.sm * interfaceScale) {
             Text(verbatim: title)
-                .font(.system(size: 12 * interfaceScale, weight: .semibold))
+                .font(.system(size: 11 * interfaceScale, weight: .semibold))
+                .tracking(0.2)
                 .foregroundStyle(isHovered ? Palette.inkPrimary : Palette.inkSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             VStack(spacing: 0) {
                 Divider()
-                    .overlay(Color(nsColor: .separatorColor).opacity(0.65))
+                    .overlay(Color(nsColor: .separatorColor).opacity(0.24))
             }
             .frame(maxWidth: .infinity)
             trailingMeta(
-                countFont: .system(size: 11 * interfaceScale, weight: .regular).monospacedDigit(),
-                countColor: isHovered ? Palette.inkSecondary : Palette.inkTertiary
+                countFont: .system(size: 10.5 * interfaceScale, weight: .medium).monospacedDigit(),
+                countColor: isHovered ? Palette.inkPrimary : Palette.inkTertiary
             )
         }
         .frame(height: MacSidebarMetrics.sectionHeight * interfaceScale)
@@ -168,26 +169,23 @@ struct MacSidebarSectionHeaderContent: View {
     }
 
     private var smartBody: some View {
-        let barWidth: CGFloat = (isDocked ? 2.5 : 3) * interfaceScale
-        let barHeight: CGFloat = (isDocked ? 11 : 14) * interfaceScale
-        let titleSize: CGFloat = (isDocked ? 12 : 13.5) * interfaceScale
-        let titleWeight: Font.Weight = isDocked ? .semibold : .bold
-        let titleColor: Color = isDocked ? Palette.inkPrimary : Palette.inkHeading
+        let titleSize: CGFloat = (isDocked ? 11 : 11.5) * interfaceScale
+        let titleColor: Color = isDocked
+            ? (isHovered ? Palette.inkHeading : Palette.inkPrimary)
+            : (isHovered ? Palette.inkHeading : Palette.inkSecondary)
         let rowHeight: CGFloat = (isDocked ? MacSidebarMetrics.sectionHeight : MacSidebarMetrics.smartSectionHeight) * interfaceScale
 
-        return HStack(spacing: (isDocked ? 6 : 7) * interfaceScale) {
-            RoundedRectangle(cornerRadius: barWidth * 0.5, style: .continuous)
-                .fill(Palette.accent)
-                .frame(width: barWidth, height: barHeight)
+        return HStack(spacing: 6 * interfaceScale) {
             Text(verbatim: title)
-                .font(.system(size: titleSize, weight: titleWeight))
+                .font(.system(size: titleSize, weight: .semibold))
+                .tracking(0.15)
                 .foregroundStyle(titleColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 6 * interfaceScale)
             trailingMeta(
-                countFont: .system(size: (isDocked ? 11 : 11.5) * interfaceScale, weight: .medium).monospacedDigit(),
-                countColor: isDocked ? Palette.inkTertiary : Palette.inkSecondary
+                countFont: .system(size: 10.5 * interfaceScale, weight: .medium).monospacedDigit(),
+                countColor: Palette.inkSecondary
             )
         }
         .frame(height: rowHeight)
@@ -195,7 +193,7 @@ struct MacSidebarSectionHeaderContent: View {
     }
 
     private func trailingMeta(countFont: Font, countColor: Color) -> some View {
-        let dotSize: CGFloat = (isDocked ? 6.5 : 7) * interfaceScale
+        let dotSize: CGFloat = 6 * interfaceScale
         return HStack(spacing: 5 * interfaceScale) {
             if let statusMarker {
                 Circle()
@@ -232,9 +230,8 @@ private struct MacSidebarSectionTopSeparator: View {
             // The chevron can narrow the header's relative container too. The
             // outer list measurement excludes that change; keep 14/16 pt margins.
             Divider()
-                .overlay(Color(nsColor: .separatorColor).opacity(0.65))
+                .overlay(Color(nsColor: .separatorColor).opacity(0.24))
                 .frame(width: max(0, resolvedWidth - 14 - 16))
-                .padding(.top, 4 * interfaceScale)
                 .allowsHitTesting(false)
         }
     }
@@ -263,7 +260,10 @@ struct MacSidebarInlineSectionHeader: View {
     @State private var isChevronNarrowed = false
 
     var body: some View {
-        let trailingInset: CGFloat = (isChevronNarrowed || isHovered) ? 2 : 14
+        // Only drop the 14 pt trailing inset when AppKit actually narrows the
+        // container for a visible disclosure chevron — never on bare hover, or
+        // the trailing count capsule jumps 12 pt to the right edge under the pointer.
+        let trailingInset: CGFloat = isChevronNarrowed ? 2 : 14
         Button(action: action) {
             MacSidebarSectionHeaderContent(
                 title: title,
@@ -275,12 +275,12 @@ struct MacSidebarInlineSectionHeader: View {
                 statusMarker: statusMarker
             )
             // Native headers extend 14 pt beyond session content when no disclosure
-            // chevron is visible. Drop the extra inset whenever AppKit narrows the
-            // container for the chevron or the full header row is hovered.
+            // chevron is visible. Drop the extra inset only when AppKit narrows the
+            // container for the chevron. Every inline SmartList header keeps one
+            // invariant height (`MacSidebarMetrics.smartSectionHeight`) regardless
+            // of `showsTopSeparator` so section reordering never invalidates or
+            // overflows AppKit's cached group-row height.
             .padding(.trailing, trailingInset)
-            // Keep vertical padding inside the button hit/hover region so hovering
-            // near the top edge never drops out of hover state while the chevron is shown.
-            .padding(.vertical, showsTopSeparator ? 7 * interfaceScale : 0)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -342,7 +342,7 @@ struct MacSidebarSectionDockStack: View {
         if !sections.isEmpty {
             VStack(spacing: 0) {
                 if edge == .bottom {
-                    Divider().opacity(0.35)
+                    Divider().opacity(0.22)
                 }
                 ForEach(sections) { section in
                     DockRow(
@@ -356,10 +356,10 @@ struct MacSidebarSectionDockStack: View {
                     .accessibilityIdentifier("corral.sticky-section.\(edge == .top ? "top" : "bottom").\(section.id)")
                 }
                 if edge == .top {
-                    Divider().opacity(0.35)
+                    Divider().opacity(0.22)
                 }
             }
-            .background(.regularMaterial)
+            .background(.ultraThinMaterial)
         }
     }
 
@@ -480,12 +480,15 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
         private var recomputePending = false
         private var attachRetryCount = 0
         private var settledWork: DispatchWorkItem?
+        private var overlapRepairWork: DispatchWorkItem?
         private var indexedRowCount = -1
         private var headerRows: [Int] = []
+        private var lastHeaderHeightRepairKey = ""
 
         func invalidateRows() {
             indexedRowCount = -1
             headerRows.removeAll(keepingCapacity: true)
+            lastHeaderHeightRepairKey = ""
             state.sectionRowIndices = [:]
             state.sessionRowIndices = [:]
         }
@@ -540,6 +543,8 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self)
             settledWork?.cancel()
             settledWork = nil
+            overlapRepairWork?.cancel()
+            overlapRepairWork = nil
             invalidateRows()
             observedClip = nil
             observedOutline = nil
@@ -577,6 +582,102 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
             }
             settledWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+
+            // After the 280 ms structure spring settles, verify AppKit's outline
+            // did not strand a detached or overlapping NSTableRowView on top of
+            // an active row (macOS 26/27 animated List(.sidebar) glitch).
+            overlapRepairWork?.cancel()
+            let repair = DispatchWorkItem { [weak self] in
+                self?.repairSettledRowOverlapIfNeeded()
+            }
+            overlapRepairWork = repair
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40, execute: repair)
+        }
+
+        private func repairSettledRowOverlapIfNeeded() {
+            guard let outline = observedOutline, outline.window != nil else { return }
+            let rowCount = outline.numberOfRows
+            guard rowCount > 0 else { return }
+
+            var detachedRows: [NSTableRowView] = []
+            var activeFrames: [NSRect] = []
+            activeFrames.reserveCapacity(rowCount)
+            for subview in outline.subviews {
+                guard let rowView = subview as? NSTableRowView,
+                      !rowView.isHidden,
+                      rowView.alphaValue > 0.05 else { continue }
+                let rowIndex = outline.row(for: rowView)
+                if rowIndex < 0 {
+                    detachedRows.append(rowView)
+                } else {
+                    activeFrames.append(rowView.frame)
+                }
+            }
+
+            for orphan in detachedRows {
+                orphan.removeFromSuperview()
+            }
+
+            var hasOverlap = false
+            if activeFrames.count > 1 {
+                activeFrames.sort { $0.minY < $1.minY }
+                for idx in 1..<activeFrames.count {
+                    if activeFrames[idx - 1].maxY > activeFrames[idx].minY + 2 {
+                        hasOverlap = true
+                        break
+                    }
+                }
+            }
+
+            if hasOverlap || !detachedRows.isEmpty {
+                NSAnimationContext.beginGrouping()
+                NSAnimationContext.current.duration = 0
+                outline.noteHeightOfRows(withIndexesChanged: IndexSet(0..<rowCount))
+                outline.needsLayout = true
+                outline.layoutSubtreeIfNeeded()
+                NSAnimationContext.endGrouping()
+                invalidateRows()
+                recomputeNow()
+                return
+            }
+
+            repairStaleHeaderHeightsIfNeeded(in: outline)
+        }
+
+        private func expectedInlineHeaderHeight(for desc: SectionDescriptor) -> CGFloat {
+            let scale = max(0.5, rowHeight / MacSidebarMetrics.sectionHeight)
+            let base = desc.id.hasPrefix("smart-")
+                ? MacSidebarMetrics.smartSectionHeight
+                : MacSidebarMetrics.sectionHeight
+            return base * scale
+        }
+
+        private func repairStaleHeaderHeightsIfNeeded(in outline: NSOutlineView) {
+            guard !descriptors.isEmpty,
+                  headerRows.count == descriptors.count else { return }
+            let rowCount = outline.numberOfRows
+            var stale = IndexSet()
+            for (idx, desc) in descriptors.enumerated() {
+                let row = headerRows[idx]
+                guard row >= 0, row < rowCount,
+                      outline.rowView(atRow: row, makeIfNecessary: false) != nil else { continue }
+                let rect = outline.rect(ofRow: row)
+                guard rect.height > 0 else { continue }
+                let expected = expectedInlineHeaderHeight(for: desc)
+                if abs(rect.height - expected) > 1.5 {
+                    stale.insert(row)
+                }
+            }
+            guard !stale.isEmpty else { return }
+            let key = "\(rowCount)|\(Int(rowHeight.rounded()))|\(stale.map(String.init).joined(separator: ","))"
+            guard lastHeaderHeightRepairKey != key else { return }
+            lastHeaderHeightRepairKey = key
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.current.duration = 0
+            outline.noteHeightOfRows(withIndexesChanged: stale)
+            outline.needsLayout = true
+            outline.layoutSubtreeIfNeeded()
+            NSAnimationContext.endGrouping()
         }
 
         private func resolveSectionRows(in outline: NSOutlineView) -> [Int]? {
@@ -668,8 +769,15 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
             }
             var metrics: [DesktopSidebarSectionDock.SectionMetrics] = []
             metrics.reserveCapacity(descriptors.count)
+            var staleHeaderRows = IndexSet()
             for (idx, desc) in descriptors.enumerated() {
-                let rect = outline.rect(ofRow: headerRows[idx])
+                let row = headerRows[idx]
+                let rect = outline.rect(ofRow: row)
+                if rect.height > 0,
+                   outline.rowView(atRow: row, makeIfNecessary: false) != nil,
+                   abs(rect.height - expectedInlineHeaderHeight(for: desc)) > 1.5 {
+                    staleHeaderRows.insert(row)
+                }
                 metrics.append(.init(
                     id: desc.id,
                     isPinned: desc.isPinned,
@@ -677,6 +785,20 @@ struct MacSidebarSectionDockBridge: NSViewRepresentable {
                     minY: Double(rect.minY),
                     maxY: Double(rect.maxY)
                 ))
+            }
+            if !staleHeaderRows.isEmpty {
+                repairStaleHeaderHeightsIfNeeded(in: outline)
+                metrics.removeAll(keepingCapacity: true)
+                for (idx, desc) in descriptors.enumerated() {
+                    let rect = outline.rect(ofRow: headerRows[idx])
+                    metrics.append(.init(
+                        id: desc.id,
+                        isPinned: desc.isPinned,
+                        isToday: desc.isToday,
+                        minY: Double(rect.minY),
+                        maxY: Double(rect.maxY)
+                    ))
+                }
             }
             let sessionMap = state.sessionRowIndices
             if let pending = state.pendingScrollTarget, state.sectionRowIndices[pending] != nil {

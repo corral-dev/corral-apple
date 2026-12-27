@@ -177,6 +177,143 @@ struct SessionListLayoutInspection: View {
     }
 }
 
+/// Offline `#if DEBUG` fixture projecting a real `SessionListStore` over date
+/// sections (pinned, Today, Yesterday, weekday offsets 2...6, Earlier) and
+/// rendering production section headers and rows. Waiting rows appear as
+/// yellow markers inside Pinned/Today with no separate waiting section.
+struct SessionDateGroupsInspection: View {
+    @State private var store: SessionListStore = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 12))
+            ?? Date(timeIntervalSince1970: 1_792_000_000)
+        let store = SessionListStore(now: { now }, calendar: { calendar })
+        let start = calendar.startOfDay(for: now)
+
+        func mtime(daysAgo: Int) -> Double {
+            let day = calendar.date(byAdding: .day, value: -daysAgo, to: start) ?? start
+            let noon = calendar.date(byAdding: .hour, value: 12, to: day) ?? day
+            return noon.timeIntervalSince1970
+        }
+
+        func row(
+            _ key: String,
+            _ title: String,
+            _ mtime: Double,
+            runtime: String = "claude",
+            attention: AttentionKind = .none,
+            pinned: Bool = false,
+            marker: String? = nil
+        ) -> SessionSummary {
+            SessionSummary(
+                key: key,
+                runtime: runtime,
+                title: title,
+                cwd: "/fixture/Corral",
+                cwdDisplay: "Corral",
+                mtime: mtime,
+                attention: attention,
+                lastAgent: "Latest reply preview",
+                lastMessageRole: "assistant",
+                pinned: pinned,
+                marker: marker
+            )
+        }
+
+        let weekdayRows: [(Int, String)] = [
+            (2, "Two days ago"),
+            (3, "Three days ago"),
+            (4, "Four days ago"),
+            (5, "Five days ago"),
+            (6, "Six days ago"),
+        ]
+        let sessions: [SessionSummary] = [
+            row("claude:pinned-waiting", "Pinned waiting", mtime(daysAgo: 12),
+                attention: .waiting, pinned: true, marker: "waiting"),
+            row("claude:today-waiting", "Waiting today", now.timeIntervalSince1970 - 60,
+                attention: .waiting, marker: "waiting"),
+            row("codex:yesterday", "Yesterday session", mtime(daysAgo: 1), runtime: "codex"),
+        ] + weekdayRows.map { offset, title in
+            row("claude:day-\(offset)", title, mtime(daysAgo: offset))
+        } + [
+            row("pi:earlier", "Earlier session", mtime(daysAgo: 9), runtime: "pi"),
+        ]
+        store.updateSessions(sessions)
+        return store
+    }()
+    @State private var sectionExpansion = SessionSectionExpansion()
+
+    private func isExpanded(_ section: SessionListStore.Section) -> Bool {
+        sectionExpansion.isExpanded(
+            section.id,
+            hasActiveScope: false,
+            defaultExpanded: SessionListSectionContent.defaultExpanded(for: section)
+        )
+    }
+
+    private var projection: String {
+        store.sections.map { section in
+            "\(section.id)|\(SessionListSectionContent.sectionTitle(for: section))|\(section.sessions.count)"
+        }.joined(separator: ";")
+    }
+
+    var body: some View {
+        let sections = store.sections
+        NavigationStack {
+            List {
+                SessionListSectionContent.render(
+                    sections: sections,
+                    isExpanded: { isExpanded($0) },
+                    row: { session in
+                        SessionListItem(
+                            session: session,
+                            onPin: nil,
+                            onStop: {},
+                            onDelete: { _ in }
+                        )
+                        .accessibilityIdentifier("inspection.date_group.row.\(session.key)")
+                    },
+                    header: { section in
+                        SessionListSectionHeader(
+                            sectionID: section.id,
+                            title: SessionListSectionContent.sectionTitle(for: section),
+                            count: section.sessions.count.formatted(),
+                            isSmartSection: false,
+                            statusMarker: SessionPresentation.sectionHeaderStatusDot(
+                                in: section.sessions,
+                                surface: .inline(isExpanded: isExpanded(section))
+                            ),
+                            isExpanded: Binding(
+                                get: { isExpanded(section) },
+                                set: { next in
+                                    sectionExpansion.setExpanded(next, for: section.id, hasActiveScope: false)
+                                }
+                            )
+                        )
+                    }
+                )
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.top, Space.sm, for: .scrollContent)
+            .listSectionSpacing(Space.sm)
+            .environment(\.defaultMinListHeaderHeight, SessionListLayout.sectionHeaderHeight)
+            .accessibilityIdentifier("inspection.session_date_groups")
+            .navigationTitle("dev")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .background(Palette.pageCanvas.ignoresSafeArea())
+        .overlay(alignment: .topTrailing) {
+            Text(verbatim: "projection")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("inspection.date_groups.projection")
+                .accessibilityValue(projection)
+        }
+    }
+}
+
 /// Offline `#if DEBUG` fixture for a sole server-ordered Other section: renders
 /// flat session rows without any section header or collapsible disclosure.
 struct SmartOtherLayoutInspection: View {
@@ -740,15 +877,23 @@ struct CocoChatLayoutInspection: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(action: {}) {
-                        Image(systemName: "xmark")
+                    if #available(iOS 26.0, *) {
+                        Button(role: .close, action: {})
+                            .tint(.primary)
+                            .accessibilityLabel(Text("personal.close"))
+                    } else {
+                        Button(action: {}) {
+                            Image(systemName: "xmark")
+                        }
+                        .tint(.primary)
+                        .accessibilityLabel(Text("personal.close"))
                     }
-                    .accessibilityLabel(Text("personal.close"))
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button(action: {}) {
                         Image(systemName: "brain.head.profile")
                     }
+                    .tint(.primary)
                     .accessibilityLabel(Text("coco.memory.title"))
                 }
             }
@@ -789,6 +934,214 @@ struct CocoChatLayoutInspection: View {
             ]
             agent.seedForInspection(hostID: fixtureHost.hostID, store: store)
         }
+    }
+}
+
+/// Offline `#if DEBUG` fixture rendering production `NewSessionSheet` with
+/// realistic built-in + custom runtimes, recent projects, and Quick Start combos.
+struct NewSessionLayoutInspection: View {
+    private let fixtureHost = HostInfo(
+        hostID: "fixture-new-session-host",
+        name: "MacBook Pro",
+        publicKeyHex: String(repeating: "0", count: 64)
+    )
+
+    private var seed: NewSessionSheet.InspectionSeed {
+        let now = Date(timeIntervalSince1970: 1_798_015_740)
+        return NewSessionSheet.InspectionSeed(
+            runtimes: [
+                RuntimeEntry(id: "claude", name: "Claude", available: true),
+                RuntimeEntry(id: "codex", name: "Codex", available: true),
+                RuntimeEntry(id: "opencode", name: "OpenCode", available: true),
+                RuntimeEntry(id: "cursor", name: "Cursor", available: true),
+                RuntimeEntry(id: "pi", name: "Pi", available: true),
+                RuntimeEntry(id: "antigravity", name: "Antigravity", available: true),
+                RuntimeEntry(
+                    id: "ds",
+                    name: "DeepSeek Flash",
+                    available: true,
+                    baseRuntime: "pi",
+                    model: "deepseek-v4.1-flash",
+                    effort: "max",
+                    custom: true
+                ),
+            ],
+            projects: [
+                ProjectEntry(path: "/Projects/Corral", name: "Corral"),
+                ProjectEntry(path: "/Projects/SeshKit", name: "SeshKit"),
+                ProjectEntry(path: "/Projects/NeatWebApp", name: "NeatWebApp"),
+                ProjectEntry(path: "/Projects/Subswap", name: "Subswap"),
+                ProjectEntry(path: "/Projects/VoxLab", name: "VoxLab"),
+                ProjectEntry(path: "/Projects/SharedPlatform", name: "SharedPlatform"),
+            ],
+            selectedRuntime: "claude",
+            selectedProject: "/Projects/Corral",
+            recentCombos: [
+                RecentSessionCombo(
+                    runtimeID: "claude",
+                    runtimeName: "Claude",
+                    projectPath: "/Projects/Corral",
+                    projectName: "Corral",
+                    usedAt: now
+                ),
+                RecentSessionCombo(
+                    runtimeID: "codex",
+                    runtimeName: "Codex",
+                    projectPath: "/Projects/SeshKit",
+                    projectName: "SeshKit",
+                    usedAt: now.addingTimeInterval(-300)
+                ),
+                RecentSessionCombo(
+                    runtimeID: "antigravity",
+                    runtimeName: "Antigravity",
+                    projectPath: "/Projects/NeatWebApp",
+                    projectName: "NeatWebApp",
+                    usedAt: now.addingTimeInterval(-900)
+                ),
+                RecentSessionCombo(
+                    runtimeID: "pi",
+                    runtimeName: "Pi",
+                    projectPath: "/Projects/VoxLab",
+                    projectName: "VoxLab",
+                    usedAt: now.addingTimeInterval(-1800)
+                ),
+            ]
+        )
+    }
+
+    var body: some View {
+        NewSessionSheet(host: fixtureHost, inspectionSeed: seed) { _ in }
+    }
+}
+
+/// Offline `#if DEBUG` fixture mounting the production `SessionListView` inside
+/// a real `NavigationSplitView` so XCUITests exercise actual row taps on both
+/// compact iPhone (push to detail) and regular iPad (select + already-selected
+/// re-tap read acknowledgement).
+struct SessionListTapInspection: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var feed: HostSessionFeed
+    @State private var terminals = MobileTerminalSessions()
+    @State private var selection: SessionRoute?
+    @State private var preferredCompactColumn: NavigationSplitViewColumn = .sidebar
+    @State private var openCount = 0
+    @State private var acknowledgeCount = 0
+    @State private var lastAcknowledgedKey = ""
+
+    private let fixtureHost = HostInfo(
+        hostID: "fixture-tap-host",
+        name: "MacBook Pro",
+        publicKeyHex: String(repeating: "0", count: 64)
+    )
+
+    init() {
+        let host = HostInfo(
+            hostID: "fixture-tap-host",
+            name: "MacBook Pro",
+            publicKeyHex: String(repeating: "0", count: 64)
+        )
+        let now = Date().timeIntervalSince1970
+        let feed = HostSessionFeed(host: host)
+        feed.listStore.updateSessions([
+            SessionSummary(
+                key: "claude:tap-alpha",
+                runtime: "claude",
+                title: "Tap Alpha Session",
+                cwd: "/fixture/Corral",
+                cwdDisplay: "Corral",
+                mtime: now - 30,
+                attention: .unread,
+                lastAgent: "First session preview",
+                lastMessageRole: "assistant",
+                marker: "unread"
+            ),
+            SessionSummary(
+                key: "codex:tap-beta",
+                runtime: "codex",
+                title: "Tap Beta Session",
+                cwd: "/fixture/Corral",
+                cwdDisplay: "Corral",
+                mtime: now - 90,
+                attention: .unread,
+                lastAgent: "Second session preview",
+                lastMessageRole: "assistant",
+                marker: "unread"
+            ),
+        ])
+        _feed = State(initialValue: feed)
+    }
+
+    private var isCollapsed: Bool { horizontalSizeClass != .regular }
+
+    var body: some View {
+        NavigationSplitView(preferredCompactColumn: $preferredCompactColumn) {
+            SessionListView(
+                host: fixtureHost,
+                feed: feed,
+                split: SessionSplitContext(
+                    selection: Binding(
+                        get: { selection },
+                        set: { next in
+                            selection = next
+                            if let key = next?.key {
+                                openCount += 1
+                                feed.listStore.markReadLocally(key: key)
+                            }
+                        }
+                    ),
+                    open: { route, _ in
+                        selection = route
+                        openCount += 1
+                        feed.listStore.markReadLocally(key: route.key)
+                        preferredCompactColumn = .detail
+                    },
+                    acknowledgeRead: { key in
+                        acknowledgeCount += 1
+                        lastAcknowledgedKey = key
+                        feed.listStore.markReadLocally(key: key)
+                    },
+                    showSettings: {},
+                    showPairing: {},
+                    showQuotas: {},
+                    newSessionRequest: 0,
+                    isCollapsed: isCollapsed
+                ),
+                skipsBootstrap: true
+            )
+        } detail: {
+            VStack(spacing: 12) {
+                Text(isCollapsed ? "compact" : "regular")
+                    .accessibilityIdentifier("inspection.tap.layout_mode")
+                Text(selection?.key ?? "none")
+                    .accessibilityIdentifier("inspection.tap.selected_key")
+                Text("opens=\(openCount),acks=\(acknowledgeCount),lastAck=\(lastAcknowledgedKey)")
+                    .accessibilityIdentifier("inspection.tap.metrics")
+                if !isCollapsed, let key = selection?.key {
+                    Button("Mark Selected Unread") {
+                        if let existing = feed.listStore.session(for: key) {
+                            let updated = SessionSummary(
+                                key: existing.key,
+                                runtime: existing.runtime,
+                                title: existing.title,
+                                cwd: existing.cwd,
+                                cwdDisplay: existing.cwdDisplay,
+                                mtime: existing.mtime + 60,
+                                attention: .unread,
+                                lastAgent: existing.lastAgent,
+                                lastMessageRole: existing.lastMessageRole,
+                                marker: "unread"
+                            )
+                            feed.listStore.patchSession(updated)
+                        }
+                    }
+                    .accessibilityIdentifier("inspection.tap.mark_unread")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle(selection?.key ?? "Detail")
+        }
+        .navigationSplitViewStyle(.balanced)
+        .environment(terminals)
     }
 }
 #endif

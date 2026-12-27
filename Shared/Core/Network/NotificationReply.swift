@@ -86,16 +86,32 @@ struct NotificationOpenRequest: Equatable {
     /// while an uncached session resolves via `session.get`.
     let title: String?
     let runtime: String?
+    /// Optional deep-link view hint (`chat` or `terminal`).
+    let preferredView: CorralDeepLink.ViewMode?
+    /// Optional deep-link split-pane hint on macOS (`mode=split`).
+    let openInSplit: Bool
 
-    init(hostID: String, sessionKey: String, title: String? = nil, runtime: String? = nil) {
+    init(
+        hostID: String,
+        sessionKey: String,
+        title: String? = nil,
+        runtime: String? = nil,
+        preferredView: CorralDeepLink.ViewMode? = nil,
+        openInSplit: Bool = false
+    ) {
         self.hostID = hostID
         self.sessionKey = sessionKey
         self.title = title?.isEmpty == true ? nil : title
         self.runtime = runtime?.isEmpty == true ? nil : runtime
+        self.preferredView = preferredView
+        self.openInSplit = openInSplit
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.hostID == rhs.hostID && lhs.sessionKey == rhs.sessionKey
+        lhs.hostID == rhs.hostID
+            && lhs.sessionKey == rhs.sessionKey
+            && lhs.preferredView == rhs.preferredView
+            && lhs.openInSplit == rhs.openInSplit
     }
 }
 
@@ -110,14 +126,18 @@ struct PendingNotificationOpen {
         hostID: String,
         sessionKey: String,
         title: String? = nil,
-        runtime: String? = nil
+        runtime: String? = nil,
+        preferredView: CorralDeepLink.ViewMode? = nil,
+        openInSplit: Bool = false
     ) {
         guard !hostID.isEmpty, !sessionKey.isEmpty else { return }
         let next = NotificationOpenRequest(
             hostID: hostID,
             sessionKey: sessionKey,
             title: title,
-            runtime: runtime
+            runtime: runtime,
+            preferredView: preferredView,
+            openInSplit: openInSplit
         )
         if request != next {
             request = next
@@ -209,4 +229,6 @@ extension NotificationReply {
 extension Notification.Name {
     /// Posted on the main actor whenever a notification tap stores an open request.
     static let corralPendingNotificationOpen = Notification.Name("com.caozc.corral.pendingNotificationOpen")
+    /// Posted on the main actor when an in-app Markdown or terminal link targets `corral://`.
+    static let corralOpenURL = Notification.Name("com.caozc.corral.openURL")
 }

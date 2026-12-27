@@ -24,7 +24,7 @@ extension ConversationStore {
               (event.data["kind"] as? String)?.lowercased() == "stream" else { return false }
         // The frame may predate capture, follow capture on an older host, or
         // belong to another incarnation of the same stream ID. Re-fetch.
-        if snapshotRetryTask == nil { requestCatchUp(fullSnapshot: true) }
+        if !watchDriver.hasScheduledRetry { requestCatchUp(fullSnapshot: true) }
         return true
     }
 
@@ -86,7 +86,9 @@ extension ConversationStore {
         guard let client, !hasStopped else { return }
         let revision = lifecycleRevision
         // 本地 AsyncStream 订阅在重连时保留；只需重新向服务端登记 watch。
+        async let pendingRead: Void = flushPendingMarkRead()
         await pullSnapshot(client, resumeCursor: !fullSnapshot)
+        await pendingRead
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
         await flushPendingModelSwitchIfNeeded()
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
@@ -130,112 +132,123 @@ extension ConversationStore {
 
     func pullSnapshot(_ client: RemoteClient, resumeCursor: Bool = false) async {
         guard !hasStopped else { return }
-        snapshotRetryTask?.cancel()
-        snapshotRetryTask = nil
-        snapshotRevision &+= 1
-        let requestRevision = snapshotRevision
-        pendingSnapshotRevision = requestRevision
-        defer { releaseSnapshotWaiters(for: requestRevision) }
         let lifecycle = lifecycleRevision
-        var closedStreamEpoch = false
-        do {
-            var params: [String: Any] = ["key": sessionKey]
-            if resumeCursor, forkMessages == nil {
-                params["after_seq"] = newestSequence
-                params["generation"] = generation
-            }
-            let stateRevision = attentionRevision
-            let modelEvidenceRevision = modelStateRevision
-            let watch = try await client.call(
-                WireProtocol.mSessionWatch,
-                params: params,
-                as: SessionMessagesResponse.self,
-                onResponse: { [weak self] in
-                    guard let self, self.lifecycleRevision == lifecycle, !self.hasStopped else { return }
-                    guard self.snapshotRevision == requestRevision else {
-                        // The host may have built this older request later, and
-                        // its discarded baseline can contain newer stream text.
-                        if self.pendingSnapshotRevision == nil {
-                            self.requestCatchUp(fullSnapshot: true)
-                        } else {
-                            self.supersededSnapshotNeedsCatchUp = true
+        var forceFullOnRetry = false
+        await watchDriver.run(
+            isStillActive: { [weak self] in
+                guard let self else { return false }
+                return !self.hasStopped && self.lifecycleRevision == lifecycle
+            },
+            attempt: { [weak self] attempt in
+                guard let self else { return }
+                self.snapshotRevision &+= 1
+                let requestRevision = self.snapshotRevision
+                self.pendingSnapshotRevision = requestRevision
+                defer { self.releaseSnapshotWaiters(for: requestRevision) }
+                var closedStreamEpoch = false
+                var params: [String: Any] = ["key": self.sessionKey]
+                let effectiveResume = attempt == 0 ? resumeCursor : (resumeCursor && !forceFullOnRetry)
+                if effectiveResume, self.forkMessages == nil {
+                    params["after_seq"] = self.newestSequence
+                    params["generation"] = self.generation
+                }
+                let stateRevision = self.attentionRevision
+                let modelEvidenceRevision = self.modelStateRevision
+                do {
+                    let watch = try await client.call(
+                        WireProtocol.mSessionWatch,
+                        params: params,
+                        as: SessionMessagesResponse.self,
+                        onResponse: { [weak self] in
+                            guard let self, self.lifecycleRevision == lifecycle, !self.hasStopped else { return }
+                            guard self.snapshotRevision == requestRevision else {
+                                // The host may have built this older request later, and
+                                // its discarded baseline can contain newer stream text.
+                                if self.pendingSnapshotRevision == nil {
+                                    self.requestCatchUp(fullSnapshot: true)
+                                } else {
+                                    self.supersededSnapshotNeedsCatchUp = true
+                                }
+                                return
+                            }
+                            self.eventDelivery?.markSnapshotBoundary()
+                            closedStreamEpoch = true
                         }
-                        return
-                    }
-                    self.eventDelivery?.markSnapshotBoundary()
-                    closedStreamEpoch = true
-                }
-            )
+                    )
 #if DEBUG
-            await beforeSnapshotApplyForTesting?()
+                    await self.beforeSnapshotApplyForTesting?()
 #endif
-            try Task.checkCancellation()
-            guard !hasStopped, lifecycle == lifecycleRevision,
-                  requestRevision == snapshotRevision else { return }
-            if attentionRevision == stateRevision {
-                applyAuthoritativeHostState(
-                    live: watch.live,
-                    attention: watch.attention,
-                    marker: watch.marker
-                )
-            }
-            let applied = applySnapshot(
-                watch,
-                updateStaleStreams: closedStreamEpoch,
-                modelEvidenceRevisionAtRequest: modelEvidenceRevision
-            )
-            if closedStreamEpoch && !applied {
-                throw RemoteClient.ConnectionError.invalidResponse
-            }
-            // Prompt fetching can take another round trip; events need only wait
-            // for the watch baseline, not for that unrelated request.
-            releaseSnapshotWaiters(for: requestRevision)
-            snapshotRetryAttempt = 0
-            if isLoading {
-                isLoading = false
-            }
-            if loadError != nil {
-                loadError = nil
-            }
-            refreshSessionPrompts(client)
-            await loadPrompts()
-            guard !hasStopped, lifecycle == lifecycleRevision,
-                  requestRevision == snapshotRevision, !Task.isCancelled else { return }
-            persistTail()
-        } catch {
-            guard !hasStopped, lifecycle == lifecycleRevision,
-                  requestRevision == snapshotRevision, !Task.isCancelled else { return }
-            // Keep cached content visible. A failed decode after closing a
-            // stream epoch must also retry even when the cache is nonempty.
-            if visibleMessages.isEmpty || closedStreamEpoch {
-                if RemoteRecoveryPolicy.classify(error) == .retryable {
-                    if loadError != nil {
-                        loadError = nil
+                    try Task.checkCancellation()
+                    guard !self.hasStopped, self.lifecycleRevision == lifecycle,
+                          requestRevision == self.snapshotRevision else { return }
+                    if self.attentionRevision == stateRevision {
+                        self.applyAuthoritativeHostState(
+                            live: watch.live,
+                            attention: watch.attention,
+                            marker: watch.marker
+                        )
                     }
-                    if visibleMessages.isEmpty && !isLoading {
-                        isLoading = true
+                    let applied = self.applySnapshot(
+                        watch,
+                        updateStaleStreams: closedStreamEpoch,
+                        modelEvidenceRevisionAtRequest: modelEvidenceRevision
+                    )
+                    if closedStreamEpoch && !applied {
+                        forceFullOnRetry = true
+                        throw RemoteClient.ConnectionError.invalidResponse
                     }
-                    let delay = RemoteRecoveryPolicy.backoffDuration(attempt: snapshotRetryAttempt)
-                    snapshotRetryAttempt += 1
-                    snapshotRetryTask = Task { [weak self] in
-                        do { try await Task.sleep(for: delay) }
-                        catch { return }
-                        guard let self, !Task.isCancelled, !self.hasStopped,
-                              self.lifecycleRevision == lifecycle else { return }
-                        self.snapshotRetryTask = nil
-                        await self.pullSnapshot(client, resumeCursor: closedStreamEpoch ? false : resumeCursor)
+                    // Prompt fetching can take another round trip; events need only wait
+                    // for the watch baseline, not for that unrelated request.
+                    self.releaseSnapshotWaiters(for: requestRevision)
+                    if self.isLoading {
+                        self.isLoading = false
                     }
-                } else {
-                    if isLoading {
-                        isLoading = false
+                    if self.loadError != nil {
+                        self.loadError = nil
                     }
-                    let message = error.localizedDescription
-                    if loadError != message {
-                        loadError = message
+                    self.refreshSessionPrompts(client)
+                    await self.loadPrompts()
+                    guard !self.hasStopped, self.lifecycleRevision == lifecycle,
+                          requestRevision == self.snapshotRevision, !Task.isCancelled else { return }
+                    self.persistTail()
+                } catch {
+                    if closedStreamEpoch {
+                        forceFullOnRetry = true
+                    }
+                    guard !self.hasStopped, self.lifecycleRevision == lifecycle,
+                          requestRevision == self.snapshotRevision, !Task.isCancelled else {
+                        throw CancellationError()
+                    }
+                    throw error
+                }
+            },
+            onFailure: { [weak self] error, kind in
+                guard let self, !self.hasStopped, self.lifecycleRevision == lifecycle else { return }
+                switch kind {
+                case .retryable(_, willRetry: true):
+                    // Keep cached content visible while DurableWatchDriver retries silently
+                    // in the background; only empty views display a loading indicator.
+                    if self.visibleMessages.isEmpty {
+                        if self.loadError != nil {
+                            self.loadError = nil
+                        }
+                        if !self.isLoading {
+                            self.isLoading = true
+                        }
+                    }
+                case .retryable(_, willRetry: false), .terminal:
+                    if self.isLoading {
+                        self.isLoading = false
+                    }
+                    if self.visibleMessages.isEmpty {
+                        let message = error.localizedDescription
+                        if self.loadError != message {
+                            self.loadError = message
+                        }
                     }
                 }
             }
-        }
+        )
     }
 
     @discardableResult
@@ -335,9 +348,15 @@ extension ConversationStore {
                 } else {
                     nextObservedEffort = observedSessionReasoningLevel
                 }
-                if observedSessionModel != nextObservedModel { observedSessionModel = nextObservedModel }
-                if observedSessionReasoningLevel != nextObservedEffort {
-                    observedSessionReasoningLevel = nextObservedEffort
+                if !shouldIgnoreStalePostSwitchObservation(
+                    model: nextObservedModel,
+                    effort: nextObservedEffort
+                ) {
+                    if observedSessionModel != nextObservedModel { observedSessionModel = nextObservedModel }
+                    if observedSessionReasoningLevel != nextObservedEffort {
+                        observedSessionReasoningLevel = nextObservedEffort
+                    }
+                    reconcileDeferredSelectionWithObserved()
                 }
                 modelStateRevision &+= 1
                 if let incomingCatalog {

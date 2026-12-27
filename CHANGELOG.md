@@ -6,6 +6,22 @@ next version's section. A `Release: minor` or `Release: major` line requests a
 larger version step; `Release: hold <reason>` keeps the changes unreleased until
 the named acceptance is done.
 
+## Mac 1.2.0 (247) / iPhone 1.2.0 (294)
+
+### English
+
+- Open shared Corral session links directly on Mac and iPhone.
+- Create a custom runtime from New Session. Review plan results with diagrams and pause at checkpoints for decisions.
+- Smart List refreshes after reconnecting, and unread dots clear as you view a session. Coco shows which memories are kept on hand and which are recalled as needed.
+- Mac adds optional session previews on hover, reorganized settings and more consistent appearance switching. On iPhone, chat scrolls more smoothly and session taps are more reliable. Both platforms have new notification sounds and improved Markdown layout.
+
+### 简体中文
+
+- 在 Mac 和 iPhone 上可以直接打开分享的 Corral 会话链接。
+- 新建会话时可以添加自定义运行时。查看计划结果时可以看图表，在需要决定的步骤停下来确认。
+- 智能列表在重连后自动刷新，查看会话时会清除未读圆点。Coco 会标明哪些记忆常驻、哪些按需读取。
+- Mac 可选开启悬停预览，设置重新分组，切换外观时窗口配色更一致。iPhone 聊天滚动更流畅，点选会话更可靠。两端均新增通知音，并改进了 Markdown 排版。
+
 ## Mac 1.1.5 (245) / iPhone 1.1.5 (291)
 
 ### English

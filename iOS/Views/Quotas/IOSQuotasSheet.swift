@@ -44,6 +44,7 @@ struct IOSQuotasSheet: View {
                             }
                         }
                         .disabled(feed.isRefreshing)
+                        .tint(.primary)
                         .accessibilityLabel(Text("quotas.refresh"))
                     }
                     ToolbarItem(placement: .corralTrailing) {
@@ -51,11 +52,13 @@ struct IOSQuotasSheet: View {
                             Button(role: .close) {
                                 dismiss()
                             }
+                            .tint(.primary)
                             .accessibilityLabel(Text("action.dismiss"))
                         } else {
                             Button("action.done") {
                                 dismiss()
                             }
+                            .tint(.primary)
                         }
                     }
                 }

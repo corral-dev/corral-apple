@@ -21,6 +21,8 @@ struct MarkdownFileViewer: View {
     var onSystemPreview: ((URL) -> Void)? = nil
     var onOpenLocalLink: (([String], ChatFileLink) -> ChatFileLoader.MarkdownPresentation?)? = nil
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     @State private var localStack: [ChatFileLoader.MarkdownPresentation] = []
     @State private var localQuickLookURL: URL?
     #if os(iOS)
@@ -231,8 +233,7 @@ struct MarkdownFileViewer: View {
         }
         .padding(.horizontal, Space.base)
         .padding(.vertical, Space.md)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .modifier(FloatingCapsuleSurface(shape: Capsule(), reduceTransparency: reduceTransparency, colorScheme: colorScheme))
         .padding(Space.base)
     }
 }
@@ -262,6 +263,7 @@ private struct MarkdownFilePageView: View {
 
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.openURL) private var openURL
 
     @State private var viewMode: ViewMode = .rendered
@@ -296,11 +298,7 @@ private struct MarkdownFilePageView: View {
     }
 
     private static var surfaceHeaderBackground: Color {
-        #if canImport(UIKit)
-        Color(.tertiarySystemBackground)
-        #else
-        Color(.tertiarySystemGroupedBackground)
-        #endif
+        Palette.pageCanvas
     }
 
     var body: some View {
@@ -345,6 +343,7 @@ private struct MarkdownFilePageView: View {
                         )
                     }
                     .labelStyle(.iconOnly)
+                    .tint(.primary)
                 }
 
                 Menu {
@@ -381,6 +380,7 @@ private struct MarkdownFilePageView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                 }
+                .tint(.primary)
                 .accessibilityLabel(Text("action.more"))
             }
 
@@ -394,11 +394,13 @@ private struct MarkdownFilePageView: View {
                 Button(role: .close) {
                     onDismiss()
                 }
+                .tint(.primary)
             } else {
                 Button("action.dismiss", systemImage: "xmark") {
                     onDismiss()
                 }
                 .labelStyle(.iconOnly)
+                .tint(.primary)
             }
         }
     }
@@ -683,8 +685,7 @@ private struct MarkdownFilePageView: View {
         }
         .padding(.horizontal, Space.md)
         .padding(.vertical, Space.sm)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.1), radius: 8, y: 2)
+        .modifier(FloatingCapsuleSurface(shape: Capsule(), reduceTransparency: reduceTransparency, colorScheme: colorScheme))
     }
 
     // MARK: - Helpers

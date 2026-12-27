@@ -310,10 +310,39 @@ struct LocalEchoImagesView: View {
         #endif
     }
 
+    private final class DecodedEchoEntry: NSObject {
+        let image: PlatformImage
+        let isAnimated: Bool
+        init(image: PlatformImage, isAnimated: Bool) {
+            self.image = image
+            self.isAnimated = isAnimated
+        }
+    }
+
+    @MainActor
+    private static let echoDecodeCache: NSCache<NSData, DecodedEchoEntry> = {
+        let cache = NSCache<NSData, DecodedEchoEntry>()
+        cache.countLimit = 16
+        return cache
+    }()
+
+    @MainActor
+    private static func decodedEntry(for data: Data) -> DecodedEchoEntry? {
+        let key = data as NSData
+        if let hit = echoDecodeCache.object(forKey: key) {
+            return hit
+        }
+        guard let image = PlatformImage(data: data) else { return nil }
+        let entry = DecodedEchoEntry(image: image, isAnimated: AnimatedImageData.isAnimated(data))
+        echoDecodeCache.setObject(entry, forKey: key)
+        return entry
+    }
+
     @ViewBuilder
     private func tile(for data: Data, at index: Int) -> some View {
-        if let image = PlatformImage(data: data) {
-            let isAnimated = AnimatedImageData.isAnimated(data)
+        if let cached = Self.decodedEntry(for: data) {
+            let image = cached.image
+            let isAnimated = cached.isAnimated
             let tileSize = size(of: image)
             let rendered = Group {
                 if isAnimated {

@@ -199,6 +199,65 @@ final class CocoCoreTests: XCTestCase {
         XCTAssertNil(decoded.memories.first?.deletedAt)
     }
 
+    func testCocoMemoryTieredSectionsSeparatesCoreAndRecall() {
+        let profile = CocoMemoryRecord(
+            id: "user.name",
+            kind: .profile,
+            pinned: true,
+            content: "User's name is Max",
+            tags: [],
+            source: "user",
+            revision: 1,
+            createdAt: 1_000,
+            updatedAt: 1_000,
+            expiresAt: nil,
+            deletedAt: nil
+        )
+        let pref = CocoMemoryRecord(
+            id: "pref.style",
+            kind: .preference,
+            pinned: false,
+            content: "Keep replies concise",
+            tags: ["style"],
+            source: "sleep-consolidation",
+            revision: 1,
+            createdAt: 2_000,
+            updatedAt: 2_000,
+            expiresAt: nil,
+            deletedAt: nil
+        )
+        let tempFact = CocoMemoryRecord(
+            id: "trip.chengdu",
+            kind: .fact,
+            pinned: false,
+            content: "Trip to Chengdu next week",
+            tags: ["trip"],
+            source: "sleep-consolidation",
+            revision: 1,
+            createdAt: 3_000,
+            updatedAt: 3_000,
+            expiresAt: 1_900_000_000_000,
+            deletedAt: nil
+        )
+
+        let sections = CocoMemoryPolicy.tieredSections(from: [tempFact, pref, profile])
+        XCTAssertEqual(sections.map(\.tier), [.core, .recall])
+        XCTAssertEqual(sections[0].items.map(\.id), ["user.name"])
+        XCTAssertEqual(sections[1].items.map(\.id), ["pref.style", "trip.chengdu"])
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertNil(CocoMemoryPolicy.remainingTTL(for: nil, now: now))
+        XCTAssertNil(CocoMemoryPolicy.remainingTTL(for: Int64(now.timeIntervalSince1970 * 1000) - 1000, now: now))
+        XCTAssertEqual(
+            CocoMemoryPolicy.remainingTTL(for: Int64(now.timeIntervalSince1970 * 1000) + 3 * 86_400_000, now: now),
+            .days(3)
+        )
+        XCTAssertEqual(
+            CocoMemoryPolicy.remainingTTL(for: Int64(now.timeIntervalSince1970 * 1000) + 5 * 3_600_000, now: now),
+            .hours(5)
+        )
+    }
+
     func testCocoJobsDecoding() throws {
         let json = """
         {

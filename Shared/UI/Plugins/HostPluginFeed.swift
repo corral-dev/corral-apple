@@ -12,8 +12,11 @@ final class HostPluginFeed {
     var actionError: String?
 
     @ObservationIgnored private weak var appModel: AppModel?
+    @ObservationIgnored private var isActive = false
     @ObservationIgnored private var watchClient: RemoteClient?
+    @ObservationIgnored private var readyHandlerID: UUID?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private let watchDriver = DurableWatchDriver()
     @ObservationIgnored private var unwatchTask: Task<Void, Never>?
     @ObservationIgnored private var requestRevision = 0
 
@@ -42,6 +45,7 @@ final class HostPluginFeed {
 
     func activate(appModel: AppModel) async {
         self.appModel = appModel
+        isActive = true
         if currentSnapshot == nil {
             loadCacheIfNeeded()
         }
@@ -49,11 +53,11 @@ final class HostPluginFeed {
         if !appModel.isConnected(to: host) {
             await appModel.connect(to: host)
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, isActive else { return }
 
         await unwatchTask?.value
         unwatchTask = nil
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, isActive else { return }
 
         guard let client = appModel.client,
               appModel.connectedHostID == host.hostID else {
@@ -73,14 +77,20 @@ final class HostPluginFeed {
     }
 
     func deactivate() {
+        isActive = false
         requestRevision &+= 1
+        watchDriver.cancel()
         watchTask?.cancel()
         watchTask = nil
-        guard let client = watchClient, let appModel else {
-            watchClient = nil
+        let client = watchClient
+        watchClient = nil
+        if let readyHandlerID, let client {
+            client.removeReadyHandler(readyHandlerID)
+        }
+        readyHandlerID = nil
+        guard let client, let appModel else {
             return
         }
-        watchClient = nil
         unwatchTask = Task { [weak client, weak appModel] in
             guard let client, let appModel, appModel.client === client else { return }
             try? await client.pluginsUnwatch()
@@ -220,21 +230,36 @@ final class HostPluginFeed {
     private func initialWatch(client: RemoteClient, appModel: AppModel) async {
         requestRevision &+= 1
         let revision = requestRevision
-        do {
-            let snapshot = try await client.pluginsWatch()
-            guard !Task.isCancelled, revision == requestRevision,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
-            applySnapshot(snapshot)
-            actionError = nil
-        } catch {
-            guard !Task.isCancelled, revision == requestRevision,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
-            if currentSnapshot == nil {
-                state = .failed(error.localizedDescription)
+        let hostID = host.hostID
+        await watchDriver.run(
+            isStillActive: { [weak self] in
+                guard let self else { return false }
+                return self.isActive && self.requestRevision == revision
+                    && self.appModel?.client === client
+                    && self.appModel?.connectedHostID == hostID
+            },
+            attempt: { [weak self] _ in
+                let snapshot = try await client.pluginsWatch()
+                guard let self, !Task.isCancelled, self.isActive, revision == self.requestRevision,
+                      self.appModel?.client === client,
+                      self.appModel?.connectedHostID == hostID else { return }
+                self.applySnapshot(snapshot)
+                self.actionError = nil
+            },
+            onFailure: { [weak self] error, kind in
+                guard let self, self.isActive, revision == self.requestRevision,
+                      self.appModel?.client === client,
+                      self.appModel?.connectedHostID == hostID else { return }
+                switch kind {
+                case .retryable(_, willRetry: true):
+                    break
+                case .retryable(_, willRetry: false), .terminal:
+                    if self.currentSnapshot == nil {
+                        self.state = .failed(error.localizedDescription)
+                    }
+                }
             }
-        }
+        )
     }
 
     private struct PluginsEventEnvelope: Decodable {
@@ -243,6 +268,10 @@ final class HostPluginFeed {
 
     private func startWatching(client: RemoteClient, appModel: AppModel) {
         watchTask?.cancel()
+        if let readyHandlerID, let prevClient = watchClient {
+            prevClient.removeReadyHandler(readyHandlerID)
+        }
+        readyHandlerID = nil
         watchClient = client
         let events = client.subscribe(channel: WireProtocol.chPlugins)
         let hostID = host.hostID
@@ -252,12 +281,27 @@ final class HostPluginFeed {
                 guard let self, !Task.isCancelled,
                       self.appModel?.client === client,
                       self.appModel?.connectedHostID == hostID else { break }
+                if event.data["resync"] as? Bool == true {
+                    Task { @MainActor [weak self] in
+                        await self?.initialWatch(client: client, appModel: appModel)
+                    }
+                    continue
+                }
                 if let raw = event.rawEnvelopeData,
                    let envelope = try? JSONDecoder().decode(PluginsEventEnvelope.self, from: raw) {
                     self.applySnapshot(envelope.d)
                 } else if let snapshot = try? HostPluginsSnapshot.decode(from: event.data) {
                     self.applySnapshot(snapshot)
                 }
+            }
+        }
+
+        readyHandlerID = client.addReadyHandler { [weak self] in
+            guard let self, self.isActive, self.watchClient === client,
+                  self.appModel?.client === client,
+                  self.appModel?.connectedHostID == hostID else { return }
+            Task { @MainActor [weak self] in
+                await self?.initialWatch(client: client, appModel: appModel)
             }
         }
     }

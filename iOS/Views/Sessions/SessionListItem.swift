@@ -19,6 +19,8 @@ struct SessionListContextActions {
     var onHandoff: ((RuntimeEntry) -> Void)? = nil
     var onExport: (() -> Void)? = nil
     var onRestart: (() -> Void)? = nil
+    var hostID: String? = nil
+    var onCopyLink: (() -> Void)? = nil
     var onCopyCorralID: (() -> Void)? = nil
     var onCopyPath: (() -> Void)? = nil
 }
@@ -31,6 +33,7 @@ struct SessionListItem<Row: View>: View {
     let onStop: () -> Void
     let onDelete: (SessionSummary) -> Void
     var onOpen: (() -> Void)? = nil
+    var showsDisclosureChevron: Bool = true
     var contextActions: SessionListContextActions? = nil
     @ViewBuilder let row: () -> Row
 
@@ -69,6 +72,7 @@ struct SessionListItem<Row: View>: View {
                 if let contextActions {
                     SessionMenuItems(
                         session: session,
+                        hostID: contextActions.hostID,
                         runtimes: contextActions.runtimes,
                         runtimesLoaded: contextActions.runtimesLoaded,
                         runtimesLoading: contextActions.runtimesLoading,
@@ -86,6 +90,7 @@ struct SessionListItem<Row: View>: View {
                         onExport: contextActions.onExport,
                         onRestart: contextActions.onRestart,
                         onStop: onStop,
+                        onCopyLink: contextActions.onCopyLink,
                         onCopyCorralID: contextActions.onCopyCorralID,
                         onCopyPath: contextActions.onCopyPath,
                         onRequestDelete: { confirmation.wrappedValue = true },
@@ -143,22 +148,43 @@ struct SessionListItem<Row: View>: View {
     @ViewBuilder
     private var rowContent: some View {
         if let onOpen {
-            // Compact width (iPhone): drive selection + compact column atomically
-            // through SessionSplitView instead of NavigationLink(value:)'s racy
-            // UICollectionView selection sync inside NavigationSplitView.
-            Button(action: onOpen) {
-                HStack(spacing: Space.xs) {
-                    row()
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Color(.tertiaryLabel))
+            // Drive row activation directly through a native Button instead of
+            // NavigationLink(value:) + simultaneousGesture(TapGesture()).
+            // On iOS/iPadOS, attaching TapGesture to a List row swallows the
+            // inner Button/NavigationLink tap (rdar://FB16488816).
+            // - Compact (iPhone): default List button style gives full-cell
+            //   hit-testing and native press highlight.
+            // - Regular (iPad): `.buttonStyle(.plain)` keeps the Button's tap
+            //   independent of `List(selection:)` so both switching rows and
+            //   re-tapping an already-selected row fire `onOpen`, while the
+            //   outer `ForEach` `.tag(SessionRoute)` preserves selection
+            //   highlight and keyboard arrow navigation.
+            if showsDisclosureChevron {
+                Button(action: onOpen) {
+                    HStack(spacing: Space.xs) {
+                        row()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color(.tertiaryLabel))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .tint(.primary)
+            } else {
+                Button(action: onOpen) {
+                    row()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            .tint(.primary)
         } else {
             NavigationLink(value: SessionRoute(key: session.key)) {
                 row()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .tag(SessionRoute(key: session.key))
         }
@@ -180,6 +206,7 @@ extension SessionListItem where Row == SessionRowView {
         onStop: @escaping () -> Void,
         onDelete: @escaping (SessionSummary) -> Void,
         onOpen: (() -> Void)? = nil,
+        showsDisclosureChevron: Bool = true,
         contextActions: SessionListContextActions? = nil
     ) {
         self.init(
@@ -188,6 +215,7 @@ extension SessionListItem where Row == SessionRowView {
             onStop: onStop,
             onDelete: onDelete,
             onOpen: onOpen,
+            showsDisclosureChevron: showsDisclosureChevron,
             contextActions: contextActions
         ) {
             SessionRowView(session: session)

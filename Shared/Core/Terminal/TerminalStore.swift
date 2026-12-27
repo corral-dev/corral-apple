@@ -25,6 +25,8 @@ final class TerminalStore {
     private var eventTask: Task<Void, Never>?
     private var readyHandlerID: UUID?
     private var didWatch = false
+    private var isStopped = false
+    var watchDriver = DurableWatchDriver()
 
     init(sessionKey: String, client: RemoteClient?) {
         self.sessionKey = sessionKey
@@ -37,17 +39,22 @@ final class TerminalStore {
             loadError = String(localized: String.LocalizationValue("error.not_connected"))
             return
         }
-        isLoading = true
+        isStopped = false
+        isLoading = !hasFrame
         loadError = nil
 
         // 先订阅事件再发 watch，避免首帧/差分落在订阅前。
         ensureEventSubscription(client)
         registerReadyHandler(client)
         await pullWatch(client, force: !didWatch)
-        isLoading = false
+        if !watchDriver.hasScheduledRetry {
+            isLoading = false
+        }
     }
 
     func stop() async {
+        isStopped = true
+        watchDriver.cancel()
         if let readyHandlerID {
             client?.removeReadyHandler(readyHandlerID)
             self.readyHandlerID = nil
@@ -91,24 +98,44 @@ final class TerminalStore {
     }
 
     private func pullWatch(_ client: RemoteClient, force: Bool) async {
-        do {
-            let response = try await client.call(
-                WireProtocol.mScreenWatch,
-                params: ["key": sessionKey],
-                as: ScreenWatchResponse.self
-            )
-            didWatch = true
-            loadError = nil
-            if let frame = response.frame {
-                apply(frame)
-            } else if force, !hasFrame {
-                // 极端情况下仍无首帧：等后续事件；正常路径二次 watch 会拿到整帧 resync。
+        await watchDriver.run(
+            isStillActive: { [weak self] in
+                guard let self else { return false }
+                return !self.isStopped && self.client === client
+            },
+            attempt: { [weak self] _ in
+                guard let self else { return }
+                let response = try await client.call(
+                    WireProtocol.mScreenWatch,
+                    params: ["key": self.sessionKey],
+                    as: ScreenWatchResponse.self
+                )
+                guard !self.isStopped, self.client === client else { return }
+                self.didWatch = true
+                self.loadError = nil
+                self.isLoading = false
+                if let frame = response.frame {
+                    self.apply(frame)
+                } else if force, !self.hasFrame {
+                    // 极端情况下仍无首帧：等后续事件；正常路径二次 watch 会拿到整帧 resync。
+                }
+            },
+            onFailure: { [weak self] error, kind in
+                guard let self, !self.isStopped, self.client === client else { return }
+                switch kind {
+                case .retryable(_, willRetry: true):
+                    if !self.hasFrame {
+                        self.loadError = nil
+                        self.isLoading = true
+                    }
+                case .retryable(_, willRetry: false), .terminal:
+                    self.isLoading = false
+                    if !self.hasFrame {
+                        self.loadError = error.localizedDescription
+                    }
+                }
             }
-        } catch {
-            if !hasFrame {
-                loadError = error.localizedDescription
-            }
-        }
+        )
     }
 
     private func handle(_ event: RemoteEvent) async {

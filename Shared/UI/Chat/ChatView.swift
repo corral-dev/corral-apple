@@ -520,7 +520,8 @@ struct ChatView: View {
         // Only messages with explicit images need to re-render when a preview
         // arrives; mention-only messages observe mentionRevision so resolving a
         // real mentioned image upgrades only that row out of pure-AppKit mode.
-        var hasExplicit = false
+        var hasExplicit = text.contains("![") || text.contains("<img")
+            || (message.seq > 0 && imageLoader?.hasTrackedInlineImages(seq: message.seq) == true)
         var hasMention = false
         for ref in references {
             switch ref.kind {

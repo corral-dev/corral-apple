@@ -153,13 +153,17 @@ final class ChatScrollMomentumTests: XCTestCase {
         add(attachment)
     }
 
-    private func waitForScroll(_ condition: () -> Bool) async throws {
+    private func waitForScroll(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(2)
         while !condition(), clock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertTrue(condition(), "Timeline did not reach the requested position")
+        XCTAssertTrue(condition(), "Timeline did not reach the requested position", file: file, line: line)
     }
 
     private func timeline(in window: UIWindow) -> UIScrollView? {

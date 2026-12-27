@@ -5,7 +5,7 @@ import UIKit
 /// Every key gets the same visible cap; only the label treatment differs.
 enum TerminalKeyButton {
     static let fill: UIColor = .secondarySystemFill
-    static let backgroundInsets = NSDirectionalEdgeInsets(top: 4, leading: 1, bottom: 4, trailing: 1)
+    static let backgroundInsets = NSDirectionalEdgeInsets(top: 3, leading: 0.5, bottom: 3, trailing: 0.5)
 
     static func make(id: String, title: String? = nil, symbol: String? = nil,
                      label: String? = nil, font: UIFont = .systemFont(ofSize: 12, weight: .semibold)) -> UIButton {

@@ -113,6 +113,16 @@ struct MacSessionMenuItems: View {
             .disabled(!canMutate || workspace.isStopping(session.key))
         }
         Divider()
+        let sessionLink = CorralDeepLink.sessionURLString(
+            for: session,
+            hostID: appModel.selectedHost?.hostID
+        )
+        Button {
+            workspace.copySessionLink(sessionLink, key: session.key)
+        } label: {
+            Label("session.actions.copy_link", systemImage: "link")
+        }
+        .disabled(sessionLink.isEmpty)
         let corralID = session.resolvedCorralID
         Button {
             workspace.copyCorralID(corralID, key: session.key)

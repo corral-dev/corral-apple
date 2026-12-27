@@ -339,25 +339,43 @@ struct MacPromptsCard: View {
         .frame(width: effectiveWidth)
         .background {
             let shape = RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
-            shape.fill(onTerminal ? Color(nsColor: TerminalAppearance.background) : Palette.elevatedCanvas)
+            let surface: Color = onTerminal
+                ? Color(nsColor: TerminalAppearance.background)
+                : (colorScheme == .dark ? Palette.elevatedCanvas : Color.white)
+            shape.fill(surface)
                 .contentShape(shape)
                 .contextMenu { cardContextMenu(hasCopyablePrompts: canCopyAny) }
         }
         .overlay {
-            RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
-                .strokeBorder(
-                    resizingWidth
-                        ? Color.accentColor.opacity(0.45)
-                        : Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.08),
-                    lineWidth: resizingWidth ? 1 : 0.5
-                )
+            let shape = RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous)
+            Group {
+                if resizingWidth {
+                    shape.strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+                } else {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: colorScheme == .dark
+                                ? [Color.white.opacity(0.15), Color.white.opacity(0.06)]
+                                : [Color.white.opacity(0.90), Palette.inkPrimary.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.5
+                    )
+                }
+            }
+            .allowsHitTesting(false)
         }
         .overlay(alignment: .leading) {
             if onCommitWidth != nil {
                 leadingResizeHandle(hasCopyablePrompts: canCopyAny)
             }
         }
-        .shadow(color: .black.opacity(overContent ? 0.10 : 0.06), radius: 8, y: 3)
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? (overContent ? 0.34 : 0.24) : (overContent ? 0.09 : 0.055)),
+            radius: overContent ? 16 : 12,
+            y: overContent ? 6 : 4
+        )
         .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius * interfaceScale, style: .continuous))
         .onChange(of: wantsResizeCursor) { _, active in
             syncResizeCursor(active)

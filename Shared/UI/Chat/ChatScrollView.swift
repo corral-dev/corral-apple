@@ -132,12 +132,17 @@ struct ChatScrollView<Header: View, Content: View>: View {
 /// `progress` (0 = untouched, 1 = release-to-load) so the header button can
 /// render a filling ring without owning scroll geometry itself.
 private struct ChatPullToLoadEarlier: ViewModifier {
+    @MainActor
+    private final class PullRuntime {
+        var pull = ChatHistoryPullState()
+        var didPulse = false
+    }
+
     @Environment(\.interfaceScale) private var interfaceScale
     var load: (() async -> Bool)?
     @Binding var progress: Double?
     @State private var requested = false
-    @State private var pull = ChatHistoryPullState()
-    @State private var didPulse = false
+    @State private var runtime = PullRuntime()
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
@@ -146,27 +151,27 @@ private struct ChatPullToLoadEarlier: ViewModifier {
                     max(0, -(geometry.contentOffset.y + geometry.contentInsets.top))
                 } action: { _, distance in
                     guard load != nil, !requested else { return }
-                    pull.update(distance: Double(distance))
+                    runtime.pull.update(distance: Double(distance))
                     // Fast scrolling reports geometry every frame: only touch the
                     // owner's state when the ring value actually changes, or the
                     // whole conversation rebuilds per frame.
-                    let next = pull.progress
+                    let next = runtime.pull.progress
                     if progress != next { progress = next }
                     pulseIfArmed()
                 }
                 .onScrollPhaseChange { oldPhase, phase, context in
                     if phase == .interacting, oldPhase != .interacting {
-                        pull.begin()
-                        didPulse = false
+                        runtime.pull.begin()
+                        runtime.didPulse = false
                         let distance = max(0, -(context.geometry.contentOffset.y + context.geometry.contentInsets.top))
-                        pull.update(distance: Double(distance))
+                        runtime.pull.update(distance: Double(distance))
                         pulseIfArmed()
                     }
                     // Release precedes deceleration. Waiting for idle loses the
                     // armed state as the rubber band returns to zero.
                     if oldPhase == .interacting,
                        phase == .decelerating || phase == .idle {
-                        let shouldLoad = pull.release()
+                        let shouldLoad = runtime.pull.release()
                         if shouldLoad, load != nil, !requested { requested = true }
                         if progress != nil { progress = nil }
                     }
@@ -177,7 +182,7 @@ private struct ChatPullToLoadEarlier: ViewModifier {
                     requested = false
                 }
                 .onDisappear {
-                    pull.reset()
+                    runtime.pull.reset()
                     requested = false
                     if progress != nil { progress = nil }
                 }
@@ -187,8 +192,8 @@ private struct ChatPullToLoadEarlier: ViewModifier {
     }
 
     private func pulseIfArmed() {
-        guard pull.progress == 1, !didPulse else { return }
-        didPulse = true
+        guard runtime.pull.progress == 1, !runtime.didPulse else { return }
+        runtime.didPulse = true
         HapticFeedback.shared.emit(.committed)
     }
 }
@@ -208,31 +213,36 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
     #if os(macOS)
     @Environment(\.macConversationTextDocument) private var selectionDocument
     #endif
+    /// Non-observable mutable scroll runtime state: values that are never read
+    /// directly inside `body` must not live in `@State`, otherwise every scroll
+    /// frame invalidates `NativeChatScrollView` and re-diffs the scroll subtree.
+    @MainActor
+    private final class ScrollRuntime {
+        var hasContent = false
+        var overflows = false
+        var nearTop = false
+        var pastTop = false
+        var userHasScrolled = false
+        var topVisibleID: String?
+        var isAutoLoading = false
+        /// A fetch that brought nothing waits for the next scroll gesture, never per frame.
+        var autoLoadHeld = false
+        var jumpGeneration = 0
+        /// An explicit latest request (composer focus, send, jump button) arrived
+        /// while the reader's fling was still coasting. Coasting must not cancel it:
+        /// it lands again once the scroll comes to rest; a new drag withdraws it.
+        var latestPending = false
+        var lastReadAck = Date.distantPast
+        var lastPinnedLayout: ChatScrollState.PinnedLayout?
+    }
+
     @State private var position = ScrollPosition(idType: String.self)
     @State private var followsLatest = true
     @State private var isUserScrolling = false
-    @State private var isReadingScroll = false
-    /// Readable height between top and bottom scroll insets (`bounds - top - bottom`).
-    @State private var readableHeight: CGFloat = 0
-    @State private var contentHeight: CGFloat = 0
-    @State private var bottomInset: CGFloat = 0
-    @State private var distanceFromTop: CGFloat = 0
-    @State private var userHasScrolled = false
-    @State private var topVisibleID: String?
-    @State private var isAutoLoading = false
-    /// A fetch that brought nothing waits for the next scroll gesture, never per frame.
-    @State private var autoLoadHeld = false
     /// A message jump is settling; automatic earlier loading would shift its target.
     @State private var isJumping = false
-    @State private var jumpGeneration = 0
-    /// An explicit latest request (composer focus, send, jump button) arrived
-    /// while the reader's fling was still coasting. Coasting must not cancel it:
-    /// it lands again once the scroll comes to rest; a new drag withdraws it.
-    @State private var latestPending = false
-    /// Geometry fires every frame while scrolling: read acknowledgements are
-    /// throttled here (the phase change already acks the gesture start).
-    /// Without this each frame sent its own mark-read RPC.
-    @State private var lastReadAck = Date.distantPast
+    @State private var overflowsViewport = false
+    @State private var runtime = ScrollRuntime()
     #if os(iOS)
     @State private var reconcileToken = 0
     #endif
@@ -260,6 +270,8 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         #if os(macOS)
         // Messages pass under the window toolbar; a hard edge keeps the title legible.
         .scrollEdgeEffectStyle(.hard, for: .top)
+        #else
+        .modifier(IOSChatTopEdgeEffect())
         #endif
         .modifier(ChatPullToLoadEarlier(load: onPullToLoadEarlier, progress: pullProgress))
         .contentMargins(Space.base, for: .scrollContent)
@@ -291,35 +303,46 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         .defaultScrollAnchor(.top, for: .alignment)
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
             let next = ChatAutoLoadEarlierPolicy.topmostTimelineID(ids)
-            if topVisibleID != next { topVisibleID = next }
+            // While an earlier-page load is in flight and the reader is not actively
+            // scrolling, preserve the established pre-prepend top anchor so newly
+            // prepended rows laying out at edge .top cannot clobber it before the
+            // continuation restores the reading position.
+            if runtime.isAutoLoading, !isUserScrolling, runtime.topVisibleID != nil {
+                return
+            }
+            if runtime.topVisibleID != next { runtime.topVisibleID = next }
         }
         .onScrollPhaseChange { oldPhase, phase, context in
             let wasUserScrolling = isUserScrolling
             let scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
             if wasUserScrolling != scrolling { isUserScrolling = scrolling }
             // Tracking is only a touch, and animating can be an automatic jump.
-            let reading = phase == .interacting || phase == .decelerating
-            if isReadingScroll != reading { isReadingScroll = reading }
             if phase == .interacting {
                 acknowledgeRead()
-                lastReadAck = Date.now
+                runtime.lastReadAck = Date.now
+            } else if phase == .idle, oldPhase == .decelerating || oldPhase == .interacting,
+                      Date.now.timeIntervalSince(runtime.lastReadAck) > 1.5 {
+                runtime.lastReadAck = Date.now
+                acknowledgeRead()
             }
             if scrolling, !wasUserScrolling {
-                if !userHasScrolled { userHasScrolled = true }
-                if autoLoadHeld { autoLoadHeld = false }
+                runtime.userHasScrolled = true
+                runtime.autoLoadHeld = false
             }
             // A fresh drag is the reader's own choice and withdraws a pending request.
-            if latestPending, phase == .interacting, oldPhase != .interacting { latestPending = false }
+            if runtime.latestPending, phase == .interacting, oldPhase != .interacting {
+                runtime.latestPending = false
+            }
             // Idle alone must not clear the initial follow: at open the viewport
             // briefly reports top before the bottom anchor settles, and clearing
             // here would strand a long transcript at the oldest messages.
             // User-driven phases already cover drag + momentum end state.
-            if scrolling, !latestPending {
+            if scrolling, !runtime.latestPending {
                 let nearBottom = isNearBottom(context.geometry)
                 if followsLatest != nearBottom { followsLatest = nearBottom }
             }
-            if latestPending, !scrolling {
-                latestPending = false
+            if runtime.latestPending, !scrolling {
+                runtime.latestPending = false
                 showLatest()
             } else if phase == .idle, !isJumping, followsLatest {
                 let geometry = context.geometry
@@ -337,32 +360,62 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         }
         .onScrollGeometryChange(for: ChatScrollState.self) { geometry in
             let readable = Self.readableViewportHeight(geometry)
+            let contentH = geometry.contentSize.height
+            let hasContent = readable > 0 && contentH > 0
+            let overflows = ChatLatestFollowPolicy.shouldScrollToEdge(
+                contentHeight: contentH,
+                containerHeight: readable
+            )
             let residual = Self.bottomResidual(geometry)
             let topOffset = max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+            // While the user is actively dragging/flinging, avoid reporting continuous
+            // pixel coordinates so SwiftUI never fires per-frame geometry actions or
+            // rebuilds `NativeChatScrollView` at 120 Hz. Only discrete threshold flips
+            // (nearTop / nearBottom / pastTop / overflows) cross this boundary.
+            let pinnedLayout: ChatScrollState.PinnedLayout? = (followsLatest && !isUserScrolling && !isJumping && hasContent)
+                ? ChatScrollState.PinnedLayout(
+                    readableHeight: Int(readable.rounded()),
+                    contentHeight: Int(contentH.rounded()),
+                    bottomInset: Int(geometry.contentInsets.bottom.rounded())
+                )
+                : nil
             return ChatScrollState(
-                readableHeight: readable,
-                contentHeight: geometry.contentSize.height,
-                bottomInset: geometry.contentInsets.bottom,
+                hasContent: hasContent,
+                overflows: overflows,
                 nearBottom: residual <= 44,
-                distanceFromTop: topOffset
+                nearTop: hasContent && topOffset < readable,
+                pastTop: topOffset > 1,
+                pinnedLayout: pinnedLayout
             )
         } action: { _, state in
-            // Geometry fires every display frame during a fling: only promote
-            // values that actually moved, or every frame rebuilds this view and
-            // re-drives the pull-progress owner above it.
-            if abs(readableHeight - state.readableHeight) > 0.5 { readableHeight = state.readableHeight }
-            if abs(contentHeight - state.contentHeight) > 0.5 { contentHeight = state.contentHeight }
-            if abs(bottomInset - state.bottomInset) > 0.5 { bottomInset = state.bottomInset }
-            if abs(distanceFromTop - state.distanceFromTop) > 0.5 { distanceFromTop = state.distanceFromTop }
-            // A result arriving during this drag/momentum is read on its next move,
-            // throttled: the gesture start already acked above.
-            // The metadata store gates duplicates before any write or RPC.
-            if isReadingScroll, Date.now.timeIntervalSince(lastReadAck) > 1.5 {
-                lastReadAck = Date.now
-                acknowledgeRead()
+            runtime.hasContent = state.hasContent
+            runtime.overflows = state.overflows
+            runtime.nearTop = state.nearTop
+            runtime.pastTop = state.pastTop
+            if overflowsViewport != state.overflows {
+                overflowsViewport = state.overflows
             }
             // Resizing for the keyboard is not a request to stop following.
-            if isUserScrolling, !latestPending, followsLatest != state.nearBottom { followsLatest = state.nearBottom }
+            if isUserScrolling, !runtime.latestPending, followsLatest != state.nearBottom {
+                followsLatest = state.nearBottom
+            }
+            if let pinned = state.pinnedLayout {
+                let previous = runtime.lastPinnedLayout
+                runtime.lastPinnedLayout = pinned
+                #if os(macOS)
+                if previous?.contentHeight != pinned.contentHeight,
+                   followsLatest, !isUserScrolling, latestID != nil, pinned.contentHeight > 0 {
+                    showLatest()
+                }
+                #elseif os(iOS)
+                if previous != pinned,
+                   followsLatest, !isUserScrolling, !isJumping, pinned.contentHeight > 0 {
+                    showLatest()
+                }
+                #endif
+            } else {
+                runtime.lastPinnedLayout = nil
+            }
             loadEarlierIfReading()
         }
     }
@@ -370,7 +423,7 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
     var body: some View {
         measuredTimeline
         .onChange(of: onPullToLoadEarlier == nil) { _, isNil in
-            if !isNil { autoLoadHeld = false }
+            if !isNil { runtime.autoLoadHeld = false }
             loadEarlierIfReading()
         }
         .onChange(of: scrollToLatestRequest) { _, _ in
@@ -383,7 +436,7 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
             }
         }
         .onChange(of: latestID) { _, _ in
-            autoLoadHeld = false
+            runtime.autoLoadHeld = false
             // Later arrivals while still following stay pinned; history reading
             // (followsLatest == false) never steals position here. Load-earlier
             // prepends keep the same latestID so they never trigger this.
@@ -392,34 +445,6 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
             }
             loadEarlierIfReading()
         }
-        #if os(macOS)
-        .onChange(of: contentHeight) { _, newHeight in
-            // Replacing the loaded window (cached tail, then the host's newer
-            // window) leaves the lazy stack at an offset computed from
-            // estimated rows, with none realized there: the pane stays blank
-            // until the reader scrolls. Re-anchor once the real height lands.
-            guard followsLatest, !isUserScrolling, latestID != nil, newHeight > 0 else { return }
-            showLatest()
-        }
-        #endif
-        #if os(iOS)
-        .onChange(of: contentHeight) { _, newHeight in
-            // Re-pin on both growth and shrinkage (lazy row realization, compact
-            // tool-capsule collapse, cached-tail to watch-snapshot replacement, or
-            // question card dismissal) while following latest and not dragging.
-            guard followsLatest, !isUserScrolling, !isJumping, newHeight > 0 else { return }
-            showLatest()
-        }
-        .onChange(of: readableHeight) { oldHeight, newHeight in
-            // Safe-area, composer, and keyboard resizes follow latest accurately.
-            guard followsLatest, !isUserScrolling, !isJumping, newHeight > 0, oldHeight != newHeight else { return }
-            showLatest()
-        }
-        .onChange(of: bottomInset) { oldInset, newInset in
-            guard followsLatest, !isUserScrolling, !isJumping, oldInset != newInset else { return }
-            showLatest()
-        }
-        #endif
         .onChange(of: scrollToMessageID) { _, messageID in
             guard let messageID else { return }
             scrollToMessageID = nil
@@ -437,14 +462,14 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
     private func jump(to messageID: String) {
         followsLatest = false
         // A jump to a message is reading history, like the reader's own scroll.
-        userHasScrolled = true
+        runtime.userHasScrolled = true
         isJumping = true
-        jumpGeneration += 1
-        let generation = jumpGeneration
+        runtime.jumpGeneration += 1
+        let generation = runtime.jumpGeneration
         withoutAnimation { position.scrollTo(id: messageID, anchor: .top) }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(60))
-            guard generation == jumpGeneration else { return }
+            guard generation == runtime.jumpGeneration else { return }
             withoutAnimation { position.scrollTo(id: messageID, anchor: .top) }
             isJumping = false
             loadEarlierIfReading()
@@ -461,41 +486,42 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
     private func scrollToHistoryTop() {
         // UIKit delivered the status-bar intent. Let the same SwiftUI position
         // own its landing instead of also running UIKit's offset animation.
-        jumpGeneration += 1
+        runtime.jumpGeneration += 1
         isJumping = false
-        latestPending = false
+        runtime.latestPending = false
         followsLatest = false
-        userHasScrolled = true
-        autoLoadHeld = false
+        runtime.userHasScrolled = true
+        runtime.autoLoadHeld = false
+        runtime.topVisibleID = nil
         withoutAnimation { position.scrollTo(edge: .top) }
         loadEarlierIfReading()
     }
     #endif
 
     private func loadEarlierIfReading() {
-        guard let load = onPullToLoadEarlier, !isAutoLoading, !autoLoadHeld, !isJumping,
-              ChatAutoLoadEarlierPolicy.shouldLoad(
-                  contentHeight: contentHeight,
-                  containerHeight: readableHeight,
-                  distanceFromTop: distanceFromTop,
-                  userHasScrolled: userHasScrolled
-              ) else { return }
-        isAutoLoading = true
+        guard let load = onPullToLoadEarlier,
+              !runtime.isAutoLoading,
+              !runtime.autoLoadHeld,
+              !isJumping,
+              runtime.hasContent else { return }
+        let shouldLoad = !runtime.overflows || (runtime.userHasScrolled && runtime.nearTop)
+        guard shouldLoad else { return }
+        runtime.isAutoLoading = true
         #if os(macOS)
-        let anchor = followsLatest ? nil : topVisibleID
+        let anchor = followsLatest ? nil : runtime.topVisibleID
         #endif
         Task { @MainActor in
             let loaded = await load()
             #if os(iOS)
             // Use the last visible row before the prepend lays out. The reader
             // can reach a different row (or return to latest) during the fetch.
-            let anchor = followsLatest || isJumping ? nil : topVisibleID
+            let anchor = followsLatest || isJumping ? nil : runtime.topVisibleID
             #endif
             if loaded, let anchor {
                 withoutAnimation { position.scrollTo(id: anchor, anchor: .top) }
             }
-            if !loaded { autoLoadHeld = true }
-            isAutoLoading = false
+            if !loaded { runtime.autoLoadHeld = true }
+            runtime.isAutoLoading = false
         }
     }
 
@@ -522,10 +548,7 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         // overshoot when a zoom or window resize changes the same geometry.
         return .bottom
         #else
-        return ChatLatestFollowPolicy.shouldScrollToEdge(
-            contentHeight: contentHeight,
-            containerHeight: readableHeight
-        ) ? .bottom : .top
+        return overflowsViewport ? .bottom : .top
         #endif
     }
 
@@ -536,10 +559,10 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
     /// keyboard inset lands.
     private func requestLatest() {
         if isJumping {
-            jumpGeneration += 1
+            runtime.jumpGeneration += 1
             isJumping = false
         }
-        if isUserScrolling { latestPending = true }
+        if isUserScrolling { runtime.latestPending = true }
         showLatest()
     }
 
@@ -548,11 +571,8 @@ private struct NativeChatScrollView<Header: View, Content: View>: View {
         #if os(iOS)
         reconcileToken &+= 1
         #endif
-        guard ChatLatestFollowPolicy.shouldScrollToEdge(
-            contentHeight: contentHeight,
-            containerHeight: readableHeight
-        ) else {
-            if distanceFromTop > 1 {
+        guard runtime.overflows else {
+            if runtime.pastTop {
                 withoutAnimation { position.scrollTo(edge: .top) }
             }
             return
@@ -680,34 +700,81 @@ private struct CompatibleChatScrollView<Header: View, Content: View>: View {
     }
 }
 
-/// One geometry observer feeds container/content size plus the follow flag, so the
-/// ScrollView doesn't fan out into separate LazyPreference combiners per metric
-/// (2026-10-01真机 AttributeGraph realloc crash during DisplayList commit).
+/// One geometry observer feeds discrete viewport thresholds plus rest-time
+/// layout metrics, so continuous scrolling never fans out into per-frame SwiftUI
+/// updates (and avoids the 2026-10-01 AttributeGraph realloc crash).
 private struct ChatScrollState: Equatable {
-    var readableHeight: CGFloat
-    var contentHeight: CGFloat
-    var bottomInset: CGFloat
+    struct PinnedLayout: Equatable {
+        var readableHeight: Int
+        var contentHeight: Int
+        var bottomInset: Int
+    }
+
+    var hasContent: Bool
+    var overflows: Bool
     var nearBottom: Bool
-    var distanceFromTop: CGFloat
+    var nearTop: Bool
+    var pastTop: Bool
+    var pinnedLayout: PinnedLayout?
 }
 
 struct ChatJumpToLatestButton: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: "chevron.down")
                 .interfaceFont(.body.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Palette.inkPrimary)
                 .interfaceFrame(width: TouchTarget.minimum, height: TouchTarget.minimum)
                 .contentShape(Circle())
-                .background(.bar, in: Circle())
-                .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+                .modifier(FloatingCapsuleSurface(shape: Circle(), interactive: true, reduceTransparency: reduceTransparency, colorScheme: colorScheme))
         }
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel(Text("chat.jump_to_latest"))
         .interfacePadding(.trailing, Space.base)
         .interfacePadding(.bottom, Space.sm)
+    }
+}
+
+#if os(iOS)
+private struct IOSChatTopEdgeEffect: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectStyle(.hard, for: .top)
+        } else {
+            content
+        }
+    }
+}
+#endif
+
+/// Shared floating surface for transient notices, jump buttons, and terminal overlays:
+/// uses iOS/macOS 26 Liquid Glass when available with solid Reduce Transparency fallback.
+struct FloatingCapsuleSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var interactive: Bool = false
+    let reduceTransparency: Bool
+    let colorScheme: ColorScheme
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(Palette.elevatedCanvas, in: shape)
+                .overlay(shape.strokeBorder(Palette.inkPrimary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.5))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.08), radius: 6, y: 2)
+        } else if #available(iOS 26.0, macOS 26.0, *) {
+            content
+                .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            content
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(Palette.inkPrimary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.5))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.10), radius: 8, y: 2)
+        }
     }
 }

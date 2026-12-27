@@ -6,9 +6,10 @@ import SwiftUI
 @MainActor
 @Observable
 final class MacPaneLifetime {
-    /// Non-observed for chat panes so hiding/revealing a warm surface never
-    /// invalidates its nested SwiftUI view graph or marks `deferredLayout`.
-    @ObservationIgnored private(set) var isPresented = false
+    /// Observed only by the pane's tiny visible-read observer so a warm cached
+    /// pane returning to screen reevaluates unread; the conversation surface
+    /// itself stays isolated from presentation changes.
+    private(set) var isPresented = false
     /// Observed only by `MacTerminalPaneSlot` when a pane has actually visited
     /// terminal mode; chat-only panes never write or observe it.
     private(set) var terminalIsPresented = false
@@ -25,6 +26,7 @@ final class MacPaneLifetime {
     @ObservationIgnored private var lease = 0
 
     func bind(_ store: ConversationStore) { self.store = store }
+    var boundStore: ConversationStore? { store }
 
     /// Terminals are not part of a pane's lifetime: they live in
     /// `MacTerminalSessions` and keep their stream while the pane sleeps.
@@ -81,6 +83,48 @@ extension EnvironmentValues {
     var macPaneLifetime: MacPaneLifetime? {
         get { self[MacPaneLifetimeKey.self] }
         set { self[MacPaneLifetimeKey.self] = newValue }
+    }
+}
+
+/// Inputs that make a mounted pane reevaluate its visible-read acknowledgement.
+/// `isPresented` is observed so a cached pane re-presented on screen reevaluates
+/// unread even when its session key, store identity and `mtime` are unchanged.
+struct MacVisiblePaneReadTrigger: Equatable {
+    let isPresented: Bool
+    let isKeyWindow: Bool
+    let isUnread: Bool
+    let mtime: Double
+    let storeID: ObjectIdentifier?
+    let isConnected: Bool
+
+    var isVisiblyActive: Bool {
+        SessionPresentation.VisibleReadPolicy.isMacPaneVisible(
+            isPanePresented: isPresented,
+            isWindowKey: isKeyWindow
+        )
+    }
+}
+
+/// Per-pane acknowledgement memory: changing key-window, connection or store
+/// inputs does not repeat the host read for the same unread activity, while a
+/// new activity time (or unread returning after being read) does.
+struct MacPaneReadAcknowledgementState {
+    private var acknowledgedMtime: Double?
+    private var hasAcknowledged = false
+
+    mutating func reset() {
+        acknowledgedMtime = nil
+        hasAcknowledged = false
+    }
+
+    mutating func markAcknowledged(_ trigger: MacVisiblePaneReadTrigger) {
+        acknowledgedMtime = trigger.mtime
+        hasAcknowledged = true
+    }
+
+    func needsAcknowledgement(_ trigger: MacVisiblePaneReadTrigger) -> Bool {
+        guard trigger.isVisiblyActive, trigger.isUnread else { return false }
+        return !hasAcknowledged || acknowledgedMtime != trigger.mtime
     }
 }
 
@@ -250,6 +294,25 @@ class MacPaneHostingView: NSHostingView<AnyView>, MacSessionContextMenuProviding
     private var deferredLayout = false
     var sessionContextMenu: (() -> NSMenu?)?
 
+    required init(rootView: AnyView) {
+        super.init(rootView: rootView)
+        configurePaneHost()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    private func configurePaneHost() {
+        // Nested pane/chat hosts sit inside `NavigationSplitView`'s detail safe
+        // area already; clearing AppKit safe-area inheritance prevents double
+        // sidebar/titlebar insets while preserving inner SwiftUI `.safeAreaInset`
+        // (such as `ChatScreen`'s bottom composer).
+        safeAreaRegions = []
+        clipsToBounds = true
+    }
+
     func makeSessionContextMenu() -> NSMenu? { sessionContextMenu?() }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -264,7 +327,7 @@ class MacPaneHostingView: NSHostingView<AnyView>, MacSessionContextMenuProviding
     }
 
     override func layout() {
-        if isHidden {
+        if isHidden || isHiddenOrHasHiddenAncestor {
             deferredLayout = true
             return
         }
@@ -277,6 +340,14 @@ class MacPaneHostingView: NSHostingView<AnyView>, MacSessionContextMenuProviding
                 deferredLayout = false
                 needsLayout = true
             }
+        }
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if deferredLayout {
+            deferredLayout = false
+            needsLayout = true
         }
     }
 }
@@ -353,6 +424,10 @@ struct MacPaneSurface: NSViewRepresentable {
         }
 
         override func layout() {
+            if let entry = self.entry, entry.view.superview === self,
+               bounds.width > 1, bounds.height > 1, entry.view.frame != bounds {
+                entry.view.frame = bounds
+            }
             super.layout()
             // Synchronous: click-to-focus reads paneFrames on the click event,
             // and a deferred write is always one layout behind during resizes.
@@ -381,12 +456,14 @@ struct MacPaneSurface: NSViewRepresentable {
             ? entry.view.bounds.size
             : (estimatedSize.width > 1 && estimatedSize.height > 1 ? estimatedSize : entry.view.bounds.size)
         let mount = Mount(frame: NSRect(origin: .zero, size: initialSize))
+        mount.clipsToBounds = true
         mount.workspace = workspace
         mount.entry = entry
         mount.key = session.key
-        // Never attach a width-tracking native text network to a zero frame.
-        if entry.view.bounds.size.width <= 1, initialSize.width > 1 {
-            entry.view.frame = NSRect(origin: .zero, size: initialSize)
+        // Always align the retained hosting view to the mount's local bounds so
+        // warm re-mounts never inherit a stale origin or oversized frame.
+        if initialSize.width > 1, initialSize.height > 1 {
+            entry.view.frame = mount.bounds
         }
         entry.view.removeFromSuperview()
         mount.addSubview(entry.view)
@@ -404,13 +481,18 @@ struct MacPaneSurface: NSViewRepresentable {
             (mount as? Mount)?.entry = coordinator.entry
             coordinator.entry.view.frame = mount.bounds
             mount.addSubview(coordinator.entry.view)
+        } else if mount.bounds.width > 1, mount.bounds.height > 1,
+                  coordinator.entry.view.superview === mount,
+                  coordinator.entry.view.frame != mount.bounds {
+            coordinator.entry.view.frame = mount.bounds
         }
         update(coordinator)
         if !isPresented { workspace.paneFrames[session.key] = nil }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
-        guard let width = proposal.width, let height = proposal.height else { return nil }
+        guard let width = proposal.width, let height = proposal.height,
+              width.isFinite, height.isFinite else { return nil }
         return CGSize(width: width, height: height)
     }
 

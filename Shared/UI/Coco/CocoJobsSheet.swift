@@ -67,11 +67,18 @@ struct CocoJobsSheet: View {
         #else
         NavigationStack {
             contentBody
+                .background(Palette.pageCanvas)
                 .navigationTitle("coco.jobs.title")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("action.done") { dismiss() }
+                    ToolbarItem(placement: .corralTrailing) {
+                        if #available(iOS 26.0, *) {
+                            Button(role: .close) { dismiss() }
+                                .tint(.primary)
+                        } else {
+                            Button("action.done") { dismiss() }
+                                .tint(.primary)
+                        }
                     }
                 }
         }
@@ -90,6 +97,7 @@ struct CocoJobsSheet: View {
                 description: Text("coco.jobs.empty.body")
             )
         } else {
+            #if os(macOS)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if !store.activeJobs.isEmpty {
@@ -101,6 +109,40 @@ struct CocoJobsSheet: View {
                 }
                 .padding(16)
             }
+            #else
+            List {
+                if !store.activeJobs.isEmpty {
+                    Section {
+                        ForEach(store.activeJobs) { job in
+                            jobRow(job)
+                                .listRowBackground(Palette.elevatedCanvas)
+                        }
+                    } header: {
+                        Text("coco.jobs.section.active")
+                            .font(.footnote.weight(.medium))
+                            .textCase(nil)
+                    }
+                }
+                if !store.recentJobs.isEmpty {
+                    Section {
+                        ForEach(store.recentJobs) { job in
+                            jobRow(job)
+                                .listRowBackground(Palette.elevatedCanvas)
+                        }
+                    } header: {
+                        Text("coco.jobs.section.recent")
+                            .font(.footnote.weight(.medium))
+                            .textCase(nil)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Palette.pageCanvas)
+            .refreshable {
+                await store.refresh(client: appModel.client)
+            }
+            #endif
         }
     }
 
@@ -157,28 +199,39 @@ struct CocoJobsSheet: View {
                     .textSelection(.enabled)
             }
             HStack(spacing: 8) {
-                Text(verbatim: job.status.rawValue)
-                    .font(.caption2)
+                Text(statusLabel(for: job.status))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(Palette.inkSecondary)
                 if let runtime = job.runtime, !runtime.isEmpty {
-                    Text(verbatim: runtime)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(Palette.inkSecondary)
+                    Text(verbatim: Palette.runtimeDisplayName(runtime))
+                        .font(.caption2)
+                        .foregroundStyle(Palette.inkTertiary)
                 }
                 Spacer(minLength: 0)
                 Text(Date(timeIntervalSince1970: TimeInterval(job.createdAtMs) / 1000), style: .relative)
                     .font(.caption2)
-                    .foregroundStyle(Palette.inkSecondary)
+                    .foregroundStyle(Palette.inkTertiary)
+                    .monospacedDigit()
             }
+        }
+    }
+
+    private func statusLabel(for status: CocoJobStatus) -> LocalizedStringKey {
+        switch status {
+        case .queued: "coco.jobs.status.queued"
+        case .running: "coco.jobs.status.running"
+        case .completed: "coco.jobs.status.completed"
+        case .failed: "coco.jobs.status.failed"
+        case .canceled: "coco.jobs.status.canceled"
         }
     }
 
     private func statusDot(for status: CocoJobStatus) -> some View {
         let color: Color = switch status {
-        case .queued, .running: Palette.accent
-        case .completed: .green
+        case .queued, .running: Palette.attentionWorking
+        case .completed: Palette.accent
         case .failed: Palette.danger
-        case .canceled: Palette.inkSecondary
+        case .canceled: Palette.inkTertiary
         }
         return Circle()
             .fill(color)

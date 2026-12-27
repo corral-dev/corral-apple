@@ -12,10 +12,22 @@ struct NewSessionSheet: View {
     let host: HostInfo
     /// Project to preselect when the host lists it (Mac: the focused pane's).
     var preferredProject = ""
+    #if DEBUG
+    struct InspectionSeed {
+        let runtimes: [RuntimeEntry]
+        let projects: [ProjectEntry]
+        let selectedRuntime: String
+        let selectedProject: String
+        let recentCombos: [RecentSessionCombo]
+    }
+    var inspectionSeed: InspectionSeed? = nil
+    #endif
     var onCreated: (SessionSummary) -> Void
 
     @State private var options = NewSessionOptions()
     @State private var recentCombos: [RecentSessionCombo] = []
+    @State private var customRuntimeStore = HostCustomRuntimeStore()
+    @State private var showAddCustomRuntime = false
     @State private var isCreating = false
     @State private var creatingComboID: String?
     #if os(macOS)
@@ -44,6 +56,14 @@ struct NewSessionSheet: View {
         .hapticScope(hapticScope)
         .task { await loadOptions() }
         .onAppear { loadRecentCombos() }
+        .sheet(isPresented: $showAddCustomRuntime) {
+            #if os(macOS)
+            customRuntimeEditorSheet
+                .modifier(MacZoomContent())
+            #else
+            customRuntimeEditorSheet
+            #endif
+        }
     }
 
     #if os(iOS)
@@ -53,29 +73,49 @@ struct NewSessionSheet: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     mobileChoosers
                     if options.isLoading {
-                        ProgressView("session.new.loading")
+                        HStack(spacing: Space.sm) {
+                            ProgressView().controlSize(.small)
+                            Text("session.new.loading")
+                                .font(.subheadline)
+                                .foregroundStyle(Palette.inkSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.md)
+                        .background(
+                            Palette.elevatedCanvas,
+                            in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
+                        )
                     }
                     if let errorMessage = errorMessage ?? options.errorMessage {
                         VStack(alignment: .leading, spacing: Space.sm) {
-                            Text(errorMessage).foregroundStyle(Palette.danger)
+                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Palette.danger)
                             creationRecovery
                             if options.errorMessage != nil {
                                 Button("action.retry") { Task { await loadOptions() } }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                     .disabled(options.isLoading || isCreating)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.md)
+                        .background(
+                            Palette.danger.opacity(0.10),
+                            in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+                        )
                     }
                     if !visibleRecentCombos.isEmpty {
-                        Divider()
-                        VStack(alignment: .leading, spacing: Space.sm) {
-                            mobileFieldLabel("session.new.quick")
+                        mobileSection("session.new.quick") {
                             NewSessionChoiceFlow {
-                                ForEach(visibleRecentCombos) { mobileQuickStart($0) }
+                                ForEach(visibleRecentCombos.prefix(5)) { mobileQuickStart($0) }
                             }
                         }
                     }
                 }
-                .padding(Space.base)
+                .padding(.horizontal, Space.base)
+                .padding(.vertical, Space.md)
                 .frame(maxWidth: 600, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
@@ -87,25 +127,102 @@ struct NewSessionSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("action.cancel") { dismiss() }
+                    if #available(iOS 26.0, *) {
+                        Button(role: .close) { dismiss() }
+                            .tint(.primary)
+                            .accessibilityIdentifier("new_session.close")
+                    } else {
+                        Button("action.cancel") { dismiss() }
+                            .tint(.primary)
+                            .accessibilityIdentifier("new_session.close")
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         Task { await create() }
                     } label: {
-                        if isCreating { ProgressView() }
-                        else { Text("session.new.start") }
+                        ZStack {
+                            Text("session.new.start")
+                                .fontWeight(.semibold)
+                                .opacity(isCreating ? 0 : 1)
+                            if isCreating { ProgressView().controlSize(.small) }
+                        }
                     }
                     .accessibilityLabel(Text("session.new.start"))
+                    .accessibilityIdentifier("new_session.start")
                     .tint(Palette.accent)
                     .disabled(!canStart || isCreating)
                 }
             }
         }
     }
+
+    private func mobileSection<Content: View>(
+        _ titleKey: LocalizedStringKey,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            mobileFieldLabel(titleKey)
+                .padding(.horizontal, 4)
+            VStack(alignment: .leading, spacing: Space.sm) {
+                content()
+            }
+            .padding(.horizontal, Space.md)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Palette.elevatedCanvas,
+                in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
+            )
+        }
+    }
     #endif
 
     private var usableRuntimes: [RuntimeEntry] { options.runtimes }
+
+    private var selectedRuntimeEntry: RuntimeEntry? {
+        usableRuntimes.first { $0.id == options.selectedRuntime }
+    }
+
+    private var builtinBaseRuntimes: [RuntimeEntry] {
+        options.runtimes.filter { !$0.isCustom && $0.isInstalled }
+    }
+
+    private var canAddCustomRuntime: Bool {
+        appModel.client?.hostCapabilities.customRuntimes == true
+            && !SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
+            && !builtinBaseRuntimes.isEmpty
+    }
+
+    private var customRuntimeEditorSheet: some View {
+        CustomRuntimeEditorSheet(
+            existing: nil,
+            baseRuntimes: builtinBaseRuntimes,
+            existingIDs: Set(options.runtimes.filter(\.isCustom).map(\.id)),
+            loadModels: { base in
+                await customRuntimeStore.loadModels(for: base)
+            },
+            onSave: { item in
+                let client = appModel.connectedHostID == host.hostID ? appModel.client : nil
+                customRuntimeStore.attach(client: client, hostID: host.hostID, access: appModel.connectedAccess)
+                if let err = await customRuntimeStore.save(item) {
+                    return err
+                }
+                if let client, appModel.connectedHostID == host.hostID {
+                    await options.reloadRuntimes(selecting: item.id) { method in
+                        try await client.call(method)
+                    }
+                }
+                return nil
+            }
+        )
+    }
+
+    private func openCustomRuntimeEditor() {
+        let client = appModel.connectedHostID == host.hostID ? appModel.client : nil
+        customRuntimeStore.attach(client: client, hostID: host.hostID, access: appModel.connectedAccess)
+        showAddCustomRuntime = true
+    }
 
     private var visibleRecentCombos: [RecentSessionCombo] {
         let installed = Set(usableRuntimes.map { $0.id.lowercased() })
@@ -161,7 +278,7 @@ struct NewSessionSheet: View {
                     MacFilterChoices {
                         ForEach(usableRuntimes) { runtime in
                             MacQuickFilterButton(selected: runtime.id == options.selectedRuntime) {
-                                if let logo = Palette.runtimeLogoName(runtime.id) {
+                                if let logo = Palette.runtimeLogoName(runtime.effectiveBaseRuntimeID) {
                                     Image(logo)
                                         .resizable()
                                         .renderingMode(.original)
@@ -169,13 +286,36 @@ struct NewSessionSheet: View {
                                         .interfaceFrame(width: 16, height: 16)
                                         .accessibilityHidden(true)
                                 }
-                                Text(verbatim: runtime.name ?? runtime.id)
+                                Text(verbatim: runtime.displayName)
                             } action: {
                                 options.selectedRuntime = runtime.id
                             }
+                            .help(Text(verbatim: runtime.modelSummary ?? runtime.displayName))
+                        }
+                        if canAddCustomRuntime {
+                            MacQuickFilterButton(selected: false) {
+                                Image(systemName: "plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                                Text("session.new.runtime.custom")
+                                    .foregroundStyle(.secondary)
+                            } action: {
+                                openCustomRuntimeEditor()
+                            }
+                            .accessibilityIdentifier("corral.newSession.addCustomRuntime")
                         }
                     }
-                    .interfacePadding(.bottom, Space.md)
+                    .interfacePadding(.bottom, selectedRuntimeEntry?.isCustom == true ? Space.xs : Space.md)
+                    if let summary = selectedRuntimeEntry?.modelSummary,
+                       selectedRuntimeEntry?.isCustom == true {
+                        Text(verbatim: summary)
+                            .interfaceFont(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .interfacePadding(.bottom, Space.md)
+                    }
                 }
                 macFieldLabel("session.new.project")
                 projectChoices
@@ -367,7 +507,7 @@ struct NewSessionSheet: View {
                 ProgressView()
                     .controlSize(.mini)
                     .interfaceFrame(width: 16, height: 16)
-            } else if let logo = Palette.runtimeLogoName(combo.runtimeID) {
+            } else if let logo = Palette.runtimeLogoName(combo.baseRuntimeID ?? combo.runtimeID) {
                 Image(logo)
                     .resizable()
                     .renderingMode(.original)
@@ -448,12 +588,11 @@ struct NewSessionSheet: View {
         .interfacePadding(.vertical, Space.base)
     }
     #else
-    /// The Mac's visible choices, wrapped and sized for touch. Quick Start is
-    /// a separate action group below, so history never displaces the choices.
+    /// Grouped native cards holding compact content-sized capsule flows.
+    /// Assistant and Project always lead; Quick Start sits in its own compact card below.
     private var mobileChoosers: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                mobileFieldLabel("session.new.runtime")
+            mobileSection("session.new.runtime") {
                 if options.isReady && !options.isLoading && usableRuntimes.isEmpty {
                     VStack(alignment: .leading, spacing: Space.xs) {
                         Label("session.new.no_assistants", systemImage: "exclamationmark.circle")
@@ -465,23 +604,48 @@ struct NewSessionSheet: View {
                             Task { await loadOptions() }
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
+                    .padding(.vertical, 4)
                 } else {
                     NewSessionChoiceFlow {
                         ForEach(usableRuntimes) { runtime in
                             NewSessionChoiceButton(selected: runtime.id == options.selectedRuntime) {
-                                mobileRuntimeLogo(runtime.id)
-                                Text(verbatim: runtime.name ?? runtime.id)
+                                mobileRuntimeLogo(runtime.effectiveBaseRuntimeID)
+                                Text(verbatim: runtime.displayName)
                             } action: {
                                 options.selectedRuntime = runtime.id
                                 HapticFeedback.shared.emit(.selection)
                             }
                         }
+                        if canAddCustomRuntime {
+                            NewSessionChoiceButton(selected: false) {
+                                Image(systemName: "plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Palette.inkSecondary)
+                                    .accessibilityHidden(true)
+                                Text("session.new.runtime.custom")
+                                    .foregroundStyle(Palette.inkSecondary)
+                            } action: {
+                                openCustomRuntimeEditor()
+                            }
+                            .accessibilityIdentifier("corral.newSession.addCustomRuntime")
+                        }
+                    }
+                    if let summary = selectedRuntimeEntry?.modelSummary,
+                       selectedRuntimeEntry?.isCustom == true {
+                        Divider().opacity(0.45)
+                        Text(verbatim: summary)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Palette.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.top, 2)
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: Space.sm) {
-                mobileFieldLabel("session.new.project")
+
+            mobileSection("session.new.project") {
                 NewSessionChoiceFlow {
                     ForEach(mobileQuickProjects) { project in
                         NewSessionChoiceButton(selected: project.path == options.selectedProject) {
@@ -493,8 +657,10 @@ struct NewSessionSheet: View {
                     }
                     NewSessionChoiceButton {
                         Text("sessions.filter.more")
+                            .foregroundStyle(Palette.inkSecondary)
                         Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Palette.inkTertiary)
                             .accessibilityHidden(true)
                     } action: {
                         navigationPath.append(.projects)
@@ -502,11 +668,18 @@ struct NewSessionSheet: View {
                     .disabled(options.projects.isEmpty)
                 }
                 if !options.selectedProject.isEmpty {
-                    Text(verbatim: (options.selectedProject as NSString).abbreviatingWithTildeInPath)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Divider().opacity(0.45)
+                    HStack(spacing: Space.xs) {
+                        Image(systemName: "folder")
+                            .font(.caption2)
+                            .foregroundStyle(Palette.inkTertiary)
+                        Text(verbatim: (options.selectedProject as NSString).abbreviatingWithTildeInPath)
+                            .font(Typography.sessionPath)
+                            .foregroundStyle(Palette.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .padding(.vertical, 2)
                 }
             }
         }
@@ -526,8 +699,8 @@ struct NewSessionSheet: View {
 
     private func mobileFieldLabel(_ key: LocalizedStringKey) -> some View {
         Text(key)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Palette.inkSecondary)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -538,31 +711,36 @@ struct NewSessionSheet: View {
                 .resizable()
                 .renderingMode(.original)
                 .scaledToFit()
-                .frame(width: 20, height: 20)
+                .frame(width: 17, height: 17)
                 .accessibilityHidden(true)
         }
     }
     #endif
 
     #if os(iOS)
-    /// Same immediate action as the Mac's Quick Start, with no selected state.
+    /// Compact content-width one-tap launch pill (owner decision 2026-10-22).
+    /// Trailing subtle arrow distinguishes instant launch from selection chips above.
     private func mobileQuickStart(_ combo: RecentSessionCombo) -> some View {
-        NewSessionChoiceButton {
+        NewSessionChoiceButton(isAction: true) {
             if creatingComboID == combo.id {
-                ProgressView().controlSize(.small)
-                    .frame(width: 20, height: 20)
+                ProgressView().controlSize(.mini)
+                    .frame(width: 17, height: 17)
             } else {
-                mobileRuntimeLogo(combo.runtimeID)
+                mobileRuntimeLogo(combo.baseRuntimeID ?? combo.runtimeID)
             }
-            VStack(alignment: .leading, spacing: 2 * interfaceScale) {
+            VStack(alignment: .leading, spacing: 1 * interfaceScale) {
                 Text(verbatim: combo.projectLabel)
                 if needsPath(combo) {
                     Text(verbatim: (combo.projectPath as NSString).abbreviatingWithTildeInPath)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(Palette.inkTertiary)
                         .truncationMode(.middle)
                 }
             }
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(Palette.inkTertiary)
+                .accessibilityHidden(true)
         } action: {
             Task { await createFromCombo(combo) }
         }
@@ -582,6 +760,18 @@ struct NewSessionSheet: View {
     #endif
 
     private func loadOptions() async {
+        #if DEBUG
+        if let seed = inspectionSeed {
+            options.seedForInspection(
+                runtimes: seed.runtimes,
+                projects: seed.projects,
+                selectedRuntime: seed.selectedRuntime,
+                selectedProject: seed.selectedProject
+            )
+            recentCombos = seed.recentCombos
+            return
+        }
+        #endif
         loadRecentCombos()
         errorMessage = nil
         await options.load { method in
@@ -629,9 +819,11 @@ struct NewSessionSheet: View {
         #else
         let projectName = options.projects.first { $0.path == options.selectedProject }?.name
         #endif
+        let selectedEntry = options.runtimes.first { $0.id == options.selectedRuntime }
         await createSession(
             runtimeID: options.selectedRuntime,
-            runtimeName: options.runtimes.first { $0.id == options.selectedRuntime }?.name,
+            runtimeName: selectedEntry?.name,
+            baseRuntimeID: selectedEntry?.isCustom == true ? selectedEntry?.effectiveBaseRuntimeID : nil,
             projectPath: options.selectedProject,
             projectName: projectName
         )
@@ -643,6 +835,7 @@ struct NewSessionSheet: View {
         await createSession(
             runtimeID: combo.runtimeID,
             runtimeName: combo.runtimeName,
+            baseRuntimeID: combo.baseRuntimeID,
             projectPath: combo.projectPath,
             projectName: combo.projectName,
             comboID: combo.id
@@ -673,6 +866,7 @@ struct NewSessionSheet: View {
     private func createSession(
         runtimeID: String,
         runtimeName: String?,
+        baseRuntimeID: String? = nil,
         projectPath: String,
         projectName: String?,
         comboID: String? = nil
@@ -702,6 +896,7 @@ struct NewSessionSheet: View {
                 hostID: host.hostID,
                 runtimeID: runtimeID,
                 runtimeName: runtimeName,
+                baseRuntimeID: baseRuntimeID,
                 projectPath: projectPath,
                 projectName: projectName
             )
@@ -730,10 +925,17 @@ struct NewSessionSheet: View {
     }
 
     /// Combos remembered before a runtime went dormant stay on disk but never
-    /// surface as a start (active allowlist, as in the catalog).
+    /// surface as a start. Custom runtime combos are kept here and filtered
+    /// against `usableRuntimes` once `runtimes.list` finishes loading.
     private func loadRecentCombos() {
+        #if DEBUG
+        if let seed = inspectionSeed {
+            recentCombos = seed.recentCombos
+            return
+        }
+        #endif
         recentCombos = RecentSessionComboStore.load(hostID: host.hostID)
-            .filter { RuntimeEntry.activeIDs.contains($0.runtimeID.lowercased()) }
+            .filter { !ActiveRuntimeVisibility.isDormant(runtime: $0.runtimeID, key: nil) }
     }
 }
 

@@ -124,11 +124,11 @@ nonisolated enum ChatMarkdownPalette {
     )
 
     static let codeCardBackground = dynamic(
-        light: (0.949, 0.965, 0.957, 1.0),
-        dark: (0.118, 0.129, 0.153, 1.0)
+        light: (0.957, 0.969, 0.961, 1.0),
+        dark: (0.106, 0.122, 0.149, 1.0)
     )
     static let codeCardBorder = dynamic(
-        light: (0.094, 0.149, 0.125, 0.08),
+        light: (0.082, 0.137, 0.118, 0.07),
         dark: (0.882, 0.894, 0.918, 0.09)
     )
     static let userCodeCardBackground = dynamic(
@@ -429,20 +429,138 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
         return entry
     }
 
+    private struct BlockDecorationIndex {
+        var codeBlocks: [(range: NSRange, decoration: ChatCodeBlockDecoration)] = []
+        var quoteBlocks: [(range: NSRange, decoration: ChatBlockQuoteDecoration)] = []
+        var thematicBreaks: [NSRange] = []
+        var headingRules: [NSRange] = []
+
+        var isEmpty: Bool {
+            codeBlocks.isEmpty && quoteBlocks.isEmpty && thematicBreaks.isEmpty && headingRules.isEmpty
+        }
+    }
+
+    private var cachedBlockIndex: BlockDecorationIndex?
+    private weak var cachedBlockStorage: NSTextStorage?
+    private var cachedBlockStorageLength = -1
+
+    private func invalidateBlockDecorationCache() {
+        cachedBlockIndex = nil
+        cachedBlockStorage = nil
+        cachedBlockStorageLength = -1
+    }
+
+    #if canImport(AppKit)
+    override func replaceTextStorage(_ newTextStorage: NSTextStorage) {
+        invalidateBlockDecorationCache()
+        super.replaceTextStorage(newTextStorage)
+    }
+
+    override func processEditing(
+        for textStorage: NSTextStorage,
+        edited editMask: NSTextStorageEditActions,
+        range newCharRange: NSRange,
+        changeInLength delta: Int,
+        invalidatedRange invalidatedCharRange: NSRange
+    ) {
+        invalidateBlockDecorationCache()
+        super.processEditing(
+            for: textStorage,
+            edited: editMask,
+            range: newCharRange,
+            changeInLength: delta,
+            invalidatedRange: invalidatedCharRange
+        )
+    }
+    #else
+    override func processEditing(
+        for textStorage: NSTextStorage,
+        edited editMask: NSTextStorage.EditActions,
+        range newCharRange: NSRange,
+        changeInLength delta: Int,
+        invalidatedRange invalidatedCharRange: NSRange
+    ) {
+        invalidateBlockDecorationCache()
+        super.processEditing(
+            for: textStorage,
+            edited: editMask,
+            range: newCharRange,
+            changeInLength: delta,
+            invalidatedRange: invalidatedCharRange
+        )
+    }
+    #endif
+
+    /// Scans the four custom block-decoration attributes once per storage edit
+    /// using targeted single-key enumeration (avoiding per-tile `[Key: Any]`
+    /// dictionary bridging during scrolling).
+    private func blockDecorationIndex(for storage: NSTextStorage) -> BlockDecorationIndex {
+        if let cached = cachedBlockIndex,
+           cachedBlockStorage === storage,
+           cachedBlockStorageLength == storage.length {
+            return cached
+        }
+        var index = BlockDecorationIndex()
+        let full = NSRange(location: 0, length: storage.length)
+        if full.length > 0 {
+            var seenCodeIDs = Set<Int>()
+            storage.enumerateAttribute(.chatCodeBlock, in: full, options: []) { value, range, _ in
+                if let dec = value as? ChatCodeBlockDecoration, seenCodeIDs.insert(dec.blockID).inserted {
+                    let fullRange = fullBlockRange(in: storage, seedRange: range, key: .chatCodeBlock) { val in
+                        (val as? ChatCodeBlockDecoration)?.blockID == dec.blockID
+                    }
+                    index.codeBlocks.append((fullRange, dec))
+                }
+            }
+            var seenQuoteIDs = Set<Int>()
+            storage.enumerateAttribute(.chatBlockQuote, in: full, options: []) { value, range, _ in
+                if let dec = value as? ChatBlockQuoteDecoration, seenQuoteIDs.insert(dec.blockID).inserted {
+                    let fullRange = fullBlockRange(in: storage, seedRange: range, key: .chatBlockQuote) { val in
+                        (val as? ChatBlockQuoteDecoration)?.blockID == dec.blockID
+                    }
+                    index.quoteBlocks.append((fullRange, dec))
+                }
+            }
+            storage.enumerateAttribute(.chatThematicBreak, in: full, options: []) { value, range, _ in
+                if (value as? Bool) == true {
+                    index.thematicBreaks.append(range)
+                }
+            }
+            storage.enumerateAttribute(.chatHeadingRule, in: full, options: []) { value, range, _ in
+                if (value as? Bool) == true {
+                    index.headingRules.append(range)
+                }
+            }
+        }
+        cachedBlockIndex = index
+        cachedBlockStorage = storage
+        cachedBlockStorageLength = storage.length
+        return index
+    }
+
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         var headerOverlays: [CodeHeaderOverlay] = []
         if glyphsToShow.length > 0, let storage = textStorage, storage.length > 0 {
-            let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-            if charRange.length > 0, NSMaxRange(charRange) <= storage.length {
-                #if canImport(AppKit)
-                let ctx = NSGraphicsContext.current?.cgContext
-                #else
-                let ctx = UIGraphicsGetCurrentContext()
-                #endif
-                if let ctx {
-                    ctx.saveGState()
-                    headerOverlays = drawBlockDecorations(in: ctx, storage: storage, charRange: charRange, origin: origin)
-                    ctx.restoreGState()
+            let index = blockDecorationIndex(for: storage)
+            if !index.isEmpty {
+                let charRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+                if charRange.length > 0, NSMaxRange(charRange) <= storage.length {
+                    #if canImport(AppKit)
+                    let ctx = NSGraphicsContext.current?.cgContext
+                    #else
+                    let ctx = UIGraphicsGetCurrentContext()
+                    #endif
+                    if let ctx {
+                        ctx.saveGState()
+                        headerOverlays = drawBlockDecorations(
+                            in: ctx,
+                            storage: storage,
+                            index: index,
+                            charRange: charRange,
+                            origin: origin
+                        )
+                        ctx.restoreGState()
+                    }
                 }
             }
         }
@@ -534,31 +652,24 @@ nonisolated final class ChatMarkdownLayoutManager: NSLayoutManager {
     private func drawBlockDecorations(
         in ctx: CGContext,
         storage: NSTextStorage,
+        index: BlockDecorationIndex,
         charRange: NSRange,
         origin: CGPoint
     ) -> [CodeHeaderOverlay] {
-        var drawnCodeBlocks = Set<Int>()
-        var drawnQuoteBlocks = Set<Int>()
         var headerOverlays: [CodeHeaderOverlay] = []
-
-        storage.enumerateAttributes(in: charRange, options: []) { attrs, range, _ in
-            if let codeDec = attrs[.chatCodeBlock] as? ChatCodeBlockDecoration {
-                if drawnCodeBlocks.insert(codeDec.blockID).inserted,
-                   let overlay = drawCodeCard(codeDec, seedRange: range, storage: storage, origin: origin, ctx: ctx) {
-                    headerOverlays.append(overlay)
-                }
+        for entry in index.codeBlocks where NSIntersectionRange(entry.range, charRange).length > 0 {
+            if let overlay = drawCodeCard(entry.decoration, seedRange: entry.range, storage: storage, origin: origin, ctx: ctx) {
+                headerOverlays.append(overlay)
             }
-            if let quoteDec = attrs[.chatBlockQuote] as? ChatBlockQuoteDecoration {
-                if drawnQuoteBlocks.insert(quoteDec.blockID).inserted {
-                    drawBlockQuote(quoteDec, seedRange: range, storage: storage, origin: origin, ctx: ctx)
-                }
-            }
-            if (attrs[.chatThematicBreak] as? Bool) == true {
-                drawThematicBreak(range: range, origin: origin, ctx: ctx)
-            }
-            if (attrs[.chatHeadingRule] as? Bool) == true {
-                drawHeadingRule(range: range, origin: origin, ctx: ctx)
-            }
+        }
+        for entry in index.quoteBlocks where NSIntersectionRange(entry.range, charRange).length > 0 {
+            drawBlockQuote(entry.decoration, seedRange: entry.range, storage: storage, origin: origin, ctx: ctx)
+        }
+        for range in index.thematicBreaks where NSIntersectionRange(range, charRange).length > 0 {
+            drawThematicBreak(range: range, origin: origin, ctx: ctx)
+        }
+        for range in index.headingRules where NSIntersectionRange(range, charRange).length > 0 {
+            drawHeadingRule(range: range, origin: origin, ctx: ctx)
         }
         return headerOverlays
     }
@@ -1234,6 +1345,18 @@ enum ChatMarkdownDecorator {
         var range: NSRange
     }
 
+    private struct ListRunSpan {
+        let range: NSRange
+        let intent: PresentationIntent
+        let listItemID: Int
+        let blockQuoteDepth: Int
+    }
+
+    private struct ListIndentGroupKey: Hashable {
+        let listID: Int
+        let baseIndentBits: UInt
+    }
+
     /// Phase 1: attribute-only pass that never changes `mutable.length`.
     static func applyInPlaceStyles(
         to mutable: NSMutableAttributedString,
@@ -1246,6 +1369,8 @@ enum ChatMarkdownDecorator {
 
         var codeBlocks: [CodeBlockSpan] = []
         var quoteBlocks: [QuoteSpan] = []
+        var listMetrics = ChatMarkdown.ListMetrics()
+        var listRuns: [ListRunSpan] = []
 
         for run in source.runs {
             let nsRange = NSRange(run.range, in: source)
@@ -1263,6 +1388,8 @@ enum ChatMarkdownDecorator {
             var quoteDepth = 0
             var isH1 = false
             var isThematicBreak = false
+            var hasList = false
+            var innermostListItemID = 0
 
             if let intent = run.presentationIntent {
                 for comp in intent.components {
@@ -1280,9 +1407,22 @@ enum ChatMarkdownDecorator {
                         isH1 = true
                     case .thematicBreak:
                         isThematicBreak = true
+                    case .unorderedList, .orderedList:
+                        hasList = true
+                    case .listItem:
+                        if innermostListItemID == 0 { innermostListItemID = comp.identity }
                     default:
                         break
                     }
+                }
+                if !isCodeBlock && !isTableCell && hasList {
+                    listMetrics.record(intent, range: run.range)
+                    listRuns.append(ListRunSpan(
+                        range: nsRange,
+                        intent: intent,
+                        listItemID: innermostListItemID,
+                        blockQuoteDepth: quoteDepth
+                    ))
                 }
             }
 
@@ -1332,6 +1472,19 @@ enum ChatMarkdownDecorator {
         }
 
         let nsString = mutable.string as NSString
+
+        // 0. Rescale list marker indents & tab stops to the actual display `bodyFont`
+        // (and guard against any rendered marker prefix wider than its column).
+        if !listRuns.isEmpty {
+            rescaleListParagraphs(
+                in: mutable,
+                source: source,
+                nsString: nsString,
+                listMetrics: listMetrics,
+                listRuns: listRuns,
+                bodyFont: bodyFont
+            )
+        }
 
         // 1. Style blockquotes & GFM alerts (preserving list/heading indentation inside quotes).
         for quote in quoteBlocks where NSMaxRange(quote.range) <= mutable.length {
@@ -1434,7 +1587,100 @@ enum ChatMarkdownDecorator {
         let full = NSRange(location: 0, length: mutable.length)
         mutable.removeAttribute(NSAttributedString.Key("NSInlinePresentationIntent"), range: full)
         mutable.removeAttribute(NSAttributedString.Key("NSPresentationIntent"), range: full)
+        mutable.removeAttribute(NSAttributedString.Key("NSMarkdownSourcePosition"), range: full)
         mutable.fixAttributes(in: full)
+    }
+
+    /// Recomputes list `firstLineHeadIndent`, `headIndent`, and `tabStops` for
+    /// the actual rendered `bodyFont`, ensuring 2+/3+ digit ordinals, task
+    /// markers, and zoomed/Dynamic Type text never overshoot the sole left tab
+    /// stop and wrap onto a blank line in TextKit 1.
+    private static func rescaleListParagraphs(
+        in mutable: NSMutableAttributedString,
+        source: AttributedString,
+        nsString: NSString,
+        listMetrics: ChatMarkdown.ListMetrics,
+        listRuns: [ListRunSpan],
+        bodyFont: MarkdownFont
+    ) {
+        struct PendingParagraph {
+            let range: NSRange
+            let groupKey: ListIndentGroupKey
+            let baseIndent: CGFloat
+            let isContinuation: Bool
+        }
+
+        let minGap = ChatMarkdown.listMarkerGap(for: bodyFont.pointSize)
+        var seenParagraphStarts = Set<Int>()
+        var pending: [PendingParagraph] = []
+        var contentIndentByGroup: [ListIndentGroupKey: CGFloat] = [:]
+
+        for run in listRuns {
+            var pos = run.range.location
+            let end = NSMaxRange(run.range)
+            while pos < end {
+                let paraRange = nsString.paragraphRange(for: NSRange(location: pos, length: 0))
+                guard paraRange.length > 0 else { break }
+                if seenParagraphStarts.insert(paraRange.location).inserted {
+                    let extraIndent = CGFloat(run.blockQuoteDepth) * 14
+                    if let resolved = listMetrics.indents(
+                        for: run.intent,
+                        extraIndent: extraIndent,
+                        bodyFont: bodyFont
+                    ) {
+                        let firstItemLocation: Int? = listMetrics.firstRangeByListItemID[run.listItemID].map {
+                            NSRange($0, in: source).location
+                        }
+                        let isContinuation = firstItemLocation.map { paraRange.location > $0 } ?? false
+                        let groupKey = ListIndentGroupKey(
+                            listID: resolved.ownListID,
+                            baseIndentBits: resolved.baseIndent.bitPattern
+                        )
+                        var requiredContentIndent = resolved.contentIndent
+
+                        // Safety floor against the actual rendered prefix before `\t`.
+                        if !isContinuation {
+                            let tabRange = nsString.range(of: "\t", options: [], range: paraRange)
+                            if tabRange.location != NSNotFound, tabRange.location > paraRange.location {
+                                let prefixRange = NSRange(
+                                    location: paraRange.location,
+                                    length: tabRange.location - paraRange.location
+                                )
+                                let prefixAttr = mutable.attributedSubstring(from: prefixRange)
+                                let prefixLine = CTLineCreateWithAttributedString(prefixAttr)
+                                let actualWidth = CGFloat(CTLineGetTypographicBounds(prefixLine, nil, nil, nil))
+                                requiredContentIndent = max(
+                                    requiredContentIndent,
+                                    resolved.baseIndent + ceil(actualWidth + minGap)
+                                )
+                            }
+                        }
+
+                        contentIndentByGroup[groupKey] = max(
+                            contentIndentByGroup[groupKey] ?? 0,
+                            requiredContentIndent
+                        )
+                        pending.append(PendingParagraph(
+                            range: paraRange,
+                            groupKey: groupKey,
+                            baseIndent: resolved.baseIndent,
+                            isContinuation: isContinuation
+                        ))
+                    }
+                }
+                pos = NSMaxRange(paraRange)
+            }
+        }
+
+        for item in pending {
+            guard let contentIndent = contentIndentByGroup[item.groupKey] else { continue }
+            let existing = mutable.attribute(.paragraphStyle, at: item.range.location, effectiveRange: nil) as? NSParagraphStyle
+            let style = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            style.firstLineHeadIndent = item.isContinuation ? contentIndent : item.baseIndent
+            style.headIndent = contentIndent
+            style.tabStops = [NSTextTab(textAlignment: .left, location: contentIndent)]
+            mutable.addAttribute(.paragraphStyle, value: style, range: item.range)
+        }
     }
 
     /// Phase 2: runs after table rewriting so UTF-16 ranges stay valid, then

@@ -263,6 +263,15 @@ extension MacConversationTable {
                 if oldValue != fillColor { updateShapeLayerColor() }
             }
         }
+        private static let userBorderColor = NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [
+                .darkAqua, .vibrantDark,
+                .accessibilityHighContrastDarkAqua, .accessibilityHighContrastVibrantDark,
+            ]) != nil
+            return isDark
+                ? NSColor(srgbRed: 0.863, green: 0.941, blue: 0.910, alpha: 0.11)
+                : NSColor(srgbRed: 0.082, green: 0.137, blue: 0.118, alpha: 0.07)
+        }
         var cornerRadius: CGFloat = Radius.bubble {
             didSet {
                 if oldValue != cornerRadius { lastPathKey = nil; needsLayout = true }
@@ -293,7 +302,14 @@ extension MacConversationTable {
 
         override func makeBackingLayer() -> CALayer {
             let shape = CAShapeLayer()
-            shape.actions = ["path": NSNull(), "fillColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
+            shape.lineWidth = 0.5
+            shape.actions = [
+                "path": NSNull(),
+                "fillColor": NSNull(),
+                "strokeColor": NSNull(),
+                "bounds": NSNull(),
+                "position": NSNull(),
+            ]
             return shape
         }
 
@@ -315,6 +331,7 @@ extension MacConversationTable {
             CATransaction.setDisableActions(true)
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 shape.fillColor = fillColor.cgColor
+                shape.strokeColor = Self.userBorderColor.cgColor
             }
             CATransaction.commit()
         }
@@ -341,9 +358,15 @@ extension MacConversationTable {
             lastPathKey = key
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            shape.path = Self.asymmetricCGPath(in: bounds, radius: cornerRadius, bottomTrailing: tailRadius)
+            let insetRect = bounds.insetBy(dx: 0.25, dy: 0.25)
+            shape.path = Self.asymmetricCGPath(
+                in: insetRect.width > 1 && insetRect.height > 1 ? insetRect : bounds,
+                radius: cornerRadius,
+                bottomTrailing: tailRadius
+            )
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 shape.fillColor = fillColor.cgColor
+                shape.strokeColor = Self.userBorderColor.cgColor
             }
             CATransaction.commit()
         }

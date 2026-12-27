@@ -54,19 +54,26 @@ enum MobileMarkdownTable {
     private static func item(title: NSAttributedString, fields: [(NSAttributedString, NSAttributedString)],
                              bodyFont: UIFont, foreground: UIColor) -> NSAttributedString {
         let output = NSMutableAttributedString(string: "")
+        let indent = bodyFont.pointSize * 1.1
         let bullet = NSMutableParagraphStyle()
         bullet.lineSpacing = 2
-        bullet.headIndent = bodyFont.pointSize * 1.1
+        bullet.headIndent = indent
+        let continuation = NSMutableParagraphStyle()
+        continuation.lineSpacing = 2
+        continuation.firstLineHeadIndent = indent
+        continuation.headIndent = indent
+
         let bulletText = NSMutableAttributedString(string: "• ", attributes: [
             .font: bodyFont, .foregroundColor: foreground, .paragraphStyle: bullet,
         ])
         bulletText.append(semibold(title, bodyFont: bodyFont))
         bulletText.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+        applyMultilineParagraphStyles(to: bulletText, first: bullet, continuation: continuation)
         output.append(bulletText)
 
         let fieldStyle = NSMutableParagraphStyle()
         fieldStyle.lineSpacing = 2
-        fieldStyle.headIndent = bodyFont.pointSize * 1.1
+        fieldStyle.headIndent = indent
         let secondary = foreground.withAlphaComponent(0.62)
         for (header, value) in fields {
             let line = NSMutableAttributedString(string: "  ", attributes: [.font: bodyFont, .foregroundColor: secondary, .paragraphStyle: fieldStyle])
@@ -78,9 +85,28 @@ enum MobileMarkdownTable {
             }
             line.append(value)
             line.append(NSAttributedString(string: "\n", attributes: [.font: bodyFont]))
+            applyMultilineParagraphStyles(to: line, first: fieldStyle, continuation: continuation)
             output.append(line)
         }
         return output
+    }
+
+    private static func applyMultilineParagraphStyles(
+        to line: NSMutableAttributedString,
+        first: NSParagraphStyle,
+        continuation: NSParagraphStyle
+    ) {
+        let ns = line.string as NSString
+        guard ns.length > 0 else { return }
+        let firstPara = ns.paragraphRange(for: NSRange(location: 0, length: 0))
+        line.addAttribute(.paragraphStyle, value: first, range: firstPara)
+        var pos = NSMaxRange(firstPara)
+        while pos < ns.length {
+            let para = ns.paragraphRange(for: NSRange(location: pos, length: 0))
+            guard para.length > 0 else { break }
+            line.addAttribute(.paragraphStyle, value: continuation, range: para)
+            pos = NSMaxRange(para)
+        }
     }
 
     private static func trimmed(_ text: NSAttributedString) -> NSAttributedString {
@@ -91,14 +117,41 @@ enum MobileMarkdownTable {
         return text.attributedSubstring(from: range)
     }
 
+    private struct BoldUIFontKey: Hashable {
+        let descriptor: UIFontDescriptor
+        let sizeBits: UInt
+    }
+
+    private static var boldFontCache: [BoldUIFontKey: UIFont] = [:]
+    private static let boldFontCacheLimit = 128
+
+    private static func boldFont(for font: UIFont) -> UIFont? {
+        if font.fontDescriptor.symbolicTraits.contains(.traitBold) {
+            return font
+        }
+        let traits = font.fontDescriptor.symbolicTraits.union(.traitBold)
+        guard let descriptor = font.fontDescriptor.withSymbolicTraits(traits) else {
+            return nil
+        }
+        let key = BoldUIFontKey(descriptor: descriptor, sizeBits: UInt(bitPattern: Int(font.pointSize.bitPattern)))
+        if let cached = boldFontCache[key] {
+            return cached
+        }
+        let resolved = UIFont(descriptor: descriptor, size: font.pointSize)
+        if boldFontCache.count >= boldFontCacheLimit {
+            boldFontCache.removeAll(keepingCapacity: true)
+        }
+        boldFontCache[key] = resolved
+        return resolved
+    }
+
     private static func semibold(_ text: NSAttributedString, bodyFont: UIFont) -> NSAttributedString {
         let output = NSMutableAttributedString(attributedString: text)
         let full = NSRange(location: 0, length: output.length)
         output.enumerateAttribute(.font, in: full) { value, range, _ in
             let font = (value as? UIFont) ?? bodyFont
-            let traits = font.fontDescriptor.symbolicTraits.union(.traitBold)
-            if let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
-                output.addAttribute(.font, value: UIFont(descriptor: descriptor, size: font.pointSize), range: range)
+            if let bold = boldFont(for: font), bold !== font {
+                output.addAttribute(.font, value: bold, range: range)
             }
         }
         return output

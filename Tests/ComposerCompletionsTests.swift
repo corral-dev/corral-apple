@@ -1098,4 +1098,231 @@ final class ComposerCompletionsTests: XCTestCase {
         XCTAssertEqual(ComposerSkillFilter.matchTier(name: "mySkillTool", description: "", query: "mst"), 4)
         XCTAssertEqual(ComposerSkillFilter.matchTier(name: "alpha", description: "", query: ""), 0)
     }
+
+    @MainActor
+    func testOptimisticDisplayUpdatesOnFrameZeroAndSurvivesDeferredSwitch() async throws {
+        ModelPreferenceStore.shared.resetForTesting()
+        defer { ModelPreferenceStore.shared.resetForTesting() }
+
+        let store = ConversationStore(sessionKey: "pi:opt-display", client: nil, live: true, hostID: "host-opt")
+        let initial = try JSONDecoder().decode(SessionMessagesResponse.self, from: Data("""
+        {"messages": [], "model": "subswap-codex/gpt-6.3-astra", "reasoning_level": "high",
+         "model_catalog": {"current_model": "subswap-codex/gpt-6.3-astra", "current_effort": "high",
+          "can_switch_model": true, "can_switch_effort": true,
+          "models": [{"id":"subswap-codex/gpt-6.3-astra","label":"GPT-6.3 Astra","efforts":["low","high","xhigh"]},
+                     {"id":"subswap-opencode-go/deepseek-v4.1-flash","label":"DeepSeek V4.1 Flash","efforts":["high","max"]}],
+          "efforts": ["low","high","xhigh","max"]}}
+        """.utf8))
+        store.applySnapshot(initial)
+        XCTAssertEqual(store.displaySessionModel, "subswap-codex/gpt-6.3-astra")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "high")
+
+        // Deferred switch on a working session: display switches on frame 0 and
+        // stays on the user's chosen model/effort without snapping back.
+        store.setModelRequestForTesting = { _ in
+            try? await Task.sleep(for: .milliseconds(40))
+            return SessionSetModelResponse(
+                ok: true,
+                model: "subswap-opencode-go/deepseek-v4.1-flash",
+                reasoningLevel: "max",
+                applied: "deferred"
+            )
+        }
+        let switchTask = Task {
+            try await store.setSessionModel(model: "subswap-opencode-go/deepseek-v4.1-flash", effort: "max")
+        }
+        for _ in 0..<1_000 where store.displaySessionModel != "subswap-opencode-go/deepseek-v4.1-flash" {
+            await Task.yield()
+        }
+        XCTAssertEqual(store.displaySessionModel, "subswap-opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "max")
+        XCTAssertEqual(store.displayModelCatalog?.currentModel, "subswap-opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(store.displayModelCatalog?.efforts, ["high", "max"])
+        XCTAssertEqual(store.observedSessionModel, "subswap-codex/gpt-6.3-astra")
+
+        try await switchTask.value
+        // After deferred acceptance, display MUST remain on DeepSeek/max while
+        // observed stays honest on Astra/high.
+        XCTAssertEqual(store.displaySessionModel, "subswap-opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "max")
+        XCTAssertEqual(store.observedSessionModel, "subswap-codex/gpt-6.3-astra")
+
+        // A stale baseline snapshot arriving before host flush must NOT snap display back.
+        store.applySnapshot(initial)
+        XCTAssertEqual(store.displaySessionModel, "subswap-opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "max")
+
+        // An external switch in TUI to a different model overrides deferred cleanly.
+        let externalTUI = try JSONDecoder().decode(SessionMessagesResponse.self, from: Data("""
+        {"messages": [], "model": "subswap-codex/gpt-6.3-astra", "reasoning_level": "low"}
+        """.utf8))
+        store.applySnapshot(externalTUI)
+        XCTAssertEqual(store.displaySessionModel, "subswap-codex/gpt-6.3-astra")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "low")
+    }
+
+    @MainActor
+    func testSendTextDuringInFlightModelSwitchQueuesWithoutDuplicateRPC() async throws {
+        ModelPreferenceStore.shared.resetForTesting()
+        defer { ModelPreferenceStore.shared.resetForTesting() }
+
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 0, count: 32))
+        defer { client.disconnect() }
+        let store = ConversationStore(sessionKey: "antigravity:queue-barrier", client: client, live: true, hostID: "host-queue")
+        var timeline: [String] = []
+        var setModelCalls = 0
+
+        store.setModelRequestForTesting = { params in
+            setModelCalls += 1
+            timeline.append("setModel:start:\(params["model"] as? String ?? "")")
+            try? await Task.sleep(for: .milliseconds(80))
+            timeline.append("setModel:end")
+            return SessionSetModelResponse(
+                ok: true,
+                model: params["model"] as? String,
+                reasoningLevel: params["effort"] as? String,
+                applied: "immediate"
+            )
+        }
+        store.inputRequestForTesting = { params in
+            timeline.append("input.text:\(params["text"] as? String ?? "")")
+            return ["ok": true, "status": "delivered"]
+        }
+
+        let switchTask = Task {
+            try await store.setSessionModel(model: "gemini-4-neon", effort: "xhigh")
+        }
+        // Let setSessionModel install its in-flight barrier, then immediately hit Enter.
+        for _ in 0..<1_000 where setModelCalls == 0 {
+            await Task.yield()
+        }
+        XCTAssertEqual(store.displaySessionModel, "gemini-4-neon")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "xhigh")
+
+        try await store.sendText("deliver to new model", submit: true)
+        try await switchTask.value
+
+        XCTAssertEqual(setModelCalls, 1, "Send barrier must await in-flight switch without firing a duplicate session.setModel RPC")
+        XCTAssertEqual(timeline, [
+            "setModel:start:gemini-4-neon",
+            "setModel:end",
+            "input.text:deliver to new model",
+        ])
+    }
+
+    @MainActor
+    func testImmediateSwitchDoesNotFlashBackOnStaleBaselineRefreshOrPush() async throws {
+        ModelPreferenceStore.shared.resetForTesting()
+        defer { ModelPreferenceStore.shared.resetForTesting() }
+
+        let store = ConversationStore(
+            sessionKey: "antigravity:768da819-2998-4996-93fc-b0d483f5f764",
+            client: nil,
+            live: true,
+            hostID: "host-no-flash"
+        )
+        let catalogJSON = """
+        {
+          "current_model": "gemini-pro-orchestrator-neon",
+          "current_effort": null,
+          "can_switch_model": true,
+          "can_switch_effort": true,
+          "models": [
+            {"id":"gemini-pro-orchestrator-neon","label":"Orchestrator (Neon)","efforts":[]},
+            {"id":"gemini-4-neon","label":"Gemini Neon","efforts":["low","medium","high","xhigh"]},
+            {"id":"claude-opus-5-5","label":"Claude Opus 5.5","efforts":["medium","high"]}
+          ],
+          "efforts": ["low","medium","high","xhigh"]
+        }
+        """
+        let initial = try JSONDecoder().decode(SessionMessagesResponse.self, from: Data("""
+        {"messages": [], "model": "gemini-pro-orchestrator-neon", "reasoning_level": null,
+         "model_catalog": \(catalogJSON)}
+        """.utf8))
+        store.applySnapshot(initial)
+        XCTAssertEqual(store.displaySessionModel, "gemini-pro-orchestrator-neon")
+
+        // Host confirms immediate switch, but its immediate post-switch `session.models`
+        // refresh still echoes the pre-respawn baseline while the replacement CLI boots.
+        store.setModelRequestForTesting = { _ in
+            SessionSetModelResponse(
+                ok: true,
+                model: "gemini-4-neon",
+                reasoningLevel: "xhigh",
+                applied: "immediate"
+            )
+        }
+        var staleRefreshCalls = 0
+        store.modelsRequestForTesting = { _ in
+            staleRefreshCalls += 1
+            return try JSONDecoder().decode(SessionModelsResponse.self, from: Data(catalogJSON.utf8))
+        }
+
+        try await store.setSessionModel(model: "gemini-4-neon", effort: "xhigh")
+        for _ in 0..<2_000 where staleRefreshCalls == 0 {
+            await Task.yield()
+        }
+        // Display and observed MUST stay rock-solid on Gemini Neon / xhigh — zero flash-back!
+        XCTAssertEqual(store.displaySessionModel, "gemini-4-neon")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "xhigh")
+        XCTAssertEqual(store.observedSessionModel, "gemini-4-neon")
+        XCTAssertEqual(store.observedSessionReasoningLevel, "xhigh")
+
+        // Stale baseline watch snapshot and `kind: "model"` push (and transient nil) must also be ignored.
+        store.applySnapshot(initial)
+        await store.handle(RemoteEvent(
+            channel: "session:antigravity:768da819-2998-4996-93fc-b0d483f5f764",
+            data: [
+                "kind": "model",
+                "session": "antigravity:768da819-2998-4996-93fc-b0d483f5f764",
+                "model": "gemini-pro-orchestrator-neon",
+                "reasoning_level": NSNull(),
+            ]
+        ))
+        await store.handle(RemoteEvent(
+            channel: "session:antigravity:768da819-2998-4996-93fc-b0d483f5f764",
+            data: [
+                "kind": "model",
+                "session": "antigravity:768da819-2998-4996-93fc-b0d483f5f764",
+                "model": NSNull(),
+                "reasoning_level": NSNull(),
+            ]
+        ))
+        XCTAssertEqual(store.displaySessionModel, "gemini-4-neon")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "xhigh")
+
+        // A genuine external switch inside TUI to a third model still applies immediately.
+        await store.handle(RemoteEvent(
+            channel: "session:antigravity:768da819-2998-4996-93fc-b0d483f5f764",
+            data: [
+                "kind": "model",
+                "session": "antigravity:768da819-2998-4996-93fc-b0d483f5f764",
+                "model": "claude-opus-5-5",
+                "reasoning_level": "medium",
+            ]
+        ))
+        XCTAssertEqual(store.displaySessionModel, "claude-opus-5-5")
+        XCTAssertEqual(store.displaySessionReasoningLevel, "medium")
+        XCTAssertEqual(store.observedSessionModel, "claude-opus-5-5")
+        XCTAssertEqual(store.observedSessionReasoningLevel, "medium")
+    }
+
+    func testMacComposerIncrementalDiffComputesMinimalUTF16Span() {
+        let append = ComposerTextDiff.incrementalDiff(
+            from: "我正在 Mac 客户端测试" as NSString,
+            to: "我正在 Mac 客户端测试语音输入" as NSString
+        )
+        XCTAssertEqual(append?.range, NSRange(location: 13, length: 0))
+        XCTAssertEqual(append?.replacement, "语音输入")
+
+        let midEdit = ComposerTextDiff.incrementalDiff(
+            from: "Hello 🙂 world!" as NSString,
+            to: "Hello 🚀 world!" as NSString
+        )
+        // UTF-16: "Hello " = 6, "🙂" = 2, " world!" = 7 -> replaces only the 2 UTF-16 units of emoji.
+        XCTAssertEqual(midEdit?.range, NSRange(location: 6, length: 2))
+        XCTAssertEqual(midEdit?.replacement, "🚀")
+
+        XCTAssertNil(ComposerTextDiff.incrementalDiff(from: "same" as NSString, to: "same" as NSString))
+    }
 }

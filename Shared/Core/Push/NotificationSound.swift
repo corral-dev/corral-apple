@@ -5,11 +5,18 @@ import Foundation
 /// iOS keeps the choice in the shared Keychain group because the notification
 /// service extension cannot read the app's defaults; the Mac has no extension.
 nonisolated enum NotificationSound: String, CaseIterable, Identifiable, Sendable {
-    case woodenDuet = "wooden-duet"
-    case waterDrop = "water-drop"
-    case electronicChime = "electronic-chime"
+    case rhodesBloom = "rhodes-bloom"
+    case kotoDew = "koto-dew"
+    case kalimbaSpark = "kalimba-spark"
+    case synthwavePulse = "synthwave-pulse"
+    case bossaPluck = "bossa-pluck"
+    case glassCelesta = "glass-celesta"
+    case chiptuneSpark = "chiptune-spark"
+    case handpanZen = "handpan-zen"
+    case pizzicatoHop = "pizzicato-hop"
+    case futureBell = "future-bell"
 
-    static let `default` = NotificationSound.electronicChime
+    static let `default` = NotificationSound.glassCelesta
     static let storageKey = "corral.notificationSound"
 
     var id: String { rawValue }
@@ -18,14 +25,10 @@ nonisolated enum NotificationSound: String, CaseIterable, Identifiable, Sendable
     var fileName: String { "corral-\(rawValue).caf" }
 
     static func resolve(stored: String?) -> NotificationSound {
-        // Resolve old choices here too: the notification extension reads the
-        // Keychain before the user next opens Settings or launches the app.
-        switch stored {
-        case "chime": .electronicChime
-        case "marimba": .woodenDuet
-        case "tap": .waterDrop
-        default: stored.flatMap(NotificationSound.init(rawValue:)) ?? .default
-        }
+        // Any retired preset (electronic-chime, wooden-duet, water-drop, chime,
+        // marimba, tap) or unknown value resolves cleanly to `.default`, including
+        // when the iOS notification extension reads Keychain while locked.
+        stored.flatMap(NotificationSound.init(rawValue:)) ?? .default
     }
 
     static var selected: NotificationSound {

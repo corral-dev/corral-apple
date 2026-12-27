@@ -15,83 +15,98 @@ struct MacUpdateCommands: Commands {
 struct MacUpdateSettings: View {
     @State private var updater = MacUpdater.shared
     @State private var cliSync = MacCLISync.shared
+    @Environment(\.interfaceScale) private var interfaceScale
 
     var body: some View {
-        Section {
-            Toggle("mac.updates.automatic_checks", isOn: Binding(
-                get: { updater.automaticallyChecksForUpdates },
-                set: { updater.setAutomaticChecks($0) }
-            ))
-            Toggle("mac.updates.automatic_downloads", isOn: Binding(
-                get: { updater.automaticallyDownloadsUpdates },
-                set: { updater.setAutomaticDownloads($0) }
-            ))
-            .disabled(!updater.automaticallyChecksForUpdates || !updater.allowsAutomaticUpdates)
+        MacSettingsCard("mac.updates.title") {
+            MacSettingsToggleRow(
+                title: "mac.updates.automatic_checks",
+                isOn: Binding(
+                    get: { updater.automaticallyChecksForUpdates },
+                    set: { updater.setAutomaticChecks($0) }
+                )
+            )
+
+            if updater.automaticallyChecksForUpdates && updater.allowsAutomaticUpdates {
+                MacSettingsDivider()
+                MacSettingsToggleRow(
+                    title: "mac.updates.automatic_downloads",
+                    isOn: Binding(
+                        get: { updater.automaticallyDownloadsUpdates },
+                        set: { updater.setAutomaticDownloads($0) }
+                    )
+                )
+            }
+
+            MacSettingsDivider()
+
             cliStatusRow
-        } header: {
-            Text("mac.updates.title")
-                .font(.footnote.weight(.medium))
-                .textCase(nil)
         }
+        .animation(.easeInOut(duration: 0.16), value: updater.automaticallyChecksForUpdates)
         .onAppear { updater.ensureStarted() }
         .task { await cliSync.refreshStatusIfIdle() }
     }
 
     @ViewBuilder
     private var cliStatusRow: some View {
-        LabeledContent("mac.updates.cli_status") {
-            HStack(spacing: 8) {
+        MacSettingsRow {
+            MacSettingsRowLabel(title: "mac.updates.cli_status")
+        } trailing: {
+            HStack(spacing: 7 * interfaceScale) {
                 switch cliSync.status {
                 case .idle, .checking:
                     ProgressView().controlSize(.small)
                     Text("mac.updates.cli_checking")
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption)
+                        .foregroundStyle(Palette.inkSecondary)
                 case .synced(let version):
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Palette.accent)
+                    Circle()
+                        .fill(Palette.accent)
+                        .frame(width: 6 * interfaceScale, height: 6 * interfaceScale)
                     Text("mac.updates.cli_synced \(version)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption.monospacedDigit())
+                        .foregroundStyle(Palette.inkSecondary)
                 case .ahead(let cliVersion):
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(Palette.accent)
+                    Circle()
+                        .fill(Palette.accent)
+                        .frame(width: 6 * interfaceScale, height: 6 * interfaceScale)
                     Text("mac.updates.cli_ahead \(cliVersion)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption.monospacedDigit())
+                        .foregroundStyle(Palette.inkSecondary)
                 case .devInstall(let version):
                     Image(systemName: "hammer.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption2)
+                        .foregroundStyle(Palette.inkTertiary)
                     Text("mac.updates.cli_dev \(version)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption.monospacedDigit())
+                        .foregroundStyle(Palette.inkSecondary)
                 case .installing(let version):
                     ProgressView().controlSize(.small)
                     Text("mac.updates.cli_installing \(version)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption.monospacedDigit())
+                        .foregroundStyle(Palette.inkSecondary)
                 case .upgradeAvailable:
                     Text("mac.updates.cli_needs_sync")
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption)
+                        .foregroundStyle(Palette.inkSecondary)
                     Button("action.retry") { cliSync.syncNow() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 case .upgrading(_, let target):
                     ProgressView().controlSize(.small)
                     Text("mac.updates.cli_upgrading \(target)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption.monospacedDigit())
+                        .foregroundStyle(Palette.inkSecondary)
                 case .needsHomebrew:
                     Link("mac.pairing.get_homebrew", destination: MacLocalHostSetup.homebrewURL)
-                        .font(.subheadline)
+                        .interfaceFont(.caption.weight(.medium))
                 case .failed:
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
+                        .interfaceFont(.caption)
                         .foregroundStyle(.orange)
                     Text("mac.updates.cli_needs_sync")
-                        .foregroundStyle(.secondary)
+                        .interfaceFont(.caption)
+                        .foregroundStyle(Palette.inkSecondary)
                     Button("action.retry") { cliSync.syncNow() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)

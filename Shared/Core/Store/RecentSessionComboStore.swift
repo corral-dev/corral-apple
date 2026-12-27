@@ -4,6 +4,7 @@ import Foundation
 struct RecentSessionCombo: Codable, Sendable, Equatable, Identifiable, Hashable {
     var runtimeID: String
     var runtimeName: String?
+    var baseRuntimeID: String? = nil
     var projectPath: String
     var projectName: String?
     var usedAt: Date
@@ -44,6 +45,7 @@ enum RecentSessionComboStore {
         hostID: String,
         runtimeID: String,
         runtimeName: String?,
+        baseRuntimeID: String? = nil,
         projectPath: String,
         projectName: String?
     ) {
@@ -53,6 +55,7 @@ enum RecentSessionComboStore {
         let combo = RecentSessionCombo(
             runtimeID: runtimeID,
             runtimeName: runtimeName,
+            baseRuntimeID: baseRuntimeID,
             projectPath: projectPath,
             projectName: projectName,
             usedAt: Date()

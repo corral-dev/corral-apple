@@ -173,7 +173,7 @@ struct SessionTimeLabel: View {
                 }
                 Text(time)
                     .interfaceFont(Typography.sessionMeta)
-                    .foregroundStyle(Palette.inkSecondary)
+                    .foregroundStyle(Palette.inkTertiary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()
@@ -184,11 +184,14 @@ struct SessionTimeLabel: View {
 
 /// Project name in project ink: list rows and search results.
 struct SessionProjectLabel: View {
+    @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
     let session: SessionSummary
 
-    /// Project ink distinguishes the semibold metadata from the neutral time.
+    /// Compact translucent jade-mist micro-tag separating project identity from preview text.
     var body: some View {
         let project = SessionPresentation.projectName(from: session)
+        let shape = RoundedRectangle(cornerRadius: 4.5 * interfaceScale, style: .continuous)
         Group {
             if project == "~" {
                 Text("sessions.project.home")
@@ -202,6 +205,12 @@ struct SessionProjectLabel: View {
         .foregroundStyle(Palette.sessionProject())
         .lineLimit(1)
         .truncationMode(.tail)
+        .padding(.horizontal, 5 * interfaceScale)
+        .padding(.vertical, 1 * interfaceScale)
+        .background(
+            Palette.accent.opacity(colorScheme == .dark ? 0.16 : 0.09),
+            in: shape
+        )
     }
 }
 

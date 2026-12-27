@@ -90,5 +90,26 @@ class MacVerifyValidatorTests(unittest.TestCase):
         self.assertTrue(any("Pine-green regression" in err for err in res["errors"]))
 
 
+    def test_runtime_log_exception_gate_detects_swallowed_exceptions(self):
+        import subprocess
+        from unittest.mock import patch
+
+        fake_log = subprocess.CompletedProcess(
+            ["/usr/bin/log"],
+            0,
+            stdout="2026-12-27 13:16:20 Corral: NSInternalInconsistencyException NSEvent.m:3861\n",
+            stderr="",
+        )
+        errors = []
+        with patch.object(MOD.subprocess, "run", return_value=fake_log):
+            MOD._check_runtime_log_exceptions([12345], 1000.0, errors)
+        self.assertTrue(any("NSInternalInconsistencyException" in e for e in errors))
+
+        clean_log = subprocess.CompletedProcess(["/usr/bin/log"], 0, stdout="normal startup\n", stderr="")
+        clean_errors = []
+        with patch.object(MOD.subprocess, "run", return_value=clean_log):
+            MOD._check_runtime_log_exceptions([12345], 1000.0, clean_errors)
+        self.assertEqual(clean_errors, [])
+
 if __name__ == "__main__":
     unittest.main()

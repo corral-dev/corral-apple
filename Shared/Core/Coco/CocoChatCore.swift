@@ -215,6 +215,68 @@ nonisolated struct CocoMemoryAuditResponse: Codable, Sendable {
     let entries: [CocoMemoryAuditEntry]
 }
 
+nonisolated enum CocoMemoryTier: String, CaseIterable, Identifiable, Sendable {
+    case core
+    case recall
+
+    var id: String { rawValue }
+
+    var localizationKey: String {
+        switch self {
+        case .core: "coco.memory.tier.core"
+        case .recall: "coco.memory.tier.recall"
+        }
+    }
+}
+
+nonisolated struct CocoMemorySection: Identifiable, Equatable, Sendable {
+    let tier: CocoMemoryTier
+    let items: [CocoMemoryRecord]
+
+    var id: CocoMemoryTier { tier }
+}
+
+nonisolated enum CocoMemoryRemainingTTL: Equatable, Sendable {
+    case days(Int64)
+    case hours(Int64)
+}
+
+nonisolated enum CocoMemoryPolicy {
+    static func tieredSections(from memories: [CocoMemoryRecord]) -> [CocoMemorySection] {
+        let sortRecords: (CocoMemoryRecord, CocoMemoryRecord) -> Bool = { lhs, rhs in
+            if lhs.kind.displayOrder != rhs.kind.displayOrder {
+                return lhs.kind.displayOrder < rhs.kind.displayOrder
+            }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        let core = memories.filter(\.pinned).sorted(by: sortRecords)
+        let recall = memories.filter { !$0.pinned }.sorted(by: sortRecords)
+        var sections: [CocoMemorySection] = []
+        if !core.isEmpty {
+            sections.append(CocoMemorySection(tier: .core, items: core))
+        }
+        if !recall.isEmpty {
+            sections.append(CocoMemorySection(tier: .recall, items: recall))
+        }
+        return sections
+    }
+
+    static func remainingTTL(
+        for expiresAtMs: Int64?,
+        now: Date = Date()
+    ) -> CocoMemoryRemainingTTL? {
+        guard let expiresAtMs else { return nil }
+        let remSeconds = TimeInterval(expiresAtMs) / 1000 - now.timeIntervalSince1970
+        guard remSeconds > 0 else { return nil }
+        let days = Int64(remSeconds / 86_400)
+        if days >= 1 {
+            return .days(days)
+        }
+        let hours = max(1, Int64(ceil(remSeconds / 3600)))
+        return .hours(hours)
+    }
+}
+
 // MARK: - Background Sub-Loop Jobs (`coco.jobs.*`)
 
 nonisolated enum CocoJobStatus: String, Codable, Equatable, Sendable {

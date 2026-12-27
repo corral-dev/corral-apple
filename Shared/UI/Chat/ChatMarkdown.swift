@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -29,6 +30,16 @@ nonisolated enum ChatMarkdown: Sendable {
             self.diagrams = diagrams
         }
     }
+
+    // Process-wide cache for descriptor-derived fonts (italic, bold-italic,
+    // rounded links). AppKit's `NSFont(descriptor:size:)` does not unique
+    // derived fonts, and each distinct `NSCTFont` lazily allocates a ~368 KB
+    // `_glyphAdvancementCache` in UIFoundation.
+    nonisolated(unsafe) private static let derivedFontCache: NSCache<NSString, PlatformFont> = {
+        let cache = NSCache<NSString, PlatformFont>()
+        cache.countLimit = 256
+        return cache
+    }()
 
     // NSCache is thread-safe; mark unsafe for Swift 6 static isolation checks.
     nonisolated(unsafe) private static let cache: NSCache<NSString, CacheBox> = {
@@ -186,6 +197,10 @@ nonisolated enum ChatMarkdown: Sendable {
         baseWeight: PlatformFont.Weight = .regular
     ) -> AttributedString {
         var text = parsed
+        // Strip per-token source positions before styling so AttributedString
+        // runs coalesce and AppKit fixAttributes does not fragment CJK fallback
+        // fonts into duplicate NSCTFont instances.
+        text.markdownSourcePosition = nil
         let bodySize = referenceBodyPointSize * scale
         text.font = PlatformFont.systemFont(ofSize: bodySize, weight: baseWeight)
         applyInlineStyles(&text, bodySize: bodySize, strongWeight: baseWeight == .regular ? .semibold : .bold)
@@ -194,6 +209,11 @@ nonisolated enum ChatMarkdown: Sendable {
 
     private static func style(_ parsed: AttributedString) -> AttributedString {
         var text = parsed
+        // Diagram extraction consumes the unstyled `parsed` copy; stripping
+        // `markdownSourcePosition` here coalesces runs in `ChatMarkdown.cache`
+        // and prevents AppKit `fixAttributes` from allocating duplicate CJK
+        // fallback `NSCTFont` instances (~368 KB glyph cache each).
+        text.markdownSourcePosition = nil
         let bodySize = referenceBodyPointSize
         let bodyFont = PlatformFont.systemFont(ofSize: bodySize)
         text.font = bodyFont
@@ -278,19 +298,28 @@ nonisolated enum ChatMarkdown: Sendable {
         }
     }
 
-    private static func applyBlockStyles(_ text: inout AttributedString, bodySize: CGFloat) {
-        // Forward pass: identify the first run of each listItem identity so
-        // multi-paragraph list items only receive a bullet/ordinal on their
-        // opening paragraph and continuation paragraphs indent cleanly.
+    struct ListMetrics: Sendable {
+        var orderedListIDs: Set<Int> = []
+        var maxOrdinalByListID: [Int: Int] = [:]
         var firstRangeByListItemID: [Int: Range<AttributedString.Index>] = [:]
-        for (intentBlock, intentRange) in text.runs[\.presentationIntent] {
-            guard let intentBlock else { continue }
+
+        mutating func record(_ intentBlock: PresentationIntent, range: Range<AttributedString.Index>) {
             var innermostListItemID: Int?
             var isCodeOrTable = false
+            var pendingOrdinal: Int?
             for comp in intentBlock.components {
                 switch comp.kind {
-                case .listItem:
+                case .listItem(let ordinal):
                     if innermostListItemID == nil { innermostListItemID = comp.identity }
+                    pendingOrdinal = ordinal
+                case .orderedList:
+                    orderedListIDs.insert(comp.identity)
+                    if let ordinal = pendingOrdinal {
+                        maxOrdinalByListID[comp.identity] = max(maxOrdinalByListID[comp.identity] ?? 0, ordinal)
+                    }
+                    pendingOrdinal = nil
+                case .unorderedList:
+                    pendingOrdinal = nil
                 case .codeBlock, .tableCell:
                     isCodeOrTable = true
                 default:
@@ -298,8 +327,91 @@ nonisolated enum ChatMarkdown: Sendable {
                 }
             }
             if !isCodeOrTable, let itemID = innermostListItemID, firstRangeByListItemID[itemID] == nil {
-                firstRangeByListItemID[itemID] = intentRange
+                firstRangeByListItemID[itemID] = range
             }
+        }
+
+        func indents(
+            for intentBlock: PresentationIntent,
+            extraIndent: CGFloat,
+            bodyFont: PlatformFont
+        ) -> (baseIndent: CGFloat, contentIndent: CGFloat, ownListID: Int)? {
+            var listIDs: [Int] = []
+            for comp in intentBlock.components {
+                switch comp.kind {
+                case .unorderedList, .orderedList:
+                    listIDs.append(comp.identity)
+                default:
+                    break
+                }
+            }
+            guard let ownListID = listIDs.first else { return nil }
+            var baseIndent = extraIndent
+            for enclosingID in listIDs.dropFirst() {
+                baseIndent += ChatMarkdown.listMarkerColumnWidth(
+                    isOrdered: orderedListIDs.contains(enclosingID),
+                    maxOrdinal: maxOrdinalByListID[enclosingID] ?? 1,
+                    bodyFont: bodyFont
+                )
+            }
+            let markerColumn = ChatMarkdown.listMarkerColumnWidth(
+                isOrdered: orderedListIDs.contains(ownListID),
+                maxOrdinal: maxOrdinalByListID[ownListID] ?? 1,
+                bodyFont: bodyFont
+            )
+            return (baseIndent, baseIndent + markerColumn, ownListID)
+        }
+    }
+
+    /// Horizontal column width reserved for a list marker plus trailing gap at
+    /// `bodyFont`. Uses digit-stable `"8"` templates for ordered lists and `"☐"`
+    /// for unordered lists so `10.`+, task checkboxes, and zoomed body sizes
+    /// never overshoot the single left tab stop in TextKit 1.
+    static func listMarkerColumnWidth(
+        isOrdered: Bool,
+        maxOrdinal: Int,
+        bodyFont: PlatformFont
+    ) -> CGFloat {
+        let pointSize = bodyFont.pointSize
+        let minColumn = ceil(pointSize * 1.22)
+        let gap = listMarkerGap(for: pointSize)
+        let sampleWidth: CGFloat
+        if isOrdered {
+            let clampedOrdinal = max(1, maxOrdinal)
+            let digits = max(1, String(clampedOrdinal).count)
+            let template = String(repeating: "8", count: digits) + "."
+            let templateWidth = typographicWidth(of: template, font: bodyFont)
+            let actualWidth = typographicWidth(of: "\(clampedOrdinal).", font: bodyFont)
+            sampleWidth = max(templateWidth, actualWidth)
+        } else {
+            sampleWidth = typographicWidth(of: "☐", font: bodyFont)
+        }
+        return max(minColumn, ceil(sampleWidth + gap))
+    }
+
+    static func listMarkerGap(for pointSize: CGFloat) -> CGFloat {
+        max(5, ceil(pointSize * 0.36))
+    }
+
+    static func typographicWidth(of text: String, font: PlatformFont) -> CGFloat {
+        let attrs = [kCTFontAttributeName: font as CTFont] as CFDictionary
+        guard let cfAttr = CFAttributedStringCreate(nil, text as CFString, attrs) else {
+            return CGFloat(text.count) * font.pointSize * 0.65
+        }
+        let line = CTLineCreateWithAttributedString(cfAttr)
+        return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
+    private static func applyBlockStyles(_ text: inout AttributedString, bodySize: CGFloat) {
+        let bodyFont = PlatformFont.systemFont(ofSize: bodySize)
+        // Forward pass: identify the first run of each listItem identity and the
+        // widest ordinal in each ordered list so multi-paragraph list items only
+        // receive a bullet/ordinal on their opening paragraph and 2+/3+ digit
+        // markers align cleanly without overflowing their tab stop.
+        var listMetrics = ListMetrics()
+        for (intentBlock, intentRange) in text.runs[\.presentationIntent] {
+            guard let intentBlock else { continue }
+            listMetrics.record(intentBlock, range: intentRange)
         }
 
         var previousListID = 0
@@ -418,11 +530,22 @@ nonisolated enum ChatMarkdown: Sendable {
             } else if isUnordered || isOrdered {
                 let depth = max(0, listDepth - 1)
                 let extraIndent: CGFloat = isBlockQuote ? CGFloat(blockQuoteDepth) * 14 : 0
-                let isFirstBlockOfItem = firstRangeByListItemID[listItemID]?.lowerBound == intentRange.lowerBound
+                let isFirstBlockOfItem = listMetrics.firstRangeByListItemID[listItemID]?.lowerBound == intentRange.lowerBound
+                let fallbackBase = extraIndent + CGFloat(depth) * listMarkerColumnWidth(
+                    isOrdered: false, maxOrdinal: 1, bodyFont: bodyFont
+                )
+                let fallbackContent = fallbackBase + listMarkerColumnWidth(
+                    isOrdered: isOrdered, maxOrdinal: max(1, listOrdinal), bodyFont: bodyFont
+                )
+                let resolved = listMetrics.indents(
+                    for: intentBlock,
+                    extraIndent: extraIndent,
+                    bodyFont: bodyFont
+                )
                 let listStyle = listParagraphStyle(
                     continuing: previousListID == listID,
-                    depth: depth,
-                    extraIndent: extraIndent,
+                    baseIndent: resolved?.baseIndent ?? fallbackBase,
+                    contentIndent: resolved?.contentIndent ?? fallbackContent,
                     continuationParagraph: !isFirstBlockOfItem
                 )
                 text[intentRange].paragraphStyle = listStyle
@@ -524,13 +647,11 @@ nonisolated enum ChatMarkdown: Sendable {
 
     private static func listParagraphStyle(
         continuing: Bool,
-        depth: Int = 0,
-        extraIndent: CGFloat = 0,
+        baseIndent: CGFloat,
+        contentIndent: CGFloat,
         continuationParagraph: Bool = false
     ) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
-        let baseIndent = extraIndent + CGFloat(depth) * 18
-        let contentIndent = baseIndent + 18
         style.firstLineHeadIndent = continuationParagraph ? contentIndent : baseIndent
         style.tabStops = [NSTextTab(textAlignment: .left, location: contentIndent)]
         style.headIndent = contentIndent
@@ -609,6 +730,10 @@ nonisolated enum ChatMarkdown: Sendable {
     #endif
 
     private static func italicFont(size: CGFloat) -> PlatformFont? {
+        let key = "i:\(size.bitPattern)" as NSString
+        if let cached = derivedFontCache.object(forKey: key) {
+            return cached
+        }
         let base = PlatformFont.systemFont(ofSize: size)
         var traits = base.fontDescriptor.symbolicTraits
         #if canImport(UIKit)
@@ -616,14 +741,22 @@ nonisolated enum ChatMarkdown: Sendable {
         guard let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else {
             return nil
         }
-        return PlatformFont(descriptor: descriptor, size: size)
+        let resolved = PlatformFont(descriptor: descriptor, size: size)
         #else
         traits.insert(.italic)
-        return PlatformFont(descriptor: base.fontDescriptor.withSymbolicTraits(traits), size: size)
+        guard let resolved = PlatformFont(descriptor: base.fontDescriptor.withSymbolicTraits(traits), size: size) else {
+            return nil
+        }
         #endif
+        derivedFontCache.setObject(resolved, forKey: key)
+        return resolved
     }
 
     private static func boldItalicFont(size: CGFloat, weight: PlatformFont.Weight) -> PlatformFont? {
+        let key = "bi:\(size.bitPattern):\(weight.rawValue.bitPattern)" as NSString
+        if let cached = derivedFontCache.object(forKey: key) {
+            return cached
+        }
         #if canImport(UIKit)
         let base = PlatformFont.systemFont(ofSize: size)
         var traits = base.fontDescriptor.symbolicTraits
@@ -632,14 +765,18 @@ nonisolated enum ChatMarkdown: Sendable {
         guard let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else {
             return nil
         }
-        return PlatformFont(descriptor: descriptor, size: size)
+        let resolved = PlatformFont(descriptor: descriptor, size: size)
         #else
         let base = PlatformFont.systemFont(ofSize: size, weight: weight)
         var traits = base.fontDescriptor.symbolicTraits
         traits.insert(.italic)
         traits.insert(.bold)
-        return PlatformFont(descriptor: base.fontDescriptor.withSymbolicTraits(traits), size: size)
+        guard let resolved = PlatformFont(descriptor: base.fontDescriptor.withSymbolicTraits(traits), size: size) else {
+            return nil
+        }
         #endif
+        derivedFontCache.setObject(resolved, forKey: key)
+        return resolved
     }
 
     /// Clickable hyperlink typography: no underline; distinguished from body
@@ -656,6 +793,10 @@ nonisolated enum ChatMarkdown: Sendable {
             return PlatformFont.monospacedSystemFont(ofSize: size * 0.89, weight: .semibold)
         }
         let weight: PlatformFont.Weight = isStrong ? strongWeight : .medium
+        let key = "l:\(size.bitPattern):\(weight.rawValue.bitPattern):\(isItalic ? 1 : 0)" as NSString
+        if let cached = derivedFontCache.object(forKey: key) {
+            return cached
+        }
         let base = PlatformFont.systemFont(ofSize: size, weight: weight)
         #if canImport(UIKit)
         var descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
@@ -666,7 +807,7 @@ nonisolated enum ChatMarkdown: Sendable {
                 descriptor = italicDescriptor
             }
         }
-        return PlatformFont(descriptor: descriptor, size: size)
+        let resolved = PlatformFont(descriptor: descriptor, size: size)
         #else
         var descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
         if isItalic {
@@ -674,8 +815,10 @@ nonisolated enum ChatMarkdown: Sendable {
             traits.insert(.italic)
             descriptor = descriptor.withSymbolicTraits(traits)
         }
-        return PlatformFont(descriptor: descriptor, size: size) ?? base
+        let resolved = PlatformFont(descriptor: descriptor, size: size) ?? base
         #endif
+        derivedFontCache.setObject(resolved, forKey: key)
+        return resolved
     }
 
     /// Applies the clickable hyperlink font to an already-built attributed

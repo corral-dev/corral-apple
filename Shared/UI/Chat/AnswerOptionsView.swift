@@ -3,6 +3,7 @@ import SwiftUI
 /// One compact native surface for answering the latest pending agent request.
 struct AnswerOptionsView: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
     let prompts: [SessionPrompt]
     let isConnected: Bool
     var isBusy = false
@@ -78,6 +79,25 @@ struct AnswerOptionsView: View {
             Palette.assistantBubble,
             in: RoundedRectangle(cornerRadius: Radius.composer * interfaceScale, style: .continuous)
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: Radius.composer * interfaceScale, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(0.15), Color.white.opacity(0.06)]
+                            : [Color.white.opacity(0.88), Palette.inkPrimary.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
+                )
+                .allowsHitTesting(false)
+        }
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.045),
+            radius: 12,
+            y: 3
+        )
         .onAppear(perform: seedDisclosureState)
         .onChange(of: requestID) { _, _ in
             selectedOptionIDs.removeAll()
@@ -112,7 +132,7 @@ struct AnswerOptionsView: View {
                                 }
                             }
                             .sessionFont(.toolMeta)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                         }
                         Text(question.prompt ?? question.summary ?? question.detail ?? question.name ?? String(localized: "chat.question.generic"))
                             .sessionFont(.bubbleBody)
@@ -129,7 +149,7 @@ struct AnswerOptionsView: View {
                     }
                     Image(systemName: expandedQuestionIDs.contains(question.questionID) ? "chevron.up" : "chevron.down")
                         .interfaceFont(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .interfacePadding(.top, Space.xs)
                 }
                 .contentShape(Rectangle())
@@ -162,9 +182,13 @@ struct AnswerOptionsView: View {
             }
         }
         .background(
-            Color(.tertiarySystemGroupedBackground),
+            Palette.pageCanvas,
             in: RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
+                .strokeBorder(Palette.inkPrimary.opacity(0.06), lineWidth: 0.5)
+        }
         .disabled(isBusy || isSubmitting || currentStatus == .delivered || isTerminalRejection(currentStatus))
     }
 
@@ -192,7 +216,7 @@ struct AnswerOptionsView: View {
                     if let description = option.description, !description.isEmpty {
                         Text(description)
                             .sessionFont(.toolMeta)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                             .interfaceFrame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -287,6 +311,9 @@ struct AnswerOptionsView: View {
                 submitLabel
             }
             .buttonStyle(.borderedProminent)
+            #if os(iOS)
+            .buttonBorderShape(.roundedRectangle(radius: Radius.md * interfaceScale))
+            #endif
             .tint(Palette.accent)
             .foregroundStyle(Palette.onAccent)
             .interfaceControlSize(.regular)
@@ -297,6 +324,9 @@ struct AnswerOptionsView: View {
                 submitLabel
             }
             .buttonStyle(.bordered)
+            #if os(iOS)
+            .buttonBorderShape(.roundedRectangle(radius: Radius.md * interfaceScale))
+            #endif
             .interfaceControlSize(.regular)
             .disabled(!canSubmit)
             .accessibilityHint(Text("chat.question.submit_hint"))

@@ -126,6 +126,7 @@ extension SessionDetailMode {
 @MainActor
 struct SessionMenuItems: View {
     let session: SessionSummary
+    var hostID: String? = nil
     var runtimes: [RuntimeEntry] = []
     var runtimesLoaded: Bool = false
     var runtimesLoading: Bool = false
@@ -144,6 +145,7 @@ struct SessionMenuItems: View {
     var onExport: (() -> Void)? = nil
     var onRestart: (() -> Void)? = nil
     var onStop: (() -> Void)? = nil
+    var onCopyLink: (() -> Void)? = nil
     var onCopyCorralID: (() -> Void)? = nil
     var onCopyPath: (() -> Void)? = nil
     var onRequestDelete: (() -> Void)? = nil
@@ -242,6 +244,14 @@ struct SessionMenuItems: View {
         }
 
         Section {
+            let sessionLink = CorralDeepLink.sessionURLString(for: session, hostID: hostID)
+            Button {
+                PlatformPasteboard.copy(sessionLink)
+                onCopyLink?()
+            } label: {
+                Label("session.actions.copy_link", systemImage: "link")
+            }
+            .disabled(sessionLink.isEmpty)
             Button {
                 PlatformPasteboard.copy(corralID)
                 onCopyCorralID?()
@@ -309,10 +319,12 @@ struct SessionMenuItems: View {
                             onHandoff(target)
                         }
                     } label: {
-                        let name = target.name?.isEmpty == false
-                            ? target.name!
-                            : Palette.runtimeDisplayName(target.id)
-                        Text(name.isEmpty ? target.id : name)
+                        let baseName = target.displayName
+                        if let summary = target.modelSummary, target.isCustom {
+                            Text(verbatim: "\(baseName) · \(summary)")
+                        } else {
+                            Text(verbatim: baseName.isEmpty ? target.id : baseName)
+                        }
                     }
                     .disabled(!enabled)
                 }
@@ -329,6 +341,7 @@ struct SessionMenuItems: View {
 @MainActor
 struct SessionActionsMenuView: View {
     let session: SessionSummary
+    var hostID: String? = nil
     /// 接力候选（含来源自身；调用方应在 runtimes.list 回来后传入，已做 available 过滤亦可）。
     var runtimes: [RuntimeEntry]
     /// Empty, pending and failed catalogs have distinct presentations.
@@ -347,6 +360,7 @@ struct SessionActionsMenuView: View {
     var onHandoff: (RuntimeEntry) -> Void
     var onExport: (() -> Void)? = nil
     var onStop: (() -> Void)? = nil
+    var onCopyLink: (() -> Void)? = nil
     var onCopyCorralID: (() -> Void)? = nil
     var onCopyPath: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
@@ -370,6 +384,7 @@ struct SessionActionsMenuView: View {
         Menu {
             SessionMenuItems(
                 session: session,
+                hostID: hostID,
                 runtimes: runtimes,
                 runtimesLoaded: runtimesLoaded,
                 runtimesLoading: runtimesLoading,
@@ -388,6 +403,7 @@ struct SessionActionsMenuView: View {
                 onExport: onExport,
                 onRestart: onRestart,
                 onStop: onStop,
+                onCopyLink: onCopyLink,
                 onCopyCorralID: onCopyCorralID,
                 onCopyPath: onCopyPath,
                 onRequestDelete: onDelete != nil ? { confirmDelete = true } : nil,

@@ -6,6 +6,7 @@ import SwiftUI
 /// timestamp, and unread indicator without adding floating chrome.
 struct CocoPinnedRow: View {
     @Environment(AppModel.self) private var appModel
+    @Environment(\.sessionClock) private var clock
     let hostID: String
     let action: () -> Void
 
@@ -21,49 +22,68 @@ struct CocoPinnedRow: View {
             ?? String(localized: "personal.subtitle")
     }
 
-    private var showsUnreadDot: Bool {
-        guard let attention = previewSession?.attention else { return false }
-        return attention == .unread || attention == .waiting
+    private var statusDotColor: Color? {
+        guard let attention = previewSession?.attention else { return nil }
+        switch attention {
+        case .waiting: return Palette.attentionWaiting
+        case .unread: return Palette.attentionUnread
+        case .working: return Palette.attentionWorking
+        case .none: return nil
+        }
     }
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: Space.md) {
                 ZStack {
-                    Circle()
-                        .fill(Palette.accent.opacity(0.14))
-                        .frame(width: 36, height: 36)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Palette.accent.opacity(0.12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Palette.accent.opacity(0.20), lineWidth: 0.5)
+                                .allowsHitTesting(false)
+                        }
+                        .frame(width: SessionRowLayout.badgeSize, height: SessionRowLayout.badgeSize)
                     Image(systemName: "sparkles")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                 }
                 .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: Space.xs) {
                         Text("personal.title")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(Palette.inkHeading)
-                        Spacer(minLength: 4)
-                        if let mtime = previewSession?.mtime, mtime > 0 {
-                            Text(Date(timeIntervalSince1970: mtime), format: .relative(presentation: .numeric))
-                                .font(.caption2)
-                                .foregroundStyle(Palette.inkSecondary)
-                                .lineLimit(1)
+                        Spacer(minLength: Space.xs)
+                        if let session = previewSession {
+                            let time = SessionPresentation.timeLabel(for: session, now: clock?.date ?? .now)
+                            if !time.isEmpty {
+                                Text(time)
+                                    .font(Typography.sessionMeta)
+                                    .foregroundStyle(Palette.inkSecondary)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
                         }
-                        if showsUnreadDot {
+                        if let dotColor = statusDotColor {
                             Circle()
-                                .fill(Palette.accent)
-                                .frame(width: 8, height: 8)
+                                .fill(dotColor)
+                                .frame(width: TouchTarget.attentionDot, height: TouchTarget.attentionDot)
                         }
                     }
                     Text(verbatim: snippetText)
-                        .font(.subheadline)
+                        .font(Typography.sessionPreview)
                         .foregroundStyle(Palette.inkSecondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Palette.inkTertiary)
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

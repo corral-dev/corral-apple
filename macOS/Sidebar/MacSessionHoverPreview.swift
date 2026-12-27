@@ -394,9 +394,25 @@ struct MacSessionHoverCardView: View {
                 .fill(
                     reduceTransparency
                         ? Palette.elevatedCanvas
-                        : Palette.elevatedCanvas.opacity(colorScheme == .dark ? 0.62 : 0.78)
+                        : (colorScheme == .dark
+                            ? Palette.elevatedCanvas.opacity(0.68)
+                            : Color.white.opacity(0.86))
                 )
                 .glassEffect(reduceTransparency ? .identity : .regular, in: shape)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 14 * scale, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(0.16), Color.white.opacity(0.06)]
+                            : [Color.white.opacity(0.90), Palette.inkPrimary.opacity(0.085)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
+                )
+                .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 14 * scale, style: .continuous))
     }
@@ -465,10 +481,19 @@ struct MacSessionHoverCardView: View {
 
 @MainActor
 final class MacSessionHoverPreviewController: NSResponder {
+    /// UserDefaults key controlling whether hovering a sidebar session opens the quick-preview panel.
+    static let enabledPreferenceKey = "corral.mac.sessionHoverPreviewEnabled"
+    /// Disabled by default (owner decision, 2026-12-27): clicking opens the session directly.
+    static let defaultEnabled = false
     /// Cold open delay: fast enough to feel crisp, slow enough to ignore pointer sweeps.
     static let coldOpenDelay: Duration = .milliseconds(300)
     /// Warm switch delay when scanning across adjacent rows while already open.
     static let warmSwitchDelay: Duration = .milliseconds(60)
+    /// Debounce before sending speculative hover RPCs on a cold pointer entry so
+    /// sweeping the cursor across sidebar rows never floods the host or spawns orphan responses.
+    static let coldPrefetchDebounce: Duration = .milliseconds(120)
+    /// Shorter debounce when switching rows with an already-open hover popover.
+    static let warmPrefetchDebounce: Duration = .milliseconds(45)
     /// Grace period after leaving a row so crossing row separators never flickers.
     static let closeGraceDelay: Duration = .milliseconds(120)
     /// Window after closing during which re-entering a row stays in warm mode.
@@ -504,6 +529,7 @@ final class MacSessionHoverPreviewController: NSResponder {
     private var showTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var fetchTask: Task<Void, Never>?
+    private var inFlightFetchSignature: String?
     private var scrollResyncTask: Task<Void, Never>?
     private var lastClosedAt: TimeInterval = 0
     private var suppressedUntil: TimeInterval = 0
@@ -520,6 +546,26 @@ final class MacSessionHoverPreviewController: NSResponder {
     private var pointerMonitor: Any?
     private var dismissMonitor: Any?
     private var notificationTokens: [NSObjectProtocol] = []
+    private(set) var isEnabled: Bool = MacSessionHoverPreviewController.defaultEnabled
+
+    var hasActivePointerMonitor: Bool { pointerMonitor != nil }
+    var isPanelVisible: Bool { panel?.isVisible == true }
+
+    func setEnabled(_ enabled: Bool) {
+        guard isEnabled != enabled else { return }
+        isEnabled = enabled
+        if !enabled {
+            activeAnchorView = nil
+            tearDown()
+        } else {
+            for anchor in mountedAnchors.allObjects {
+                if let window = anchor.window {
+                    attachSidebarObserversIfNeeded(for: anchor, window: window)
+                    break
+                }
+            }
+        }
+    }
 
     isolated deinit {
         showTask?.cancel()
@@ -544,12 +590,13 @@ final class MacSessionHoverPreviewController: NSResponder {
 
     func register(anchor: HoverAnchorView) {
         mountedAnchors.add(anchor)
+        guard isEnabled else { return }
         if let window = anchor.window {
             attachSidebarObserversIfNeeded(for: anchor, window: window)
         }
         if currentItem?.key == anchor.item.key, panel?.isVisible == true {
             activeAnchorView = anchor
-            prefetchDigestIfNeeded(for: anchor.item, anchorView: anchor)
+            prefetchDigestIfNeeded(for: anchor.item, anchorView: anchor, debounce: .zero)
             updateContentIfNeeded(
                 item: anchor.item,
                 digest: resolvedDigest(for: anchor.item),
@@ -568,6 +615,12 @@ final class MacSessionHoverPreviewController: NSResponder {
     }
 
     func anchorMovedToWindow(_ anchor: HoverAnchorView) {
+        guard isEnabled else {
+            if anchor.window == nil, activeAnchorView === anchor {
+                activeAnchorView = nil
+            }
+            return
+        }
         if let window = anchor.window {
             attachSidebarObserversIfNeeded(for: anchor, window: window)
         } else if activeAnchorView === anchor {
@@ -579,6 +632,7 @@ final class MacSessionHoverPreviewController: NSResponder {
     // MARK: - Hover State Transitions
 
     func rowEntered(item: MacSessionHoverItem, anchorView: HoverAnchorView) {
+        guard isEnabled else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now >= suppressedUntil else { return }
         guard let window = anchorView.window, window.isKeyWindow, window.isVisible else { return }
@@ -588,11 +642,10 @@ final class MacSessionHoverPreviewController: NSResponder {
         activeAnchorView = anchorView
         attachSidebarObserversIfNeeded(for: anchorView, window: window)
 
-        // Start speculative digest fetch immediately during the 300ms hover delay so
-        // the opening prompt (#1) and multi-turn timeline are ready on frame 1.
-        prefetchDigestIfNeeded(for: item, anchorView: anchorView)
-
         if let panel, panel.isVisible, currentItem?.key == item.key {
+            // Pointer moved inside the already-visible row: only fetch if stale/uncached
+            // (deduplicated by `inFlightFetchSignature` so 120 Hz mouseMoved never churns RPCs).
+            prefetchDigestIfNeeded(for: item, anchorView: anchorView, debounce: .zero)
             updateContentIfNeeded(
                 item: item,
                 digest: resolvedDigest(for: item),
@@ -609,11 +662,23 @@ final class MacSessionHoverPreviewController: NSResponder {
         let isWarm = (panel?.isVisible == true) || ((now - lastClosedAt) <= Self.warmWindowSeconds)
         let delay = isWarm ? Self.warmSwitchDelay : Self.coldOpenDelay
 
+        // Debounce speculative digest fetch so rapid mouse sweeps across sidebar rows
+        // send zero cancelled RPCs, while steady hovers still hydrate before the popover opens.
+        prefetchDigestIfNeeded(
+            for: item,
+            anchorView: anchorView,
+            debounce: isWarm ? Self.warmPrefetchDebounce : Self.coldPrefetchDebounce
+        )
+
         pendingKey = item.key
         showTask?.cancel()
         showTask = Task { [weak self, weak anchorView] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, let anchorView else { return }
+            guard self.isEnabled else {
+                self.pendingKey = nil
+                return
+            }
             guard self.pendingKey == item.key else { return }
             guard ProcessInfo.processInfo.systemUptime >= self.suppressedUntil else { return }
             guard let window = anchorView.window, window.isKeyWindow, window.isVisible else { return }
@@ -636,6 +701,11 @@ final class MacSessionHoverPreviewController: NSResponder {
             pendingKey = nil
             showTask?.cancel()
             showTask = nil
+            if inFlightFetchSignature?.hasPrefix("\(key)|") == true {
+                fetchTask?.cancel()
+                fetchTask = nil
+                inFlightFetchSignature = nil
+            }
         }
         guard currentItem?.key == key || pendingKey == nil else { return }
         scheduleHide()
@@ -663,6 +733,7 @@ final class MacSessionHoverPreviewController: NSResponder {
         hideTask = nil
         fetchTask?.cancel()
         fetchTask = nil
+        inFlightFetchSignature = nil
         pendingKey = nil
 
         guard let panel else {
@@ -704,6 +775,7 @@ final class MacSessionHoverPreviewController: NSResponder {
     }
 
     private func handlePointerMoved(in eventWindow: NSWindow?, locationInWindow: NSPoint) {
+        guard isEnabled else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now >= suppressedUntil else { return }
         guard let scrollView = observedScrollView,
@@ -765,11 +837,12 @@ final class MacSessionHoverPreviewController: NSResponder {
 
     /// After scrolling settles, re-evaluate whichever row now sits under a stationary cursor.
     private func schedulePostScrollResync() {
+        guard isEnabled else { return }
         scrollResyncTask?.cancel()
         scrollResyncTask = Task { [weak self] in
             let waitMs = Int((Self.scrollCooldownSeconds * 1000).rounded(.up)) + 20
             try? await Task.sleep(for: .milliseconds(waitMs))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.isEnabled else { return }
             guard ProcessInfo.processInfo.systemUptime >= self.suppressedUntil else { return }
             guard let window = self.observedScrollView?.window, window.isKeyWindow, window.isVisible else { return }
             if let anchor = self.hitTestAnchor(atScreenPoint: NSEvent.mouseLocation, in: window) {
@@ -866,12 +939,21 @@ final class MacSessionHoverPreviewController: NSResponder {
         }
     }
 
-    private func prefetchDigestIfNeeded(for item: MacSessionHoverItem, anchorView: HoverAnchorView) {
+    private func prefetchDigestIfNeeded(
+        for item: MacSessionHoverItem,
+        anchorView: HoverAnchorView,
+        debounce: Duration
+    ) {
+        guard isEnabled else { return }
         let initialLocals = localPendingMessages(for: item.key)
         let initialLocalSig = Self.localSignature(for: initialLocals)
         if let cached = digestCache[item.key],
            cached.mtime == item.session.mtime,
            cached.localSignature == initialLocalSig {
+            return
+        }
+        let fetchSignature = "\(item.key)|\(item.session.mtime)|\(initialLocalSig)"
+        if inFlightFetchSignature == fetchSignature, fetchTask != nil {
             return
         }
         guard let client = clientProvider?(), client.isUsable else { return }
@@ -881,8 +963,18 @@ final class MacSessionHoverPreviewController: NSResponder {
         let supportsUserPrompts = client.supportsUserPrompts
 
         fetchTask?.cancel()
+        inFlightFetchSignature = fetchSignature
         fetchTask = Task { [weak self, weak anchorView, weak client] in
-            guard let self, let client, client.isUsable else { return }
+            defer {
+                if let self, self.inFlightFetchSignature == fetchSignature {
+                    self.inFlightFetchSignature = nil
+                }
+            }
+            if debounce > .zero {
+                try? await Task.sleep(for: debounce)
+            }
+            guard !Task.isCancelled, let self, let client, client.isUsable else { return }
+            guard self.inFlightFetchSignature == fetchSignature else { return }
 
             async let messagesResp: SessionMessagesResponse? = try? await client.call(
                 WireProtocol.mSessionMessages,
@@ -925,7 +1017,8 @@ final class MacSessionHoverPreviewController: NSResponder {
                 reasoningLevel: msgResult?.reasoningLevel
             )
 
-            if self.panel?.isVisible == true,
+            if self.isEnabled,
+               self.panel?.isVisible == true,
                self.currentItem?.key == key,
                let anchorView = anchorView ?? self.activeAnchorView {
                 self.updateContentIfNeeded(item: item, digest: built, anchorView: anchorView, animateFrame: true)
@@ -951,6 +1044,7 @@ final class MacSessionHoverPreviewController: NSResponder {
         anchorView: HoverAnchorView,
         in parentWindow: NSWindow
     ) {
+        guard isEnabled else { return }
         let wasVisible = panel?.isVisible == true
         let panel = ensurePanel(initialItem: item, initialDigest: digest)
         panel.appearance = parentWindow.effectiveAppearance
@@ -1304,6 +1398,8 @@ final class HoverAnchorView: NSView {
         controller?.unregister(anchor: self)
         controller = nil
     }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

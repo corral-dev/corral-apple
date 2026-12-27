@@ -105,10 +105,16 @@ final class ConversationStore {
     var sessionModel: String?
     var sessionReasoningLevel: String?
     var modelCatalog: SessionModelsResponse?
+    /// Offline-first optimistic model/effort projection rendered immediately in
+    /// the composer badge and model picker on frame 0 (including while syncing
+    /// asynchronously or host-deferred during an active turn), while
+    /// `observedSessionModel` stays strictly host-observed ground truth.
+    var displaySessionModel: String?
+    var displaySessionReasoningLevel: String?
+    var displayModelCatalog: SessionModelsResponse?
     /// Observed host evidence for this session only; pending desired switches
     /// stay separate so neither cached catalogs nor optimistic choices are ever
-    /// presented as the session's observed model. Observable so UI badges and
-    /// picker checkmarks update only on actual host evidence.
+    /// presented as the session's observed model.
     var observedSessionModel: String?
     var observedSessionReasoningLevel: String?
     @ObservationIgnored var modelCatalogTemplate: SessionModelsResponse?
@@ -117,6 +123,29 @@ final class ConversationStore {
     @ObservationIgnored var localPendingModel: String?
     @ObservationIgnored var localPendingEffort: String?
     @ObservationIgnored var hasLocalPendingSwitch = false
+    /// Desired selection accepted by the host as `deferred` (or `immediate`
+    /// awaiting keyed refresh) so the composer keeps showing the user's choice
+    /// seamlessly until observed host state catches up or changes externally.
+    @ObservationIgnored var deferredModel: String?
+    @ObservationIgnored var deferredEffort: String?
+    @ObservationIgnored var deferredBaselineModel: String?
+    @ObservationIgnored var deferredBaselineEffort: String?
+    @ObservationIgnored var hasDeferredModelSwitch = false
+    /// Bounded post-switch hold after an `immediate` `session.setModel` reply:
+    /// prevents a stale pre-respawn `session.models` / `kind: "model"` / snapshot
+    /// echoing the old baseline (or transient `nil`) from flashing the composer
+    /// badge back while the replacement CLI finishes booting.
+    struct RecentModelSwitchHold {
+        let baselineModel: String?
+        let baselineEffort: String?
+        let targetModel: String?
+        let targetEffort: String?
+        let expiresAt: Date
+    }
+    @ObservationIgnored var recentModelSwitchHold: RecentModelSwitchHold?
+    static let recentModelSwitchHoldDuration: TimeInterval = 12
+    @ObservationIgnored var inFlightModelSwitchRevision: Int?
+    @ObservationIgnored var inFlightLocalSwitchActive = false
     @ObservationIgnored var modelStateRevision: UInt64 = 0
     @ObservationIgnored var lastActiveChatModelRefreshAt: Date?
     static let maxModelRefreshAttempts = 4
@@ -198,6 +227,11 @@ final class ConversationStore {
         }
         ensureEventSubscription(client)
         requestCatchUp(fullSnapshot: false)
+        if hasPendingMarkRead {
+            Task { [weak self] in
+                await self?.flushPendingMarkRead()
+            }
+        }
     }
 
     /// Connects this conversation store to the shared session list store for both
@@ -230,8 +264,8 @@ final class ConversationStore {
     @ObservationIgnored var catchUpRequested = false
     /// The next catch-up must not trust the local resume cursor (event gap).
     @ObservationIgnored var catchUpFullSnapshot = false
-    @ObservationIgnored var snapshotRetryTask: Task<Void, Never>?
-    @ObservationIgnored var snapshotRetryAttempt = 0
+    /// Unified durable watch driver for `session.watch` (decouples silent UI cache retention from background retries).
+    @ObservationIgnored var watchDriver = DurableWatchDriver()
     /// 将一批实时增量收敛为一次提示选项查询，避免每条消息都占用同一条远程连接。
     @ObservationIgnored var promptRefreshTask: Task<Void, Never>?
     /// 上次成功应用到的历史代次；重连时带给开发机，对不上则改取尾部。
@@ -254,6 +288,13 @@ final class ConversationStore {
     @ObservationIgnored var snapshotWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored var promptRequestRevision = 0
     @ObservationIgnored var hasStopped = false
+    /// Monotonic read-ack generations: guarantees `session.markRead` is never
+    /// silently lost on transient disconnects or key promotions and retries
+    /// automatically once the host connection becomes ready.
+    @ObservationIgnored var markReadRequestedGeneration: UInt64 = 0
+    @ObservationIgnored var markReadConfirmedGeneration: UInt64 = 0
+    @ObservationIgnored var markReadInFlight = false
+    var hasPendingMarkRead: Bool { markReadConfirmedGeneration < markReadRequestedGeneration }
     /// Tail of this conversation's outgoing order (owner requirement 2026-10-11): the
     /// client queues sends, so the host never sees a second input while one is confirming.
     @ObservationIgnored var outboundTail: Task<Void, Never>?
@@ -282,6 +323,8 @@ final class ConversationStore {
     var setModelRequestForTesting: (@MainActor ([String: Any]) async throws -> SessionSetModelResponse)?
     /// Tests intercept keyed `session.models` refresh requests (late evidence, active chat, switch convergence).
     var modelsRequestForTesting: (@MainActor ([String: Any]) async throws -> SessionModelsResponse)?
+    /// Tests intercept `session.markRead` to verify failure retry, coalescing, and reconnect flush.
+    var markReadRequestForTesting: (@MainActor (String) async throws -> Void)?
 #endif
 
     var timelineItems: [ConversationTimelineItem] = []

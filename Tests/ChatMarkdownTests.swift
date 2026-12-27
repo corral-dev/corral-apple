@@ -545,6 +545,180 @@ final class ChatMarkdownTests: XCTestCase {
         XCTAssertEqual(mathAttachments[2].original, "$$E = mc^2$$")
     }
 
+    func testOrderedListMultiDigitAndZoomedMarkersStayOnOneLine() {
+        let source = """
+        10 种风格清单：
+
+        1. **暖电钢和弦** (Rhodes Bloom · Neo-Soul / Lo-Fi Jazz)
+        2. **古筝清露** (Koto Dew · 日系禅意)
+        3. **拇指琴星火** (Kalimba Spark · 原声民谣)
+        4. **合成波微光** (Synthwave Pulse · 80s 模拟复古)
+        5. **巴萨吉他轻拨** (Bossa Pluck · Bossa Nova 爵士)
+        6. **玻璃钢片琴** (Glass Celesta · 现代室内乐)
+        7. **像素星币** (Chiptune Spark · 柔和 16-bit 游戏音)
+        8. **手碟余韵** (Handpan Zen · 世界音乐手碟)
+        9. **弦乐跳音** (Pizzicato Hop · 室内乐拨弦)
+        10. **未来微钟** (Future Bell · 现代极简 FM 电子)
+
+            续行段落必须与正文左对齐。
+
+            - 子项一
+            - [x] 子项任务
+
+        > 10. 引用内双位数项
+
+        100. 三位数起点项
+        101. 三位数第二项
+        """
+        let attributed = ChatMarkdown.attributed(source)
+        let reference = ChatMarkdown.referenceBodyPointSize
+
+        for pointSize in [12.0, 14.0, 17.0, 24.0, 28.0] as [CGFloat] {
+            let bodyFont = UIFont.systemFont(ofSize: pointSize)
+            let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+            let full = NSRange(location: 0, length: mutable.length)
+            mutable.enumerateAttributes(in: full, options: []) { attrs, range, _ in
+                if let existing = attrs[.font] as? UIFont {
+                    let resized = UIFont(
+                        descriptor: existing.fontDescriptor,
+                        size: bodyFont.pointSize * (existing.pointSize / max(reference, 1))
+                    )
+                    mutable.addAttribute(.font, value: resized, range: range)
+                } else {
+                    mutable.addAttribute(.font, value: bodyFont, range: range)
+                }
+            }
+            ChatMarkdownDecorator.applyInPlaceStyles(to: mutable, source: attributed, bodyFont: bodyFont, isUser: false)
+
+            for width in [260.0, 680.0] as [CGFloat] {
+                let storage = NSTextStorage(attributedString: mutable)
+                let layout = ChatMarkdownLayoutManager()
+                let container = NSTextContainer(size: CGSize(width: width, height: 10_000))
+                container.lineFragmentPadding = 0
+                layout.addTextContainer(container)
+                storage.addLayoutManager(layout)
+                layout.ensureLayout(for: container)
+
+                let ns = storage.string as NSString
+                let glyphs = layout.glyphRange(for: container)
+                var g = glyphs.location
+                var bodyXByMarker: [String: CGFloat] = [:]
+                var continuationX: CGFloat?
+                var nestedMarkerX: CGFloat?
+                var quotedItem10Found = false
+                var item100Found = false
+
+                while g < NSMaxRange(glyphs) {
+                    var eff = NSRange()
+                    _ = layout.lineFragmentRect(forGlyphAt: g, effectiveRange: &eff)
+                    let cr = layout.characterRange(forGlyphRange: eff, actualGlyphRange: nil)
+                    let lineText = ns.substring(with: cr)
+                    let trimmed = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                    XCTAssertNotEqual(
+                        lineText, "\t",
+                        "stray tab-only line at pt=\(pointSize) width=\(width)"
+                    )
+                    XCTAssertFalse(
+                        trimmed == "1." || trimmed == "9." || trimmed == "10." || trimmed == "100." || trimmed == "101.",
+                        "marker wrapped onto its own line (\(trimmed)) at pt=\(pointSize) width=\(width)"
+                    )
+
+                    let lineStartX = layout.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: container).minX
+                    if let tabIdx = lineText.firstIndex(of: "\t") {
+                        let marker = String(lineText[..<tabIdx])
+                        let bodyStartOffset = lineText[..<tabIdx].utf16.count + 1
+                        XCTAssertLessThan(
+                            bodyStartOffset, cr.length,
+                            "marker \(marker) missing body text on same line at pt=\(pointSize) width=\(width)"
+                        )
+                        let bodyGlyph = layout.glyphIndexForCharacter(at: cr.location + bodyStartOffset)
+                        let bodyX = layout.boundingRect(forGlyphRange: NSRange(location: bodyGlyph, length: 1), in: container).minX
+                        if marker == "1." || marker == "9." || (marker == "10." && lineText.contains("未来微钟")) {
+                            bodyXByMarker[marker] = bodyX
+                        }
+                        if marker == "10." && lineText.contains("引用") {
+                            quotedItem10Found = true
+                            XCTAssertEqual(lineStartX, 14, accuracy: 1.0, "quoted list marker should respect quote rail")
+                            XCTAssertGreaterThan(bodyX, lineStartX + 18, "quoted item 10 body must stay right of marker")
+                        }
+                        if marker == "◦" && lineText.contains("子项一") {
+                            nestedMarkerX = lineStartX
+                        }
+                        if marker == "100." && lineText.contains("三位数") {
+                            item100Found = true
+                        }
+                    } else if lineText.contains("续行段落") {
+                        continuationX = lineStartX
+                    }
+
+                    g = NSMaxRange(eff)
+                }
+
+                guard let x1 = bodyXByMarker["1."],
+                      let x9 = bodyXByMarker["9."],
+                      let x10 = bodyXByMarker["10."] else {
+                    XCTFail("missing rendered lines for 1./9./10. at pt=\(pointSize) width=\(width)")
+                    continue
+                }
+                XCTAssertEqual(x1, x9, accuracy: 1.0, "items 1 and 9 must align at pt=\(pointSize)")
+                XCTAssertEqual(x9, x10, accuracy: 1.0, "item 10 must align with items 1..9 at pt=\(pointSize)")
+                if let contX = continuationX {
+                    XCTAssertEqual(contX, x10, accuracy: 1.0, "continuation paragraph must align with item 10 body")
+                } else {
+                    XCTFail("missing continuation paragraph at pt=\(pointSize)")
+                }
+                if let childX = nestedMarkerX {
+                    XCTAssertEqual(childX, x10, accuracy: 1.0, "nested list marker must align under item 10 body")
+                } else {
+                    XCTFail("missing nested list item at pt=\(pointSize)")
+                }
+                XCTAssertTrue(quotedItem10Found, "quoted 10. item must stay on one line at pt=\(pointSize)")
+                XCTAssertTrue(item100Found, "3-digit 100. item must stay on one line at pt=\(pointSize)")
+            }
+        }
+    }
+
+    func testHTMLBreakTagsBecomeNewlinesInTablesAndProseButStayLiteralInCode() {
+        let source = """
+        | 阶段 | 改动项 | 成本与风险 |
+        |---|---|---|
+        | **P0** | 1. 替代 `sunset+25m` 硬编码<br>2. 引入 `RH` 吸湿增长<br/>3. 接入 `sctx.bortle` <BR /> 4. 云量分层 | 零费用 |
+
+        正文第一行<br>正文第二行，代码里的 `<br>` 与转义 \\<br> 保持原样。
+
+        ```html
+        <div><br></div>
+        ```
+        """
+        let attributed = ChatMarkdown.attributed(source)
+        let plain = String(attributed.characters)
+
+        XCTAssertTrue(plain.contains("硬编码\n2. 引入 RH 吸湿增长\n3. 接入 sctx.bortle\n4. 云量分层"), plain)
+        XCTAssertTrue(plain.contains("正文第一行\n正文第二行"), plain)
+        XCTAssertTrue(plain.contains("代码里的 <br>"), "inline code <br> must stay literal: \(plain)")
+        XCTAssertTrue(plain.contains("转义 <br>"), "escaped \\<br> must stay literal: \(plain)")
+        XCTAssertTrue(plain.contains("<div><br></div>"), "fenced code <br> must stay literal: \(plain)")
+
+        let tables = MarkdownTableProjection.layouts(in: attributed)
+        XCTAssertEqual(tables.count, 1)
+        XCTAssertEqual(tables.first?.cells.count, 6, "multi-line <br> cell must stay one table cell")
+
+        // Mobile table fallback preserves line breaks and indents continuation lines.
+        let font = UIFont.systemFont(ofSize: 17)
+        let mutable = NSMutableAttributedString(attributedString: NSAttributedString(attributed))
+        mutable.addAttribute(.font, value: font, range: NSRange(location: 0, length: mutable.length))
+        MobileMarkdownTable.apply(to: mutable, source: attributed, bodyFont: font, foreground: .label)
+        let rendered = mutable.string
+        XCTAssertFalse(rendered.contains("硬编码<br>"), rendered)
+        XCTAssertTrue(rendered.contains("  改动项: 1. 替代 sunset+25m 硬编码\n2. 引入 RH 吸湿增长\n3. 接入 sctx.bortle\n4. 云量分层"), rendered)
+
+        let contRange = (rendered as NSString).range(of: "2. 引入 RH 吸湿增长")
+        XCTAssertNotEqual(contRange.location, NSNotFound)
+        let contStyle = mutable.attribute(.paragraphStyle, at: contRange.location, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(contStyle?.firstLineHeadIndent ?? 0, font.pointSize * 1.1, accuracy: 0.5)
+    }
+
     private func nsString(_ attributed: AttributedString) -> NSAttributedString {
         NSAttributedString(attributed)
     }

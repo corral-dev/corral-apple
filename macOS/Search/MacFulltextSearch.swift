@@ -91,7 +91,7 @@ struct MacFulltextSearch: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .interfaceFont(.title3)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
                 .buttonStyle(.borderless)
                 .tint(.primary)

@@ -35,7 +35,14 @@ private final class CorralVoicePluginAdapter: VoiceInputPlugin {
 
     var isUserEnabled: Bool {
         get { settings.isEnabled }
-        set { settings.isEnabled = newValue }
+        set {
+            settings.isEnabled = newValue
+            if newValue {
+                controller.warmUp()
+            } else {
+                controller.releaseStandby()
+            }
+        }
     }
 
     var isEntitled: Bool {
@@ -80,8 +87,23 @@ private final class CorralVoicePluginAdapter: VoiceInputPlugin {
         controller.warmUp()
     }
 
+    func releaseStandby() {
+        controller.releaseStandby()
+    }
+
     func makeSettingsSheet() -> AnyView {
-        AnyView(CorralVoiceSettingsView(store: settings))
+        AnyView(
+            CorralVoiceSettingsView(
+                store: settings,
+                onPreferredDeviceChanged: { [weak self] in
+                    guard let self else { return }
+                    self.controller.releaseStandby()
+                    if self.isUserEnabled {
+                        self.controller.warmUp()
+                    }
+                }
+            )
+        )
     }
 
     private static func mapSnapshot(_ raw: CorralVoiceSnapshot) -> VoiceInputSnapshot {
@@ -97,6 +119,7 @@ private final class CorralVoicePluginAdapter: VoiceInputPlugin {
         }
         return VoiceInputSnapshot(
             phase: phase,
+            isCaptureReady: raw.isCaptureReady,
             rmsLevel: raw.rmsLevel,
             committedText: raw.committedText,
             interimText: raw.interimText

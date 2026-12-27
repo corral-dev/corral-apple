@@ -301,11 +301,13 @@ struct ToolActivityView: View, Equatable {
                 Button(role: .close) {
                     showDetail = false
                 }
+                .tint(.primary)
             } else {
                 Button("action.dismiss", systemImage: "xmark") {
                     showDetail = false
                 }
                 .labelStyle(.iconOnly)
+                .tint(.primary)
             }
         }
     }
@@ -343,16 +345,22 @@ struct ToolActivityView: View, Equatable {
     }
 
     private func summaryCapsule(isOpen: Bool) -> some View {
-        HStack(spacing: Metrics.itemSpacing * interfaceScale) {
+        let border = Palette.inkPrimary.opacity(colorScheme == .dark ? 0.10 : 0.065)
+        return HStack(spacing: Metrics.itemSpacing * interfaceScale) {
             summaryMetadata
 
             Image(systemName: "chevron.right")
                 .interfaceFont(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Palette.inkTertiary)
         }
         .interfacePadding(.horizontal, Metrics.horizontalPadding)
         .interfacePadding(.vertical, Metrics.verticalPadding)
         .background(Palette.assistantBubble, in: Capsule(style: .continuous))
+        .overlay {
+            Capsule(style: .continuous)
+                .strokeBorder(border, lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
         .overlay {
             // The open popover's source stays visibly attached to it.
             Capsule(style: .continuous)
@@ -366,13 +374,13 @@ struct ToolActivityView: View, Equatable {
         HStack(spacing: Metrics.itemSpacing * interfaceScale) {
             Image(systemName: "wrench.and.screwdriver")
                 .interfaceFont(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Palette.inkTertiary)
             Text("chat.agent_activity")
                 .sessionFont(.toolMeta)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.inkSecondary)
             Text("chat.tools_count \(tools.count)")
                 .sessionFont(.toolMeta)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Palette.inkTertiary)
                 .monospacedDigit()
         }
     }

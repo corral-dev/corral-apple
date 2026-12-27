@@ -506,4 +506,85 @@ final class ConversationPresentationTests: XCTestCase {
         XCTAssertNil(store.loadError)
         XCTAssertEqual(store.messages.last?.text, "Recovered after host startup")
     }
+
+#if DEBUG
+    @MainActor private final class MarkReadProbe {
+        var attempts: [String] = []
+        var shouldFail = true
+    }
+
+    func testMarkReadRetriesAfterTransientFailureAndFlushesOnReconnect() async throws {
+        let client = client()
+        defer { client.disconnect() }
+        let store = ConversationStore(sessionKey: "antigravity:retry-read", client: client, live: true, attention: .unread)
+        let probe = MarkReadProbe()
+        store.markReadRequestForTesting = { key in
+            probe.attempts.append(key)
+            if probe.shouldFail {
+                throw URLError(.networkConnectionLost)
+            }
+        }
+
+        await store.markRead()
+        XCTAssertEqual(probe.attempts, ["antigravity:retry-read"])
+        XCTAssertTrue(store.hasPendingMarkRead, "Failed markRead must remain pending for retry")
+
+        // Reconnect / ready flush must retry and clear pending state.
+        probe.shouldFail = false
+        let repull = Task { await store.repullAfterReconnect() }
+        try await finishSnapshot(on: client, text: "Reconnected reply")
+        await repull.value
+
+        XCTAssertEqual(probe.attempts, ["antigravity:retry-read", "antigravity:retry-read"])
+        XCTAssertFalse(store.hasPendingMarkRead, "Successful reconnect flush must clear pending markRead")
+    }
+
+    func testMarkReadQueuedWhileNotReadyFlushesOnReconnect() async throws {
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 0, count: 32))
+        defer { client.disconnect() }
+        // Client is not ready yet: markRead() must queue instead of dropping silently.
+        let store = ConversationStore(sessionKey: "claude:wake-read", client: client, live: false, attention: .unread)
+        await store.markRead()
+        XCTAssertTrue(store.hasPendingMarkRead)
+        XCTAssertTrue(client.pendingRequests.isEmpty)
+
+        // Once the plane connects and repullAfterReconnect runs, session.markRead is sent.
+        _ = client.installPlaneForTesting(isControl: true)
+        client.controlConfirmed = true
+        let repull = Task { await store.repullAfterReconnect() }
+        let readReq = try await request(WireProtocol.mSessionMarkRead, on: client)
+        reply(readReq, on: client, data: ["marked": true, "attention": "none"])
+        try await finishSnapshot(on: client, text: "After wake")
+        await repull.value
+
+        XCTAssertFalse(store.hasPendingMarkRead)
+    }
+
+    func testMarkReadReSendsForCanonicalKeyAfterSessionPromotion() async throws {
+        let client = client()
+        defer { client.disconnect() }
+        let store = ConversationStore(sessionKey: "codex:provisional-1", client: client, live: true, attention: .unread)
+        var sentKeys: [String] = []
+        let gate = SnapshotApplyGate()
+        store.markReadRequestForTesting = { key in
+            sentKeys.append(key)
+            if key == "codex:provisional-1" {
+                await gate.wait()
+            }
+        }
+
+        let first = Task { await store.markRead() }
+        for _ in 0..<2_000 where !gate.entered { await Task.yield() }
+        XCTAssertEqual(sentKeys, ["codex:provisional-1"])
+
+        // While the provisional markRead is in flight, promote to canonical key.
+        store.promoteSessionKey(to: "codex:canonical-1")
+        gate.release()
+        await first.value
+
+        for _ in 0..<2_000 where sentKeys.count < 2 { await Task.yield() }
+        XCTAssertEqual(sentKeys, ["codex:provisional-1", "codex:canonical-1"])
+        XCTAssertFalse(store.hasPendingMarkRead)
+    }
+#endif
 }

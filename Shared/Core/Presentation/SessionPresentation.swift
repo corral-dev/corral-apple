@@ -183,6 +183,35 @@ enum SessionPresentation {
         activityMarker(for: session) != nil || hasUnread(for: session)
     }
 
+    /// Pure visibility rules governing when an open session's unread red dot
+    /// must clear automatically across iOS, iPadOS, and macOS (unifying Apple
+    /// clients with TUI's `flush_visible_read_acks`).
+    enum VisibleReadPolicy {
+        /// iPhone / iPad: the detail conversation is visibly presented only when
+        /// the app is foreground-active, no modal/Coco cover obscures it, and
+        /// either the split shows both columns (regular width) or compact
+        /// navigation is currently on the detail column.
+        static func isMobileDetailVisible(
+            hasSelection: Bool,
+            isRegularWidth: Bool,
+            isCompactDetailColumn: Bool,
+            isSceneActive: Bool,
+            isCoveredByModal: Bool
+        ) -> Bool {
+            guard hasSelection, isSceneActive, !isCoveredByModal else { return false }
+            return isRegularWidth || isCompactDetailColumn
+        }
+
+        /// macOS: a pane is visibly presented only when it is mounted on screen
+        /// (not warm-cached offscreen or hidden behind Coco) and its window is key.
+        static func isMacPaneVisible(
+            isPanePresented: Bool,
+            isWindowKey: Bool
+        ) -> Bool {
+            isPanePresented && isWindowKey
+        }
+    }
+
     /// Presentation surface for a Smart List section header.
     enum SmartHeaderSurface: Equatable, Sendable {
         /// Inline section header inside the scrollable list.

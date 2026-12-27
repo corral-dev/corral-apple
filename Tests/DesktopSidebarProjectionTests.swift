@@ -142,6 +142,42 @@ final class DesktopSidebarProjectionTests: XCTestCase {
         XCTAssertEqual(Set(result.last!.items.map(\.id)), ["session:old", "session:live-old"])
     }
 
+    func testBucketThresholdsUseLocalCalendarDaysAcrossDSTAndTimezone() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 0, minute: 30))!
+        let startToday = calendar.startOfDay(for: now)
+        func start(daysAgo: Int) -> Date {
+            calendar.date(byAdding: .day, value: -daysAgo, to: startToday)!
+        }
+        let thresholds = DesktopSidebarProjection.BucketThresholds(now: now, calendar: calendar)
+        XCTAssertEqual(thresholds.bucket(forMtime: startToday.timeIntervalSince1970), .today)
+        XCTAssertEqual(thresholds.bucket(forMtime: startToday.addingTimeInterval(-1).timeIntervalSince1970), .yesterday)
+        XCTAssertEqual(thresholds.bucket(forMtime: start(daysAgo: 1).timeIntervalSince1970), .yesterday)
+        // 2026-03-08 is a 23-hour spring-forward day; its end still belongs to Sunday.
+        XCTAssertEqual(start(daysAgo: 1).timeIntervalSince(start(daysAgo: 2)), 23 * 3600)
+        XCTAssertEqual(thresholds.bucket(forMtime: start(daysAgo: 1).addingTimeInterval(-1).timeIntervalSince1970), .weekday(1))
+        XCTAssertEqual(thresholds.bucket(forMtime: start(daysAgo: 2).timeIntervalSince1970), .weekday(1))
+        XCTAssertEqual(thresholds.bucket(forMtime: start(daysAgo: 3).timeIntervalSince1970), .weekday(7))
+        XCTAssertEqual(thresholds.bucket(forMtime: start(daysAgo: 6).timeIntervalSince1970), .weekday(4))
+        XCTAssertEqual(thresholds.bucket(forMtime: start(daysAgo: 6).addingTimeInterval(-1).timeIntervalSince1970), .older)
+        XCTAssertEqual(thresholds.bucket(forMtime: 0), .older)
+        XCTAssertEqual(
+            DesktopSidebarProjection.orderedBuckets(now: now, calendar: calendar),
+            [.today, .yesterday, .weekday(1), .weekday(7), .weekday(6), .weekday(5), .weekday(4), .older]
+        )
+        var utcCalendar = calendar
+        utcCalendar.timeZone = TimeZone(identifier: "UTC")!
+        let instant = utcCalendar.date(from: DateComponents(year: 2026, month: 3, day: 9, hour: 3, minute: 30))!
+        let mtime = utcCalendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 20, minute: 0))!
+        let item = DesktopSidebarProjection.Item(
+            session: SessionSummary(key: "tz", runtime: "claude", mtime: mtime.timeIntervalSince1970),
+            split: nil
+        )
+        XCTAssertEqual(DesktopSidebarProjection.bucket(for: item, now: instant, calendar: utcCalendar), .yesterday)
+        XCTAssertEqual(DesktopSidebarProjection.bucket(for: item, now: instant, calendar: calendar), .today)
+    }
+
     func testLiveGroupUsesActivityAndMovesAcrossMidnightWithoutMetadataChanges() {
         let group = DesktopGroup(id: "g", name: "", members: ["a", "b"])
         let layout = DesktopLayout(revision: 0, groups: [group], pinnedSessions: [:])
@@ -398,6 +434,70 @@ final class DesktopSidebarProjectionTests: XCTestCase {
         let grpAfterClear = try XCTUnwrap(afterClearSections.first)
         XCTAssertEqual(grpAfterClear.headerStatusDot(surface: .inline(isExpanded: false)), .waiting)
         XCTAssertEqual(grpAfterClear.headerStatusDot(surface: .stackedDock), .waiting)
+    }
+
+    func testSmartSectionsDeduplicateRowKeysAndMergeDuplicateSectionIDs() throws {
+        let json = """
+        {
+          "revision": 9,
+          "updated_at": 1764820000.0,
+          "sections": [
+            {
+              "id": "grp_corral",
+              "kind": "topic",
+              "name": "Corral",
+              "desc": "Core work",
+              "sessions": [
+                {"key": "antigravity:provisional", "title": "Row 1", "runtime": "antigravity", "mtime": 1764820000.0},
+                {"key": "antigravity:canonical", "title": "Row 1 dup", "runtime": "antigravity", "mtime": 1764819990.0}
+              ]
+            },
+            {
+              "id": "grp_corral",
+              "kind": "topic",
+              "name": "Corral",
+              "desc": "Duplicate topic payload",
+              "sessions": [
+                {"key": "antigravity:second", "title": "Row 2", "runtime": "antigravity", "mtime": 1764819900.0}
+              ]
+            },
+            {
+              "id": "__other__",
+              "kind": "other",
+              "name": "Other",
+              "desc": "",
+              "sessions": [
+                {"key": "antigravity:canonical", "title": "Cross-section dup", "runtime": "antigravity", "mtime": 1764819800.0},
+                {"key": "antigravity:third", "title": "Row 3", "runtime": "antigravity", "mtime": 1764819700.0}
+              ]
+            }
+          ]
+        }
+        """
+        let snapshot = try JSONDecoder().decode(SmartListSnapshot.self, from: Data(json.utf8))
+        let live: [SessionSummary] = [
+            SessionSummary(key: "antigravity:canonical", runtime: "antigravity", title: "Row 1 live", mtime: 1764820000),
+            SessionSummary(key: "antigravity:second", runtime: "antigravity", title: "Row 2 live", mtime: 1764819900),
+            SessionSummary(key: "antigravity:third", runtime: "antigravity", title: "Row 3 live", mtime: 1764819700),
+        ]
+        let sections = DesktopSidebarProjection.smartSections(
+            snapshot: snapshot,
+            sessions: live,
+            layout: .empty,
+            resolveKey: { $0 == "antigravity:provisional" ? "antigravity:canonical" : $0 }
+        )
+        XCTAssertEqual(sections.map(\.id), ["smart-group-grp_corral", "smart-fallback"])
+        XCTAssertEqual(sections[0].items.map(\.session.key), ["antigravity:canonical", "antigravity:second"])
+        XCTAssertEqual(sections[1].items.map(\.session.key), ["antigravity:third"])
+
+        // Cold-start fallback with duplicate session keys must also emit each row identity once.
+        let coldStart = DesktopSidebarProjection.smartSections(
+            snapshot: nil,
+            sessions: [live[0], live[0], live[1]],
+            layout: .empty
+        )
+        XCTAssertEqual(coldStart.count, 1)
+        XCTAssertEqual(coldStart[0].items.map(\.session.key), ["antigravity:canonical", "antigravity:second"])
     }
 }
 

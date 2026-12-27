@@ -9,6 +9,7 @@ struct CorralApp: App {
     /// Ticket already routed for the pending tap. A new ticket replaces the
     /// notification path with the tapped host; repeats of the routed ticket no-op.
     @State private var routedTicket: UInt64?
+    @State private var deepLinkError: String?
     @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
     /// Standalone polish fixture: real question/error views, no pairing or session.
@@ -47,6 +48,10 @@ struct CorralApp: App {
                     SessionDeletionInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSessionListLayout") {
                     SessionListLayoutInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSessionListTap") {
+                    SessionListTapInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSessionDateGroups") {
+                    SessionDateGroupsInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectSmartOtherLayout") {
                     SmartOtherLayoutInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectComposerPopover") {
@@ -61,6 +66,8 @@ struct CorralApp: App {
                     ChatTurnAndExpandInspection()
                 } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectCocoChatLayout") {
                     CocoChatLayoutInspection()
+                } else if ProcessInfo.processInfo.arguments.contains("-CorralInspectNewSessionLayout") {
+                    NewSessionLayoutInspection()
                 } else {
                     SessionSplitRoot()
                 }
@@ -132,16 +139,35 @@ struct CorralApp: App {
                 openPendingNotificationIfReady()
             }
             .onOpenURL { url in
-                Task {
-                    guard let payload = try? PairingPayload.parse(url: url) else { return }
-                    _ = try? await appModel.completePairing(payload, deviceName: UIDeviceName.current)
+                Task { await handleOpenURL(url) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .corralOpenURL)) { note in
+                guard let url = note.object as? URL else { return }
+                Task { await handleOpenURL(url) }
+            }
+            .environment(\.openURL, OpenURLAction { url in
+                if CorralDeepLink.isCorralURL(url) {
+                    Task { await handleOpenURL(url) }
+                    return .handled
                 }
+                return .systemAction
+            })
+            .alert(
+                "deeplink.error.title",
+                isPresented: Binding(get: { deepLinkError != nil }, set: { if !$0 { deepLinkError = nil } })
+            ) {
+                Button("action.ok", role: .cancel) { deepLinkError = nil }
+            } message: {
+                Text(verbatim: deepLinkError ?? "")
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     appModel.handleSceneBecameActive()
                     Task { await PushRegistrar.shared.refreshAuthorizationStatus() }
                     openPendingNotificationIfReady()
+                    if VoiceInputPluginRegistry.shared.isEnabled {
+                        VoiceInputPluginRegistry.shared.plugin.warmUp()
+                    }
                 }
             }
             .onChange(of: PushRegistrar.shared.pendingOpen.ticket) { _, _ in
@@ -155,6 +181,61 @@ struct CorralApp: App {
             }
         }
         .commands { CorralIOSCommands() }
+    }
+
+    private func handleOpenURL(_ url: URL) async {
+        do {
+            let link = try CorralDeepLink.parse(url: url)
+            switch link {
+            case .pair(let payload):
+                _ = try? await appModel.completePairing(payload, deviceName: UIDeviceName.current)
+            case .session(let target):
+                let resolution = CorralDeepLink.resolveHost(
+                    hostHint: target.hostHint,
+                    sessionRef: target.sessionRef,
+                    hosts: appModel.hosts,
+                    selectedHostID: appModel.selectedHost?.hostID,
+                    cachedSessionsForHost: { hostID in
+                        SessionListCache.load(hostID: hostID)?.sessions ?? []
+                    }
+                )
+                switch resolution {
+                case .resolved(let host):
+                    PushRegistrar.shared.openDeepLink(
+                        hostID: host.hostID,
+                        sessionKey: target.sessionRef,
+                        preferredView: target.preferredView,
+                        openInSplit: target.openInSplit
+                    )
+                case .noPairedHosts:
+                    deepLinkError = String(localized: "deeplink.error.no_hosts")
+                case .hostNotFound(let hint):
+                    deepLinkError = String(localized: "deeplink.error.host_not_found \(hint)")
+                case .ambiguousHost(let hint):
+                    deepLinkError = String(localized: "deeplink.error.host_ambiguous \(hint)")
+                }
+            case .coco(let hostHint):
+                let resolution = CorralDeepLink.resolveHost(
+                    hostHint: hostHint,
+                    sessionRef: "coco:main",
+                    hosts: appModel.hosts,
+                    selectedHostID: appModel.selectedHost?.hostID,
+                    cachedSessionsForHost: { _ in [] }
+                )
+                switch resolution {
+                case .resolved(let host):
+                    PushRegistrar.shared.openDeepLink(hostID: host.hostID, sessionKey: "coco:main")
+                case .noPairedHosts:
+                    deepLinkError = String(localized: "deeplink.error.no_hosts")
+                case .hostNotFound(let hint):
+                    deepLinkError = String(localized: "deeplink.error.host_not_found \(hint)")
+                case .ambiguousHost(let hint):
+                    deepLinkError = String(localized: "deeplink.error.host_ambiguous \(hint)")
+                }
+            }
+        } catch {
+            deepLinkError = error.localizedDescription
+        }
     }
 
     /// Notification-tap host leg: each new request ticket selects the tapped

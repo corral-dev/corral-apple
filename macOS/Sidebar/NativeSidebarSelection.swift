@@ -8,6 +8,12 @@ struct NativeSidebarSelection: NSViewRepresentable {
     var onReveal: () -> Void = {}
     /// nil means this marker no longer belongs to the current list structure.
     var selectedState: (() -> Bool?)? = nil
+    /// Canonical session key for this row, used by full-row zero-dead-zone click fallback.
+    var sessionKey: String? = nil
+    /// Invoked if a single left-click lands inside this row's full bounds (including
+    /// side margins, separator edge, or inactive-window first click) and AppKit did
+    /// not already deliver selection to SwiftUI.
+    var onEnsureRowSelected: ((String) -> Void)? = nil
 
     /// Native repairs must not be interpreted as user navigation or batch edits.
     static var isReconcilingSelection = false
@@ -35,7 +41,7 @@ struct NativeSidebarSelection: NSViewRepresentable {
         if allowsProgrammaticInspectionSelection { return true }
         #endif
         guard let event,
-              ProcessInfo.processInfo.systemUptime - event.timestamp < 0.5 else {
+              ProcessInfo.processInfo.systemUptime - event.timestamp < 1.5 else {
             return false
         }
         return TableSelectionHub.isEventTargetedAtSidebar(event)
@@ -57,6 +63,8 @@ struct NativeSidebarSelection: NSViewRepresentable {
         nsView.setRevealSerial(revealSerial)
         nsView.onReveal = onReveal
         nsView.selectedState = selectedState
+        nsView.sessionKey = sessionKey
+        nsView.onEnsureRowSelected = onEnsureRowSelected
         #if DEBUG
         nsView.debugKey = debugKey
         #endif
@@ -79,6 +87,8 @@ struct NativeSidebarSelection: NSViewRepresentable {
     static func dismantleNSView(_ nsView: SelectionAppearanceView, coordinator: ()) {
         nsView.unbindRow()
         nsView.selectedState = nil
+        nsView.sessionKey = nil
+        nsView.onEnsureRowSelected = nil
     }
 
     /// One NotificationCenter observer per mounted `NSTableView` instead of one
@@ -90,6 +100,16 @@ struct NativeSidebarSelection: NSViewRepresentable {
         private var tableID: ObjectIdentifier
         private var members = NSHashTable<SelectionAppearanceView>.weakObjects()
         private var reconcilePending = false
+        nonisolated(unsafe) private var mouseEventMonitor: Any?
+        private var pendingClick: PendingRowClick?
+        private var pendingClickSerial: UInt64 = 0
+
+        private struct PendingRowClick {
+            let serial: UInt64
+            weak var member: SelectionAppearanceView?
+            let key: String
+            let rowIndex: Int
+        }
 
         private init(table: NSTableView) {
             self.table = table
@@ -113,10 +133,149 @@ struct NativeSidebarSelection: NSViewRepresentable {
                 name: didChangeNotification,
                 object: table
             )
+            installMouseDownFallback()
         }
 
         deinit {
+            if let monitor = mouseEventMonitor {
+                NSEvent.removeMonitor(monitor)
+            }
             NotificationCenter.default.removeObserver(self)
+        }
+
+        /// Guarantees zero dead zones across the full width and height of every
+        /// sidebar session row (including macOS 26 16pt side margins, separator
+        /// borders, fractional-scale seams, and inactive-window first clicks where
+        /// `_NSTableRowSeparatorDrawingView` returns `acceptsFirstMouse = false`).
+        /// Preserves Pointer Cancellation (WCAG 2.5.2): dragging outside the row
+        /// before release cancels the fallback cleanly. Never consumes events and
+        /// leaves Cmd/Shift multi-selection, context menus, and inline buttons intact.
+        private func installMouseDownFallback() {
+            mouseEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+                MainActor.assumeIsolated {
+                    switch event.type {
+                    case .leftMouseDown:
+                        self?.handleSidebarLeftMouseDown(event)
+                    case .leftMouseUp:
+                        self?.handleSidebarLeftMouseUp(event)
+                    default:
+                        break
+                    }
+                }
+                return event
+            }
+        }
+
+        private func handleSidebarLeftMouseDown(_ event: NSEvent) {
+            pendingClick = nil
+            guard event.clickCount >= 1,
+                  event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty,
+                  let table, let window = table.window, event.window === window else {
+                return
+            }
+            let scrollView: NSView = table.enclosingScrollView ?? table
+            let ptInScroll = scrollView.convert(event.locationInWindow, from: nil)
+            guard scrollView.visibleRect.contains(ptInScroll) else { return }
+
+            // Ignore clicks on floating overlays or nested controls (buttons, disclosure chevrons, text fields).
+            if let contentView = window.contentView,
+               let container = contentView.superview,
+               let hitView = contentView.hitTest(container.convert(event.locationInWindow, from: nil)) {
+                if hitView is NSControl || hitView is NSTextView { return }
+                var ancestor: NSView? = hitView
+                while let v = ancestor, v !== table {
+                    if v is NSButton { return }
+                    ancestor = v.superview
+                }
+                if !hitView.isDescendant(of: table) && hitView !== table { return }
+            }
+
+            let ptInTable = table.convert(event.locationInWindow, from: nil)
+            let rowIndex = resolvedRowIndex(in: table, at: ptInTable)
+            guard rowIndex >= 0 else { return }
+
+            // Find the session marker mounted on this row.
+            guard let targetMember = members.allObjects.first(where: { $0.rowIndex(in: table) == rowIndex }),
+                  let key = targetMember.sessionKey,
+                  targetMember.onEnsureRowSelected != nil else {
+                return
+            }
+
+            pendingClickSerial &+= 1
+            let serial = pendingClickSerial
+            pendingClick = PendingRowClick(
+                serial: serial,
+                member: targetMember,
+                key: key,
+                rowIndex: rowIndex
+            )
+
+            // If AppKit ran a modal tracking loop on mouseDown and consumed mouseUp
+            // internally, rescue selection ONLY when AppKit itself kept this row
+            // selected (meaning the user did not drag away to cancel).
+            DispatchQueue.main.async { [weak self, weak table, weak targetMember] in
+                guard let self, let table, table.window != nil, let targetMember else { return }
+                guard let pending = self.pendingClick, pending.serial == serial else { return }
+                if targetMember.selectedState?() == true {
+                    self.pendingClick = nil
+                    return
+                }
+                guard let currentIdx = targetMember.rowIndex(in: table),
+                      currentIdx >= 0,
+                      table.selectedRowIndexes == IndexSet(integer: currentIdx) else {
+                    return
+                }
+                self.pendingClick = nil
+                Self.suppressSelectionEmphasis(in: table)
+                targetMember.onEnsureRowSelected?(pending.key)
+            }
+        }
+
+        private func handleSidebarLeftMouseUp(_ event: NSEvent) {
+            guard let pending = pendingClick else { return }
+            pendingClick = nil
+            guard let table, let window = table.window, event.window === window,
+                  let targetMember = pending.member,
+                  let ensureSelected = targetMember.onEnsureRowSelected else {
+                return
+            }
+            // Pointer Cancellation (WCAG 2.5.2): require release inside the pressed
+            // row's bounds (with ±3 pt vertical seam tolerance for fractional scale).
+            let ptInTable = table.convert(event.locationInWindow, from: nil)
+            let targetIdx = targetMember.rowIndex(in: table) ?? pending.rowIndex
+            guard targetIdx >= 0, targetIdx < table.numberOfRows else { return }
+            let rowRect = table.rect(ofRow: targetIdx).insetBy(dx: 0, dy: -3)
+            guard rowRect.contains(ptInTable) else { return }
+
+            // Defer one runloop turn so native AppKit selection runs first.
+            // Only intervene if native selection did not switch to this row.
+            DispatchQueue.main.async { [weak table, weak targetMember] in
+                guard let table, table.window != nil, let targetMember else { return }
+                if targetMember.selectedState?() == true { return }
+                if let currentIdx = targetMember.rowIndex(in: table),
+                   currentIdx >= 0,
+                   table.selectedRowIndexes != IndexSet(integer: currentIdx) {
+                    NativeSidebarSelection.isReconcilingSelection = true
+                    table.selectRowIndexes(IndexSet(integer: currentIdx), byExtendingSelection: false)
+                    Self.suppressSelectionEmphasis(in: table)
+                    NativeSidebarSelection.isReconcilingSelection = false
+                }
+                ensureSelected(pending.key)
+            }
+        }
+
+        /// Resolves the row at `point`, falling back ±3 pt vertically on subpixel
+        /// seams that can appear under fractional `interfaceScale`.
+        private func resolvedRowIndex(in table: NSTableView, at point: NSPoint) -> Int {
+            let direct = table.row(at: point)
+            if direct >= 0 { return direct }
+            for delta in [CGFloat(1), -1, 2, -2, 3, -3] {
+                let probe = NSPoint(x: point.x, y: point.y + delta)
+                guard table.visibleRect.contains(probe) else { continue }
+                let candidate = table.row(at: probe)
+                if candidate >= 0 { return candidate }
+            }
+            return -1
         }
 
         static func register(_ member: SelectionAppearanceView, for table: NSTableView) -> TableSelectionHub {
@@ -168,6 +327,11 @@ struct NativeSidebarSelection: NSViewRepresentable {
         func unregister(_ member: SelectionAppearanceView) {
             members.remove(member)
             if members.count == 0 || table == nil {
+                if let monitor = mouseEventMonitor {
+                    NSEvent.removeMonitor(monitor)
+                    mouseEventMonitor = nil
+                }
+                pendingClick = nil
                 NotificationCenter.default.removeObserver(self)
                 Self.hubs.removeValue(forKey: tableID)
             }
@@ -231,6 +395,8 @@ struct NativeSidebarSelection: NSViewRepresentable {
         private var selectionRepairPending = false
         var lastKnownSelected: Bool?
         var selectedState: (() -> Bool?)?
+        var sessionKey: String?
+        var onEnsureRowSelected: ((String) -> Void)?
         #if DEBUG
         var debugKey: String?
         #endif
@@ -290,6 +456,12 @@ struct NativeSidebarSelection: NSViewRepresentable {
             observation?.invalidate()
             observation = nil
             row = nil
+        }
+
+        fileprivate func rowIndex(in table: NSTableView) -> Int? {
+            guard window != nil, let row = self.row else { return nil }
+            let index = table.row(for: row)
+            return index >= 0 ? index : nil
         }
 
         fileprivate func desiredSelectedRowIndex(in table: NSTableView) -> Int? {

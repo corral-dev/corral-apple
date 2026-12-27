@@ -112,15 +112,20 @@ final class MacWorkspace {
     @ObservationIgnored private var glideSerial = 0
     @ObservationIgnored private var searchLocateTask: Task<Void, Never>?
     private(set) var layout: DesktopLayout = .empty
+    /// Incremented by explicit user sidebar mutations (pin/unpin, delete, new
+    /// session) so `MacSidebar` rebases any active pointer-hover freeze right away.
+    private(set) var sidebarMutationRevision: UInt64 = 0
     /// True while `layout` holds a cached SWR snapshot prior to the first live
     /// host `layout.watch` response for this host (allows lower revisions after host restart).
     @ObservationIgnored private var layoutHydratedFromCache = false
+    @ObservationIgnored private let layoutWatchDriver = DurableWatchDriver()
     /// A failed action's message for the window alert.
     var actionError: String?
     /// Transient feedback for long-running or clipboard/lifecycle actions.
     enum TransientFeedback: Equatable {
         case exporting(String)
         case copied(String)
+        case copiedLink(String)
         case copiedCorralID(String)
         case copiedPrompt(String)
         case copiedAllPrompts(String)
@@ -133,7 +138,7 @@ final class MacWorkspace {
         var isBusy: Bool {
             switch self {
             case .exporting, .stopping, .stoppingBatch: true
-            case .copied, .copiedCorralID, .copiedPrompt, .copiedAllPrompts, .copiedDiagnostics, .stopped, .stoppedBatch: false
+            case .copied, .copiedLink, .copiedCorralID, .copiedPrompt, .copiedAllPrompts, .copiedDiagnostics, .stopped, .stoppedBatch: false
             }
         }
     }
@@ -788,6 +793,11 @@ final class MacWorkspace {
         let canonical = canonicalPaneKey(key)
         guard !PendingPane.isPending(canonical), !ProjectShell.isShellKey(canonical) else { return }
         guard feed?.listStore.markReadLocally(key: canonical) == true else { return }
+        if let store = paneSurfaces.existingEntry(for: canonical)?.lifetime.boundStore
+            ?? paneSurfaces.existingEntry(for: key)?.lifetime.boundStore {
+            Task { await store.markRead() }
+            return
+        }
         guard let client = appModel?.client else { return }
         Task { _ = try? await client.call(WireProtocol.mSessionMarkRead, params: ["key": canonical]) }
     }
@@ -1197,6 +1207,7 @@ final class MacWorkspace {
     func stopLayoutWatch() {
         runtimeCatalog.reset()
         layoutGeneration = UUID()
+        layoutWatchDriver.cancel()
         layoutTask?.cancel()
         layoutTask = nil
         let readyID = readyHandlerID
@@ -1230,10 +1241,17 @@ final class MacWorkspace {
     private func pullLayout() async {
         guard let client = layoutClient else { return }
         let generation = layoutGeneration
-        if let snapshot = try? await client.call(WireProtocol.mLayoutWatch, as: DesktopLayout.self) {
-            guard !Task.isCancelled, layoutClient === client, layoutGeneration == generation else { return }
-            applyLayout(snapshot)
-        }
+        await layoutWatchDriver.run(
+            isStillActive: { [weak self] in
+                guard let self else { return false }
+                return self.layoutClient === client && self.layoutGeneration == generation
+            },
+            attempt: { [weak self] _ in
+                let snapshot = try await client.call(WireProtocol.mLayoutWatch, as: DesktopLayout.self)
+                guard let self, !Task.isCancelled, self.layoutClient === client, self.layoutGeneration == generation else { return }
+                self.applyLayout(snapshot)
+            }
+        )
     }
 
     private func applyLayout(_ snapshot: DesktopLayout) {
@@ -1307,6 +1325,7 @@ final class MacWorkspace {
         guard await call(method, params, onFailure: { failure = $0 }) != nil else {
             throw MacSessionBatch.Failure(message: failure ?? String(localized: "error.not_connected"))
         }
+        sidebarMutationRevision &+= 1
     }
 
     func applySessionAction(_ action: MacSessionBatch.Action, key: String) async throws {
@@ -1338,6 +1357,7 @@ final class MacWorkspace {
                 navigation.host.reading[canonicalKey] = nil
             }
             feed?.listStore.removeSession(key: key)
+            sidebarMutationRevision &+= 1
             if let hostID {
                 appModel?.followUpQueue.clearSession(hostID: hostID, sessionKey: key)
             }
@@ -1425,6 +1445,13 @@ final class MacWorkspace {
         }
         await feed?.refresh(showLoading: false)
         showTransientFeedback(.stopped(resolvedKey))
+    }
+
+    func copySessionLink(_ link: String, key: String) {
+        guard !link.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(link, forType: .string)
+        showTransientFeedback(.copiedLink(canonicalPaneKey(key)))
     }
 
     func copyCorralID(_ corralID: String, key: String) {
@@ -1573,6 +1600,7 @@ final class MacWorkspace {
             title: String(localized: "session.new.creating") + " " + title
         )
         addPane(pendingKey, project: project)
+        sidebarMutationRevision &+= 1
         do {
             let created = try await SessionCreationCoordinator.create(
                 hostID: host, runtimeID: runtimeID, cwd: project,
@@ -1617,6 +1645,7 @@ final class MacWorkspace {
     }
 
     func openCreated(_ session: SessionSummary, asPane: Bool, replacing pendingKey: String? = nil) {
+        sidebarMutationRevision &+= 1
         if let pendingKey, pendingPanes.removeValue(forKey: pendingKey) != nil,
            paneKeys.firstIndex(of: pendingKey) == nil {
             // The person closed the reserved slot while creation ran: the

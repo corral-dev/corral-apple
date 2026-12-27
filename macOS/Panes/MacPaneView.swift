@@ -28,10 +28,10 @@ struct MacPaneView: View {
     /// pointing-hand cursor over the terminal/chat text (whose I-beam would
     /// otherwise show through the floating button).
     @State private var promptsButtonHover = false
-    /// Non-observed serial holder: only read in `onDisappear` to ignore stale
-    /// stop tasks, so bumping it in `onAppear` must not trigger a SwiftUI pass.
-    private final class VisibilityBox { var serial = 0 }
-    @State private var visibility = VisibilityBox()
+    /// Non-observed serial/visibility holder: read in `onDisappear` to ignore
+    /// stale stop tasks and by the terminal scroll ack to require a presented
+    /// key window, so updating it must not trigger a SwiftUI pass.
+    @State private var visibility = MacPaneVisibilityState()
 
     init(session: SessionSummary, metadataStore: SessionListStore?, allowsClose: Bool = true,
          autoFocusComposer: Bool = false, retainedStore: ConversationStore? = nil,
@@ -239,8 +239,8 @@ struct MacPaneView: View {
                 .interfacePadding(.trailing, reservesCardMargin ? cardReserve : 0)
                 .interfaceFrame(maxWidth: .infinity, maxHeight: .infinity)
                 // The strip behind the floating card is pane background too:
-                // terminal keeps its emulator black, chat keeps grouped gray.
-                .background(mode == .terminal ? Color(nsColor: TerminalAppearance.background) : Color(.systemGroupedBackground))
+                // terminal keeps its emulator black, chat keeps unified PageCanvas.
+                .background(mode == .terminal ? Color(nsColor: TerminalAppearance.background) : Palette.pageCanvas)
                 .overlay(alignment: .topTrailing) { promptsCard }
                 .overlay {
                     if mode == .chat, store != nil {
@@ -318,10 +318,16 @@ struct MacPaneView: View {
                 if let frame = workspace.paneSurfaces.existingEntry(for: session.key)?.lastFrame {
                     workspace.paneFrames[session.key] = frame
                 }
-                metadataStore?.markReadLocally(key: session.key)
             }
         }
-        .onAppear { metadataStore?.markReadLocally(key: session.key) }
+        .background {
+            MacPaneVisibleReadObserver(
+                session: liveSession,
+                metadataStore: metadataStore,
+                store: store,
+                visibility: visibility
+            )
+        }
         .onDisappear {
             guard lifetime == nil else { return }
             workspace.paneFrames[session.key] = nil
@@ -404,6 +410,7 @@ struct MacPaneView: View {
         let hostID = appModel.selectedHost?.hostID ?? appModel.connectedHostID ?? ""
         if let existing = entry.imageLoaderStorage as? ChatImageLoader {
             existing.bind(client: appModel.client, hostID: hostID)
+            existing.retryTransientFailuresIfNeeded()
             return existing
         }
         let created = ChatImageLoader(client: appModel.client, hostID: hostID, sessionKey: session.key)
@@ -412,7 +419,8 @@ struct MacPaneView: View {
     }
 
     private func acknowledgeTerminalScrollRead() {
-        guard let store, metadataStore?.markReadLocally(key: session.key) == true else { return }
+        guard visibility.isPaneVisiblyActive,
+              let store, metadataStore?.markReadLocally(key: session.key) == true else { return }
         Task { await store.markRead() }
     }
 
@@ -478,6 +486,92 @@ struct MacPaneView: View {
         }
         #endif
         return created
+    }
+}
+
+/// Non-observed pane visibility for event-time read gates (terminal scroll)
+/// and the stale-visit serial.
+private final class MacPaneVisibilityState {
+    var serial = 0
+    var isPaneVisiblyActive = false
+}
+
+/// Isolated visible-read observer. Reads `lifetime.isPresented`,
+/// `controlActiveState` and connection state here so warm pane hide/reveal,
+/// window activation and reconnects never invalidate `MacPaneView`'s
+/// conversation layout. Local clearing and the remote acknowledgement both
+/// require a presented pane in the key window, and each unread activity is
+/// acknowledged once instead of on every trigger input change.
+private struct MacPaneVisibleReadObserver: View {
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.macPaneLifetime) private var lifetime
+    let session: SessionSummary
+    let metadataStore: SessionListStore?
+    let store: ConversationStore?
+    let visibility: MacPaneVisibilityState
+
+    private final class AckStateBox {
+        var state = MacPaneReadAcknowledgementState()
+    }
+    @State private var ackState = AckStateBox()
+
+    var body: some View {
+        let trigger = MacVisiblePaneReadTrigger(
+            isPresented: lifetime?.isPresented ?? true,
+            isKeyWindow: controlActiveState == .key,
+            isUnread: SessionPresentation.hasUnread(for: session),
+            mtime: session.mtime,
+            storeID: store.map(ObjectIdentifier.init),
+            isConnected: appModel.connectionState == .connected
+        )
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: trigger, initial: true) { previous, current in
+                handle(current, previous: previous)
+            }
+    }
+
+    private func handle(_ trigger: MacVisiblePaneReadTrigger,
+                        previous: MacVisiblePaneReadTrigger) {
+        if visibility.isPaneVisiblyActive != trigger.isVisiblyActive {
+            visibility.isPaneVisiblyActive = trigger.isVisiblyActive
+        }
+        guard trigger.isUnread else {
+            ackState.state.reset()
+            guard trigger.isVisiblyActive else { return }
+            if trigger.isConnected && !previous.isConnected, let store {
+                Task { await store.flushPendingMarkRead() }
+            }
+            return
+        }
+        guard trigger.isVisiblyActive,
+              ackState.state.needsAcknowledgement(trigger) else { return }
+        if let store {
+            ackState.state.markAcknowledged(trigger)
+            let metadataStore = self.metadataStore
+            let key = session.key
+            Task { @MainActor in
+                _ = metadataStore?.markReadLocally(key: key)
+                await store.markRead()
+            }
+        } else if let client = appModel.client, client.state == .ready {
+            ackState.state.markAcknowledged(trigger)
+            let metadataStore = self.metadataStore
+            let key = session.key
+            let canonical = metadataStore?.resolvedKey(key) ?? key
+            Task { @MainActor in
+                _ = metadataStore?.markReadLocally(key: key)
+                _ = try? await client.call(WireProtocol.mSessionMarkRead, params: ["key": canonical])
+            }
+        } else {
+            let metadataStore = self.metadataStore
+            let key = session.key
+            Task { @MainActor in
+                _ = metadataStore?.markReadLocally(key: key)
+            }
+        }
     }
 }
 
@@ -821,13 +915,11 @@ private struct MacPaneConnection: View {
                     try? await Task.sleep(for: .milliseconds(45))
                     guard !Task.isCancelled, self.isReady, lifetime?.isPresented ?? true else { return }
                 }
-                async let readMark: Void = owned.markRead()
                 await owned.start()
                 for attempt in 1...4 where owned.loadError != nil && !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(400 * attempt))
                     await owned.retry()
                 }
-                await readMark
             }
         }
 
@@ -980,20 +1072,52 @@ private struct MacChatSurface<Content: View>: NSViewRepresentable {
         let env: EnvironmentSnapshot
     }
 
+    final class Container: NSView {
+        let host: MacPaneHostingView
+
+        init(host: MacPaneHostingView) {
+            self.host = host
+            super.init(frame: .zero)
+            clipsToBounds = true
+            host.sizingOptions = []
+            host.autoresizingMask = [.width, .height]
+            host.frame = bounds
+            addSubview(host)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is not supported")
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard !isHidden, !host.isHidden else { return nil }
+            return super.hitTest(point)
+        }
+
+        override func layout() {
+            if bounds.width > 1, bounds.height > 1, host.frame != bounds {
+                host.frame = bounds
+            }
+            super.layout()
+        }
+    }
+
     final class Coordinator {
         var applied: AppliedKey?
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> MacPaneHostingView {
-        let view = MacPaneHostingView(rootView: AnyView(EmptyView()))
-        view.sizingOptions = []
-        updateNSView(view, context: context)
-        return view
+    func makeNSView(context: Context) -> Container {
+        let host = MacPaneHostingView(rootView: AnyView(EmptyView()))
+        let container = Container(host: host)
+        updateNSView(container, context: context)
+        return container
     }
 
-    func updateNSView(_ view: MacPaneHostingView, context: Context) {
+    func updateNSView(_ container: Container, context: Context) {
+        let view = container.host
         if !isPresented, let responder = view.window?.firstResponder as? NSView,
            responder.isDescendant(of: view) {
             view.window?.makeFirstResponder(nil)
@@ -1001,7 +1125,13 @@ private struct MacChatSurface<Content: View>: NSViewRepresentable {
         if view.isHidden != !isPresented {
             view.isHidden = !isPresented
         }
+        if container.isHidden != !isPresented {
+            container.isHidden = !isPresented
+        }
         guard isPresented else { return }
+        if container.bounds.width > 1, container.bounds.height > 1, view.frame != container.bounds {
+            view.frame = container.bounds
+        }
         let env = context.environment
         let next = AppliedKey(
             content: configKey,
@@ -1037,9 +1167,10 @@ private struct MacChatSurface<Content: View>: NSViewRepresentable {
             .environment(\.dynamicTypeSize, env.dynamicTypeSize))
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MacPaneHostingView,
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Container,
                       context: Context) -> CGSize? {
-        guard let width = proposal.width, let height = proposal.height else { return nil }
+        guard let width = proposal.width, let height = proposal.height,
+              width.isFinite, height.isFinite else { return nil }
         return CGSize(width: width, height: height)
     }
 }

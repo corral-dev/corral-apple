@@ -26,30 +26,42 @@ struct MacPluginsSettings: View {
     private var toggleSlotWidth: CGFloat { 38 * interfaceScale }
 
     var body: some View {
-        Form {
+        Group {
+            MacSettingsPageHeader("settings.plugins") {
+                if let feed, feed.isRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
             if appModel.hosts.isEmpty {
                 if VoiceInputPluginRegistry.shared.isAvailable {
-                    Section {
+                    MacSettingsCard("plugins.installed") {
                         voiceClientPluginRow
-                    } header: {
-                        sectionHeader("plugins.installed")
                     }
                 }
-                Section {
+                MacSettingsCard {
                     ContentUnavailableView("hosts.empty.title", systemImage: "desktopcomputer")
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16 * interfaceScale)
+                        .padding(.vertical, 24 * interfaceScale)
                 }
             } else {
                 if appModel.hosts.count > 1 {
-                    Section {
-                        Picker("mac.settings.machine", selection: Binding(
-                            get: { selectedHost?.hostID ?? "" },
-                            set: { selectedHostID = $0 }
-                        )) {
-                            ForEach(appModel.hosts) { host in
-                                Text(verbatim: host.displayName).tag(host.hostID)
+                    MacSettingsCard {
+                        MacSettingsRow {
+                            MacSettingsRowLabel(title: "mac.settings.machine")
+                        } trailing: {
+                            Picker("", selection: Binding(
+                                get: { selectedHost?.hostID ?? "" },
+                                set: { selectedHostID = $0 }
+                            )) {
+                                ForEach(appModel.hosts) { host in
+                                    Text(verbatim: host.displayName).tag(host.hostID)
+                                }
                             }
+                            .labelsHidden()
+                            .frame(width: 180 * interfaceScale, alignment: .trailing)
+                            .accessibilityLabel(Text("mac.settings.machine"))
                         }
                     }
                 }
@@ -59,8 +71,6 @@ struct MacPluginsSettings: View {
                 }
             }
         }
-        .formStyle(.grouped)
-        .toggleStyle(.switch)
         .task(id: PluginActivationKey(hostID: selectedHost?.hostID, isActive: isActive)) {
             if isActive {
                 await activateFeed(for: selectedHost)
@@ -109,45 +119,51 @@ struct MacPluginsSettings: View {
         }
     }
 
-    private func sectionHeader(_ key: LocalizedStringKey) -> some View {
-        Text(key)
-            .font(.footnote.weight(.medium))
-            .textCase(nil)
-    }
-
     @ViewBuilder
     private func pluginSections(feed: HostPluginFeed) -> some View {
         if feed.isReadonlyPairing {
-            Section {
-                Label("plugins.error.readonly", systemImage: "lock")
-                    .foregroundStyle(.secondary)
+            MacSettingsCard {
+                HStack(spacing: 8 * interfaceScale) {
+                    Image(systemName: "lock")
+                        .interfaceFont(.caption)
+                        .foregroundStyle(Palette.inkSecondary)
+                    Text("plugins.error.readonly")
+                        .interfaceFont(.caption)
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+                .padding(.horizontal, 16 * interfaceScale)
+                .padding(.vertical, 12 * interfaceScale)
             }
         }
 
         if let actionError = feed.actionError, !actionError.isEmpty {
-            Section {
-                LabeledContent {
+            MacSettingsCard {
+                MacSettingsRow {
+                    HStack(spacing: 8 * interfaceScale) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                        Text(verbatim: actionError)
+                            .interfaceFont(.caption)
+                            .foregroundStyle(Palette.inkPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } trailing: {
                     Button("action.retry") {
                         Task { await feed.refresh() }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                } label: {
-                    Label {
-                        Text(verbatim: actionError)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                    }
                 }
             }
         }
 
         switch feed.state {
         case .loading:
-            Section {
+            MacSettingsCard("plugins.installed") {
                 if VoiceInputPluginRegistry.shared.isAvailable {
                     voiceClientPluginRow
+                    MacSettingsDivider()
                 }
                 HStack {
                     Spacer()
@@ -155,38 +171,32 @@ struct MacPluginsSettings: View {
                         .controlSize(.small)
                     Spacer()
                 }
-                .padding(.vertical, 10 * interfaceScale)
-            } header: {
-                sectionHeader("plugins.installed")
+                .padding(.vertical, 16 * interfaceScale)
             }
 
         case .hostUnsupported:
             if VoiceInputPluginRegistry.shared.isAvailable {
-                Section {
+                MacSettingsCard("plugins.installed") {
                     voiceClientPluginRow
-                } header: {
-                    sectionHeader("plugins.installed")
                 }
             }
-            Section {
+            MacSettingsCard {
                 ContentUnavailableView {
                     Label("settings.plugins", systemImage: "puzzlepiece.extension")
                 } description: {
                     Text("plugins.error.host_unsupported")
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12 * interfaceScale)
+                .padding(.vertical, 20 * interfaceScale)
             }
 
         case .failed(let message):
             if VoiceInputPluginRegistry.shared.isAvailable {
-                Section {
+                MacSettingsCard("plugins.installed") {
                     voiceClientPluginRow
-                } header: {
-                    sectionHeader("plugins.installed")
                 }
             }
-            Section {
+            MacSettingsCard {
                 ContentUnavailableView {
                     Label("settings.plugins", systemImage: "exclamationmark.triangle")
                 } description: {
@@ -198,7 +208,7 @@ struct MacPluginsSettings: View {
                     .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12 * interfaceScale)
+                .padding(.vertical, 20 * interfaceScale)
             }
 
         case .ready(let snapshot):
@@ -209,30 +219,11 @@ struct MacPluginsSettings: View {
     @ViewBuilder
     private func readySections(feed: HostPluginFeed, snapshot: HostPluginsSnapshot) -> some View {
         let reserveAccessoryColumn = VoiceInputPluginRegistry.shared.isAvailable || !feed.isReadonlyPairing
+        let hasVoice = VoiceInputPluginRegistry.shared.isAvailable
 
-        Section {
-            if VoiceInputPluginRegistry.shared.isAvailable {
-                voiceClientPluginRow
-            }
-            if snapshot.plugins.isEmpty && !VoiceInputPluginRegistry.shared.isAvailable {
-                Text("plugins.empty")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(snapshot.plugins) { plugin in
-                    installedRow(
-                        plugin: plugin,
-                        feed: feed,
-                        reserveAccessoryColumn: reserveAccessoryColumn
-                    )
-                }
-            }
-        } header: {
+        MacSettingsCard {
             HStack(spacing: 8 * interfaceScale) {
-                sectionHeader("plugins.installed")
-                if feed.isRefreshing {
-                    ProgressView()
-                        .controlSize(.small)
-                }
+                MacSettingsSectionTitle("plugins.installed")
                 Spacer()
                 if !snapshot.healthy && !feed.isReadonlyPairing {
                     Button("plugins.repair") {
@@ -241,29 +232,51 @@ struct MacPluginsSettings: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(feed.isBusy)
+                    .padding(.bottom, 5 * interfaceScale)
+                }
+            }
+        } content: {
+            if hasVoice {
+                voiceClientPluginRow
+            }
+            if snapshot.plugins.isEmpty && !hasVoice {
+                Text("plugins.empty")
+                    .interfaceFont(.subheadline)
+                    .foregroundStyle(Palette.inkSecondary)
+                    .padding(.horizontal, 16 * interfaceScale)
+                    .padding(.vertical, 14 * interfaceScale)
+            } else {
+                ForEach(Array(snapshot.plugins.enumerated()), id: \.element.id) { index, plugin in
+                    if hasVoice || index > 0 {
+                        MacSettingsDivider()
+                    }
+                    installedRow(
+                        plugin: plugin,
+                        feed: feed,
+                        reserveAccessoryColumn: reserveAccessoryColumn
+                    )
                 }
             }
         } footer: {
             if let backend = snapshot.skillSyncBackend, !backend.isEmpty, backend != "none" {
-                Text("plugins.skills_synced_via \(backend)")
-                    .interfaceFont(.caption)
-                    .foregroundStyle(.secondary)
+                MacSettingsSectionFooter("plugins.skills_synced_via \(backend)")
             }
         }
 
         let installable = snapshot.catalog.filter { !$0.installed }
         if !installable.isEmpty {
-            Section {
-                ForEach(installable) { item in
+            MacSettingsCard("plugins.available") {
+                ForEach(Array(installable.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 {
+                        MacSettingsDivider()
+                    }
                     catalogRow(item: item, feed: feed)
                 }
-            } header: {
-                sectionHeader("plugins.available")
             }
         }
     }
 
-    // MARK: - Unified Plugin Rows
+    // MARK: - Unified Two-Tier Plugin Rows
 
     @ViewBuilder
     private var voiceClientPluginRow: some View {
@@ -272,13 +285,13 @@ struct MacPluginsSettings: View {
         let proInk = Palette.proAccent(for: colorScheme)
         let proBg = Palette.proBadgeFill(for: colorScheme)
         let showUpgradeAction = !plugin.isEntitled && AccountPluginRegistry.shared.isAvailable
-        let metadata: String = showUpgradeAction
+        let helpSummary: String = showUpgradeAction
             ? "⌘I"
             : "⌘I · \(plugin.statusSummary(for: locale))"
 
         pluginRow(
             symbol: "waveform",
-            iconTint: isEnabled ? proInk : .secondary,
+            iconTint: isEnabled ? proInk : Palette.inkSecondary,
             iconFill: isEnabled ? proBg : neutralIconFill,
             title: Text("voice.input.settings"),
             badge: {
@@ -293,7 +306,7 @@ struct MacPluginsSettings: View {
             warning: nil,
             description: Text("voice.plugin.description"),
             issue: nil,
-            metadata: metadata,
+            helpMetadata: helpSummary,
             trailing: {
                 HStack(alignment: .center, spacing: 8 * interfaceScale) {
                     if showUpgradeAction {
@@ -313,22 +326,18 @@ struct MacPluginsSettings: View {
                             set: { plugin.isUserEnabled = $0 }
                         ))
                         .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                         .fixedSize()
                         .accessibilityLabel(Text("voice.input.settings"))
                     }
 
-                    Button {
+                    MacSettingsIconButton(
+                        systemImage: "gearshape",
+                        helpKey: "voice.plugin.configure"
+                    ) {
                         showVoiceSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .interfaceFont(.callout)
-                            .foregroundStyle(.secondary)
-                            .frame(width: trailingAccessorySize, height: trailingAccessorySize)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
-                    .help(Text("voice.plugin.configure"))
-                    .accessibilityLabel(Text("voice.plugin.configure"))
                 }
             }
         )
@@ -341,13 +350,13 @@ struct MacPluginsSettings: View {
         reserveAccessoryColumn: Bool
     ) -> some View {
         let isRunning = plugin.operation?.isRunning == true || feed.pendingPlugins.contains(plugin.name)
-        let metadata = plugin.commands.isEmpty
+        let commandsTooltip = plugin.commands.isEmpty
             ? nil
             : plugin.commands.map { "corral \($0)" }.joined(separator: " · ")
 
         pluginRow(
             symbol: Self.symbol(forPluginName: plugin.name),
-            iconTint: plugin.enabled ? Palette.accent : .secondary,
+            iconTint: plugin.enabled ? Palette.accent : Palette.inkSecondary,
             iconFill: plugin.enabled
                 ? Palette.accent.opacity(colorScheme == .dark ? 0.16 : 0.10)
                 : neutralIconFill,
@@ -356,7 +365,7 @@ struct MacPluginsSettings: View {
                 if !plugin.version.isEmpty {
                     pluginPillBadge(
                         label: Text(verbatim: "v\(plugin.version)"),
-                        foreground: .secondary,
+                        foreground: Palette.inkTertiary,
                         background: neutralBadgeFill,
                         monospaced: true,
                         bold: false
@@ -366,18 +375,17 @@ struct MacPluginsSettings: View {
             warning: !plugin.isHealthy ? (plugin.issue ?? plugin.status) : nil,
             description: plugin.description.isEmpty ? nil : Text(verbatim: plugin.description),
             issue: (!plugin.isHealthy && !(plugin.issue ?? "").isEmpty) ? plugin.issue : nil,
-            metadata: metadata,
+            helpMetadata: commandsTooltip,
             trailing: {
                 HStack(alignment: .center, spacing: 8 * interfaceScale) {
                     if !plugin.isHealthy && !feed.isReadonlyPairing {
-                        Button("plugins.repair") {
+                        MacSettingsPillButton(
+                            title: "plugins.repair",
+                            role: .subtle,
+                            disabled: feed.isBusy
+                        ) {
                             Task { await feed.repair() }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .disabled(feed.isBusy)
                     }
 
                     toggleSlot {
@@ -390,6 +398,8 @@ struct MacPluginsSettings: View {
                                 set: { next in Task { await feed.setEnabled(name: plugin.name, enabled: next) } }
                             ))
                             .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
                             .fixedSize()
                             .accessibilityLabel(Text(verbatim: plugin.name))
                             .disabled(feed.isReadonlyPairing)
@@ -414,13 +424,13 @@ struct MacPluginsSettings: View {
                         } label: {
                             Image(systemName: "ellipsis.circle")
                                 .interfaceFont(.callout)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Palette.inkSecondary)
                                 .frame(width: trailingAccessorySize, height: trailingAccessorySize)
                                 .contentShape(Rectangle())
                         }
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)
-                        .tint(.secondary)
+                        .tint(Palette.inkSecondary)
                         .frame(width: trailingAccessorySize, height: trailingAccessorySize)
                         .help(Text("action.more"))
                         .accessibilityLabel(Text("action.more"))
@@ -437,20 +447,20 @@ struct MacPluginsSettings: View {
     @ViewBuilder
     private func catalogRow(item: CatalogPluginItem, feed: HostPluginFeed) -> some View {
         let isRunning = item.operation?.isRunning == true || feed.pendingPlugins.contains(item.name)
-        let metadata = item.commands.isEmpty
+        let commandsTooltip = item.commands.isEmpty
             ? nil
             : item.commands.map { "corral \($0)" }.joined(separator: " · ")
 
         pluginRow(
             symbol: Self.symbol(forPluginName: item.name),
-            iconTint: .secondary,
+            iconTint: Palette.inkSecondary,
             iconFill: neutralIconFill,
             title: Text(verbatim: item.name),
             badge: {
                 if !item.latestVersion.isEmpty {
                     pluginPillBadge(
                         label: Text(verbatim: "v\(item.latestVersion)"),
-                        foreground: .secondary,
+                        foreground: Palette.inkTertiary,
                         background: neutralBadgeFill,
                         monospaced: true,
                         bold: false
@@ -460,21 +470,20 @@ struct MacPluginsSettings: View {
             warning: nil,
             description: item.description.isEmpty ? nil : Text(verbatim: item.description),
             issue: nil,
-            metadata: metadata,
+            helpMetadata: commandsTooltip,
             trailing: {
                 if isRunning {
                     ProgressView()
                         .controlSize(.small)
                         .frame(width: toggleSlotWidth, alignment: .trailing)
                 } else {
-                    Button("plugins.install") {
+                    MacSettingsPillButton(
+                        title: "plugins.install",
+                        role: .subtle,
+                        disabled: feed.isReadonlyPairing
+                    ) {
                         Task { await feed.install(spec: item.name) }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .disabled(feed.isReadonlyPairing)
                 }
             }
         )
@@ -483,11 +492,11 @@ struct MacPluginsSettings: View {
     // MARK: - Shared Row Primitives
 
     private var neutralIconFill: Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)
+        MacSettingsSurface.subtleWell(for: colorScheme)
     }
 
     private var neutralBadgeFill: Color {
-        Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.05)
+        MacSettingsSurface.subtleWell(for: colorScheme)
     }
 
     @ViewBuilder
@@ -500,16 +509,17 @@ struct MacPluginsSettings: View {
         warning: String?,
         description: Text?,
         issue: String?,
-        metadata: String?,
+        helpMetadata: String?,
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
         HStack(alignment: .center, spacing: 12 * interfaceScale) {
-            pluginIconBadge(symbol: symbol, tint: iconTint, fill: iconFill)
+            MacSettingsIconWell(symbol: symbol, tint: iconTint, fill: iconFill)
 
-            VStack(alignment: .leading, spacing: 3 * interfaceScale) {
+            VStack(alignment: .leading, spacing: 2.5 * interfaceScale) {
                 HStack(alignment: .center, spacing: 6 * interfaceScale) {
                     title
-                        .fontWeight(.medium)
+                        .interfaceFont(.body.weight(.medium))
+                        .foregroundStyle(Palette.inkHeading)
                         .lineLimit(1)
                     badge()
                     if let warning {
@@ -522,7 +532,8 @@ struct MacPluginsSettings: View {
                 if let description {
                     description
                         .interfaceFont(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let issue {
@@ -531,37 +542,20 @@ struct MacPluginsSettings: View {
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let metadata {
-                    Text(verbatim: metadata)
-                        .interfaceFont(.caption2.monospaced())
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             trailing()
                 .fixedSize()
         }
-        .padding(.vertical, 4 * interfaceScale)
+        .padding(.horizontal, 16 * interfaceScale)
+        .padding(.vertical, 12 * interfaceScale)
+        .help(helpMetadata ?? "")
     }
 
     private func toggleSlot<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(width: toggleSlotWidth, alignment: .center)
-    }
-
-    private func pluginIconBadge(symbol: String, tint: Color, fill: Color) -> some View {
-        RoundedRectangle(cornerRadius: 8 * interfaceScale, style: .continuous)
-            .fill(fill)
-            .frame(width: 32 * interfaceScale, height: 32 * interfaceScale)
-            .overlay {
-                Image(systemName: symbol)
-                    .interfaceFont(.subheadline.weight(.semibold))
-                    .foregroundStyle(tint)
-            }
-            .accessibilityHidden(true)
     }
 
     private func pluginPillBadge(

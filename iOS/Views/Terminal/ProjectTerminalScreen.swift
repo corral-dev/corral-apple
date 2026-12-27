@@ -8,6 +8,7 @@ struct ProjectTerminalScreen: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let project: String
 
     init(project: String) {
@@ -81,12 +82,19 @@ struct ProjectTerminalScreen: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
-            Button("action.done") { dismiss() }
+            if #available(iOS 26.0, *) {
+                Button(role: .close) { dismiss() }
+                    .tint(.primary)
+            } else {
+                Button("action.done") { dismiss() }
+                    .tint(.primary)
+            }
         }
         ToolbarItem(placement: .primaryAction) {
             Button(action: newTab) {
                 Label("terminal.panel.new_tab", systemImage: "plus")
             }
+            .tint(.primary)
             .disabled(store.isWorking || !isReady)
         }
         ToolbarItem(placement: .primaryAction) {
@@ -107,8 +115,17 @@ struct ProjectTerminalScreen: View {
                     }
                 }
             } label: {
-                Label("terminal.panel.tabs", systemImage: "square.on.square")
+                if store.shells.count > 1 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "square.on.square")
+                        Text(verbatim: "\(store.shells.count)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                    }
+                } else {
+                    Label("terminal.panel.tabs", systemImage: "square.on.square")
+                }
             }
+            .tint(.primary)
             .disabled(store.shells.isEmpty || !isReady)
         }
     }
@@ -154,7 +171,7 @@ struct ProjectTerminalScreen: View {
         }
         .padding(.horizontal, Space.base)
         .padding(.vertical, Space.md)
-        .background(.regularMaterial, in: .rect(cornerRadius: Radius.lg))
+        .modifier(FloatingCapsuleSurface(shape: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous), reduceTransparency: reduceTransparency, colorScheme: colorScheme))
     }
 
     private var activeBackgroundRGB: TerminalRGB {

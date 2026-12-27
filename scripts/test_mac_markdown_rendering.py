@@ -26,6 +26,7 @@ SOURCES = [
     "Shared/Core/Conversation/ChatDiagramBlock.swift",
     "Shared/Core/Conversation/MarkdownCJKNormalizer.swift",
     "Shared/Core/Conversation/MarkdownMathScanner.swift",
+    "Shared/UI/Chat/AnimatedImageView.swift",
     "Shared/UI/Chat/ChatMarkdown.swift",
     "Shared/UI/Chat/ChatMarkdownVisuals.swift",
     "Shared/UI/Chat/ChatMathRenderer.swift",
@@ -42,6 +43,16 @@ struct ConformanceExample: Decodable {
     let markdown: String
     let section: String
     let example: Int
+}
+
+@MainActor
+enum MacMessageTextRenderer {
+    static func internFonts(in mutable: NSMutableAttributedString, range: NSRange? = nil) {}
+}
+
+nonisolated final class ChatImageAttachment: NSTextAttachment {
+    let ref: String = ""
+    let animatedData: Data? = nil
 }
 
 @main
@@ -318,6 +329,10 @@ struct MacMarkdownRenderingProbe {
         // 3d. Code-block selection highlight & diff background pixel checks (Light + Dark)
         verifyCodeBlockSelectionPixels(failures: &failures)
 
+        // 3e. Multi-digit ordered lists (10., 100.), nested lists, quoted lists & zoomed sizes
+        verifyMultiDigitAndZoomedListLayout(failures: &failures)
+        verifyHTMLBreakInTablesAndProse(failures: &failures)
+
         if !failures.isEmpty {
             fputs("FAILED \(failures.count) assertions across \(cases.count) cases:\n", stderr)
             for f in failures.prefix(20) { fputs("  - \(f)\n", stderr) }
@@ -452,6 +467,178 @@ struct MacMarkdownRenderingProbe {
             if plain == nil || plain?.contains("Copy") == true || !(plain?.contains("alphaToken") == true) {
                 failures.append("code-selection(\(label)): copy leaked chrome or lost code: \(plain ?? "nil")")
             }
+        }
+    }
+
+    static func verifyMultiDigitAndZoomedListLayout(failures: inout [String]) {
+        let source = """
+        10 种风格清单：
+
+        1. **暖电钢和弦** (Rhodes Bloom · Neo-Soul / Lo-Fi Jazz)
+        2. **古筝清露** (Koto Dew · 日系禅意)
+        3. **拇指琴星火** (Kalimba Spark · 原声民谣)
+        4. **合成波微光** (Synthwave Pulse · 80s 模拟复古)
+        5. **巴萨吉他轻拨** (Bossa Pluck · Bossa Nova 爵士)
+        6. **玻璃钢片琴** (Glass Celesta · 现代室内乐)
+        7. **像素星币** (Chiptune Spark · 柔和 16-bit 游戏音)
+        8. **手碟余韵** (Handpan Zen · 世界音乐手碟)
+        9. **弦乐跳音** (Pizzicato Hop · 室内乐拨弦)
+        10. **未来微钟** (Future Bell · 现代极简 FM 电子)
+
+            续行段落必须与正文左对齐。
+
+            - 子项一
+            - [x] 子项任务
+
+        > 10. 引用内双位数项
+
+        100. 三位数起点项
+        101. 三位数第二项
+        """
+        let attr = ChatMarkdown.attributed(source)
+        for pointSize in [12.0, 14.0, 16.1, 17.0, 24.0, 28.0] as [CGFloat] {
+            let font = NSFont.systemFont(ofSize: pointSize)
+            let mutable = convert(attr, font: font, isUser: false)
+            let engine = MacSingleTextEngine()
+            engine.setText(mutable, font: font)
+
+            for width in [260.0, 680.0] as [CGFloat] {
+                _ = engine.size(forProposalWidth: width, font: font, hugWidth: false)
+                let layout = engine.layout
+                let container = engine.container
+                let ns = engine.storage.string as NSString
+                let glyphs = layout.glyphRange(for: container)
+                var g = glyphs.location
+                var bodyXByMarker: [String: CGFloat] = [:]
+                var continuationX: CGFloat?
+                var nestedX: CGFloat?
+                var sawQuoted10 = false
+                var saw100 = false
+
+                while g < NSMaxRange(glyphs) {
+                    var eff = NSRange()
+                    _ = layout.lineFragmentRect(forGlyphAt: g, effectiveRange: &eff)
+                    let cr = layout.characterRange(forGlyphRange: eff, actualGlyphRange: nil)
+                    let lineText = ns.substring(with: cr)
+                    let trimmed = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if lineText == "\t" || trimmed == "1." || trimmed == "9." || trimmed == "10." || trimmed == "100." || trimmed == "101." {
+                        failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: stray marker/tab line \(lineText.debugDescription)")
+                    }
+                    let startX = layout.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: container).minX
+                    if let tabIdx = lineText.firstIndex(of: "\t") {
+                        let marker = String(lineText[..<tabIdx])
+                        let bodyOff = lineText[..<tabIdx].utf16.count + 1
+                        if bodyOff < cr.length {
+                            let bg = layout.glyphIndexForCharacter(at: cr.location + bodyOff)
+                            let bx = layout.boundingRect(forGlyphRange: NSRange(location: bg, length: 1), in: container).minX
+                            if marker == "1." || marker == "9." || (marker == "10." && lineText.contains("未来微钟")) {
+                                bodyXByMarker[marker] = bx
+                            }
+                            if marker == "10." && lineText.contains("引用") {
+                                sawQuoted10 = true
+                                if abs(startX - 14) > 1.0 || bx <= startX + 18 {
+                                    failures.append("ordered-list@\(pointSize)pt: quoted 10. misaligned startX=\(startX) bodyX=\(bx)")
+                                }
+                            }
+                            if marker == "◦" && lineText.contains("子项一") {
+                                nestedX = startX
+                            }
+                            if marker == "100." && lineText.contains("三位数") {
+                                saw100 = true
+                            }
+                        }
+                    } else if lineText.contains("续行段落") {
+                        continuationX = startX
+                    }
+                    g = NSMaxRange(eff)
+                }
+
+                guard let x1 = bodyXByMarker["1."], let x9 = bodyXByMarker["9."], let x10 = bodyXByMarker["10."] else {
+                    failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: missing 1./9./10. lines")
+                    continue
+                }
+                if abs(x1 - x9) > 1.0 || abs(x9 - x10) > 1.0 {
+                    failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: misaligned body column x1=\(x1) x9=\(x9) x10=\(x10)")
+                }
+                if let cx = continuationX, abs(cx - x10) > 1.0 {
+                    failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: continuation x=\(cx) != item 10 body x=\(x10)")
+                } else if continuationX == nil {
+                    failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: missing continuation paragraph")
+                }
+                if let nx = nestedX, abs(nx - x10) > 1.0 {
+                    failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: nested marker x=\(nx) != item 10 body x=\(x10)")
+                } else if nestedX == nil {
+                    failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: missing nested bullet")
+                }
+                if !sawQuoted10 {
+                    failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: missing quoted 10. line")
+                }
+                if !saw100 {
+                    failures.append("ordered-list@\(pointSize)pt/\(Int(width))w: missing 100. line")
+                }
+            }
+        }
+    }
+
+    static func verifyHTMLBreakInTablesAndProse(failures: inout [String]) {
+        let source = """
+        | 阶段 | 改动项 | 成本与风险 | 预期收益 |
+        |---|---|---|---|
+        | **P0** | 1. 动态太阳高度求解替代 `sunset+25m` 硬编码<br>2. 引入 `RH` 吸湿增长<br/>3. 接入 `sctx.bortle` <BR /> 4. 云量改分层加权 | 零费用 | 显著提升区分度 |
+
+        第一行<br>第二行，内联 `<br>` 与 \\<br> 保持原样。
+
+        ```html
+        <span><br></span>
+        ```
+        """
+        let font = NSFont.systemFont(ofSize: 14)
+        let attr = ChatMarkdown.attributed(source)
+        let mutable = convert(attr, font: font, isUser: false)
+        let text = mutable.string
+        if text.contains("硬编码<br>") || text.contains("吸湿增长<br/>") || text.contains("<BR />") {
+            failures.append("html-br: literal <br> leaked into table cell: \(text)")
+        }
+        if !text.contains("硬编码\n2. 引入 RH 吸湿增长\n3. 接入 sctx.bortle\n4. 云量改分层加权") {
+            failures.append("html-br: expected multi-line table cell text: \(text)")
+        }
+        if !text.contains("第一行\n第二行") {
+            failures.append("html-br: expected prose <br> line break: \(text)")
+        }
+        if !text.contains("内联 <br>") || !text.contains("<span><br></span>") {
+            failures.append("html-br: code <br> was corrupted: \(text)")
+        }
+
+        let engine = MacSingleTextEngine()
+        engine.setText(mutable, font: font)
+        _ = engine.size(forProposalWidth: 680, font: font, hugWidth: false)
+        let layout = engine.layout
+        let ns = engine.storage.string as NSString
+        let line1 = ns.range(of: "1. 动态太阳高度")
+        let line2 = ns.range(of: "2. 引入 RH")
+        let line3 = ns.range(of: "3. 接入 sctx.bortle")
+        let line4 = ns.range(of: "4. 云量改分层加权")
+        if line1.location == NSNotFound || line2.location == NSNotFound || line3.location == NSNotFound || line4.location == NSNotFound {
+            failures.append("html-br: missing table cell lines in laid-out storage")
+            return
+        }
+        let rects = [line1, line2, line3, line4].map { r -> NSRect in
+            let g = layout.glyphIndexForCharacter(at: r.location)
+            return layout.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+        }
+        for i in 1..<rects.count {
+            if rects[i].minY <= rects[i - 1].minY + 1 {
+                failures.append("html-br: cell line \(i + 1) did not advance Y (prev=\(rects[i - 1].minY) cur=\(rects[i].minY))")
+            }
+            if abs(rects[i].minX - rects[0].minX) > 1.0 {
+                failures.append("html-br: cell line \(i + 1) drifted out of table column (x0=\(rects[0].minX) xi=\(rects[i].minX))")
+            }
+        }
+        // All 4 lines must share the exact same NSTextTableBlock cell.
+        let b0 = (engine.storage.attribute(.paragraphStyle, at: line1.location, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.first
+        let b3 = (engine.storage.attribute(.paragraphStyle, at: line4.location, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.first
+        if b0 == nil || b0 !== b3 {
+            failures.append("html-br: multi-line cell split across different NSTextTableBlocks")
         }
     }
 }

@@ -91,7 +91,7 @@ struct NewSessionProjectList: View {
             } label: {
                 HStack(spacing: Space.sm * interfaceScale) {
                     NewSessionProjectRow(project: project)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(Palette.inkHeading)
                     Spacer(minLength: Space.sm * interfaceScale)
                     if project.path == selection {
                         Image(systemName: "checkmark")
@@ -103,8 +103,12 @@ struct NewSessionProjectList: View {
                 .interfaceFrame(minHeight: TouchTarget.minimum)
                 .contentShape(Rectangle())
             }
+            .listRowBackground(Palette.elevatedCanvas)
             .accessibilityAddTraits(project.path == selection ? .isSelected : [])
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Palette.pageCanvas)
         .overlay {
             if visible.isEmpty { ContentUnavailableView.search(text: query) }
         }

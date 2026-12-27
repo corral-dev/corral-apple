@@ -239,6 +239,7 @@ enum DesktopSidebarProjection {
                 splitByKey[member] = group
             }
         }
+        var seenRowKeys = Set<String>()
         return SmartListSectionAdapter.sections(
             snapshot: snapshot,
             sessions: sessions,
@@ -247,7 +248,7 @@ enum DesktopSidebarProjection {
             installedRuntimeIDs: installedRuntimeIDs,
             isDeleted: isDeleted,
             resolveKey: resolveKey
-        ).map { resolved in
+        ).compactMap { resolved in
             let kind: Section.Kind
             switch resolved.kind {
             case .pinnedActive:
@@ -259,9 +260,11 @@ enum DesktopSidebarProjection {
             }
             let items = resolved.items.compactMap { item -> Item? in
                 guard !CocoSessionIsolation.isIsolated(item.session) else { return nil }
+                guard seenRowKeys.insert(item.session.key).inserted else { return nil }
                 let split = item.lookupKeys.lazy.compactMap { splitByKey[$0] }.first
                 return Item(session: item.session, split: split)
             }
+            guard !items.isEmpty else { return nil }
             return Section(kind: kind, items: items)
         }
     }
@@ -286,7 +289,7 @@ enum DesktopSidebarProjection {
         return [ownPin, splitPin].compactMap { $0 }.max()
     }
 
-    private struct BucketThresholds {
+    struct BucketThresholds {
         let calendar: Calendar
         let today: Date
         let yesterday: Date?
@@ -300,8 +303,7 @@ enum DesktopSidebarProjection {
             self.weekAgo = calendar.date(byAdding: .day, value: -6, to: today)
         }
 
-        func bucket(for item: Item) -> Bucket {
-            let mtime = item.session.mtime
+        func bucket(forMtime mtime: Double) -> Bucket {
             guard mtime > 0 else { return .older }
             let date = Date(timeIntervalSince1970: mtime)
             if date >= today { return .today }
@@ -310,6 +312,10 @@ enum DesktopSidebarProjection {
             guard let weekAgo else { return .older }
             if date >= weekAgo { return .weekday(calendar.component(.weekday, from: date)) }
             return .older
+        }
+
+        func bucket(for item: Item) -> Bucket {
+            bucket(forMtime: item.session.mtime)
         }
     }
 

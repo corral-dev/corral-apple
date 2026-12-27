@@ -67,7 +67,7 @@ enum Palette {
     }
 
     /// Asset Catalog 中的官方标识名；没有官方图形时返回 nil，界面回退系统符号。
-    static func runtimeLogoName(_ id: String?) -> String? {
+    nonisolated static func runtimeLogoName(_ id: String?) -> String? {
         switch (id ?? "").lowercased() {
         case "antigravity": "RuntimeAntigravity"
         case "claude": "RuntimeClaude"
@@ -95,7 +95,7 @@ enum Palette {
     }
 
     /// 顶栏 / 列表用的助手显示名。专有名词，不走本地化。
-    static func runtimeDisplayName(_ id: String?) -> String {
+    nonisolated static func runtimeDisplayName(_ id: String?) -> String {
         let raw = (id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         switch raw.lowercased() {
         case "antigravity": return "Antigravity"

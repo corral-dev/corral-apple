@@ -298,10 +298,10 @@ enum SessionListFiltering {
                              attentionOnly: attentionOnly, activeOnly: activeOnly)
             guard !kept.isEmpty else { return nil }
             switch section {
-            case .waiting: return .waiting(kept)
             case .pinned: return .pinned(kept)
             case .today: return .today(kept)
             case .yesterday: return .yesterday(kept)
+            case let .weekday(day, _): return .weekday(day, kept)
             case .earlier: return .earlier(kept)
             case .smartPinnedActive: return .smartPinnedActive(kept)
             case let .smartGroup(id, name, desc, _):

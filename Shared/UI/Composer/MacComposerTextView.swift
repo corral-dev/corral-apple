@@ -86,6 +86,7 @@ final class ComposerNSTextView: NSTextView {
     var onMarkedTextChange: ((Bool) -> Void)?
     var onTab: (() -> Bool)?
     var onEscape: (() -> Void)?
+    var onWindowAttached: (() -> Void)?
 
     var placeholderText: String = "" {
         didSet {
@@ -238,11 +239,21 @@ final class ComposerNSTextView: NSTextView {
         onHeightChange?()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            onWindowAttached?()
+        }
+    }
+
     override func unmarkText() {
         super.unmarkText()
         bumpContentRevision()
         needsDisplay = true
         onMarkedTextChange?(hasMarkedText())
+        if !hasMarkedText() {
+            onTextChange?(string)
+        }
         onHeightChange?()
     }
 
@@ -269,6 +280,12 @@ final class ComposerNSTextView: NSTextView {
             )
             NSAttributedString(string: placeholderText, attributes: attrs)
                 .draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+        if bounds.width > 1,
+           let textContainer,
+           abs(textContainer.containerSize.width - bounds.width) > 0.5 {
+            textContainer.containerSize = NSSize(width: bounds.width, height: .greatestFiniteMagnitude)
+            layoutManager?.ensureLayout(for: textContainer)
         }
         super.draw(dirtyRect)
     }
@@ -332,7 +349,10 @@ final class ComposerNSTextView: NSTextView {
         super.keyDown(with: event)
     }
 
-    func measuredContentHeight(forWidth width: CGFloat) -> (lineHeight: CGFloat, contentHeight: CGFloat) {
+    func measuredContentHeight(
+        forWidth width: CGFloat,
+        commitContainerWidth: Bool = true
+    ) -> (lineHeight: CGFloat, contentHeight: CGFloat) {
         let effectiveFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
         guard let layoutManager, let textContainer else {
             let line = ceil(NSLayoutManager().defaultLineHeight(for: effectiveFont))
@@ -340,6 +360,9 @@ final class ComposerNSTextView: NSTextView {
         }
         let targetWidth = max(40, width)
         if string.isEmpty && !hasMarkedText() {
+            if commitContainerWidth, abs(textContainer.containerSize.width - targetWidth) > 0.25 {
+                textContainer.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
+            }
             // An empty composer never wraps across widths, so skip
             // TextKit layout during split-divider drags.
             let lineHeight = ceil(layoutManager.defaultLineHeight(for: effectiveFont))
@@ -352,15 +375,27 @@ final class ComposerNSTextView: NSTextView {
            cachedKey.font == effectiveFont,
            cachedKey.insetHeight == textContainerInset.height,
            abs(cachedKey.width - targetWidth) <= 0.25 {
+            if commitContainerWidth, abs(textContainer.containerSize.width - targetWidth) > 0.25 {
+                textContainer.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
+                layoutManager.ensureLayout(for: textContainer)
+            }
             return cachedValue
         }
-        if abs(textContainer.containerSize.width - targetWidth) > 0.25 {
+        let previousContainerSize = textContainer.containerSize
+        let mutatedWidth = abs(previousContainerSize.width - targetWidth) > 0.25
+        if mutatedWidth {
             textContainer.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
         }
         layoutManager.ensureLayout(for: textContainer)
         let lineHeight = ceil(layoutManager.defaultLineHeight(for: effectiveFont))
         let used = layoutManager.usedRect(for: textContainer).height
         let contentHeight = max(lineHeight, ceil(used + textContainerInset.height * 2))
+        if !commitContainerWidth, mutatedWidth {
+            let restoreWidth = bounds.width > 1 ? bounds.width : previousContainerSize.width
+            if abs(textContainer.containerSize.width - restoreWidth) > 0.25 {
+                textContainer.containerSize = NSSize(width: restoreWidth, height: .greatestFiniteMagnitude)
+            }
+        }
         let result = (lineHeight, contentHeight)
         cachedHeightKey = (contentRevision, effectiveFont, textContainerInset.height, targetWidth)
         cachedHeightValue = result
@@ -423,7 +458,9 @@ struct MacComposerTextView: NSViewRepresentable {
     var textColor: NSColor
     var accessibilityLabel: String
     var focusTrigger: Int = 0
+    var clearTrigger: Int = 0
     var maxLines: Int = ComposerBar.maxInputLines
+    var isDictating: Bool = false
     var onSubmit: () -> Void
     var onFollowUp: (() -> Void)? = nil
     var onArrowHistory: ((_ isUp: Bool) -> Bool)?
@@ -440,6 +477,8 @@ struct MacComposerTextView: NSViewRepresentable {
         var text: Binding<String>
         var lastMeasuredHeight: CGFloat = 0
         var lastFocusTrigger: Int = 0
+        var pendingFocusTrigger: Int? = nil
+        var lastClearTrigger: Int = 0
         var scheduledVerticalScroller: Bool? = nil
         weak var scrollView: NSScrollView?
         weak var textView: ComposerNSTextView?
@@ -484,6 +523,12 @@ struct MacComposerTextView: NSViewRepresentable {
         return scrollView
     }
 
+    /// Delegates to `ComposerTextDiff.incrementalDiff` so streaming dictation
+    /// updates only touch the changed suffix in `NSTextStorage`.
+    static func incrementalDiff(from old: NSString, to new: NSString) -> (range: NSRange, replacement: String)? {
+        ComposerTextDiff.incrementalDiff(from: old, to: new)
+    }
+
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         let coordinator = context.coordinator
         coordinator.text = $text
@@ -515,35 +560,123 @@ struct MacComposerTextView: NSViewRepresentable {
             textView.setAccessibilityLabel(accessibilityLabel)
         }
         if coordinator.lastFocusTrigger != focusTrigger {
-            coordinator.lastFocusTrigger = focusTrigger
-            if let window = textView.window, textView.acceptsFirstResponder,
-               window.firstResponder !== textView {
-                window.makeFirstResponder(textView)
+            if let window = textView.window {
+                coordinator.lastFocusTrigger = focusTrigger
+                coordinator.pendingFocusTrigger = nil
+                if textView.acceptsFirstResponder, window.firstResponder !== textView {
+                    window.makeFirstResponder(textView)
+                }
+            } else {
+                coordinator.pendingFocusTrigger = focusTrigger
             }
         }
 
-        // Preserve IME composition: never replace storage while marked text exists.
-        if !textView.hasMarkedText(), textView.string != text {
+        let explicitClear = coordinator.lastClearTrigger != clearTrigger
+        if explicitClear {
+            coordinator.lastClearTrigger = clearTrigger
+            if textView.hasMarkedText() {
+                coordinator.isUpdatingFromSwiftUI = true
+                textView.unmarkText()
+                coordinator.isUpdatingFromSwiftUI = false
+            }
+        }
+
+        // Preserve IME composition: never replace storage while marked text exists,
+        // unless an explicit submit/clear transaction just cleared the composer.
+        if (explicitClear || !textView.hasMarkedText()), textView.string != text {
             coordinator.isUpdatingFromSwiftUI = true
+            let oldNS = textView.string as NSString
+            let newNS = text as NSString
+            let wasEmpty = oldNS.length == 0
+            let isEmptyNow = newNS.length == 0
             let selected = textView.selectedRange()
-            let nsString = text as NSString
-            let clampedLoc = min(selected.location, nsString.length)
-            let clampedLen = min(selected.length, nsString.length - clampedLoc)
-            textView.string = text
+            let wasAtEnd = selected.location + selected.length == oldNS.length
+            let diff = Self.incrementalDiff(from: oldNS, to: newNS)
+
+            if let diff, let storage = textView.textStorage {
+                let insertedLen = (diff.replacement as NSString).length
+                storage.beginEditing()
+                storage.replaceCharacters(in: diff.range, with: diff.replacement)
+                if insertedLen > 0 {
+                    storage.addAttributes(
+                        [.font: font, .foregroundColor: textColor],
+                        range: NSRange(location: diff.range.location, length: insertedLen)
+                    )
+                }
+                storage.endEditing()
+            } else {
+                textView.string = text
+            }
             textView.bumpContentRevision()
             textView.applyTypingAttributes(font: font, textColor: textColor)
-            textView.setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
-            if scrollView.contentSize.width > 1 {
-                (scrollView as? ComposerScrollView)?.syncDocumentFrame()
+
+            let nextSelected: NSRange
+            if isDictating || wasAtEnd {
+                nextSelected = NSRange(location: newNS.length, length: 0)
+            } else if let diff {
+                let delta = (diff.replacement as NSString).length - diff.range.length
+                let adjustedLoc: Int
+                if selected.location <= diff.range.location {
+                    adjustedLoc = selected.location
+                } else {
+                    adjustedLoc = max(diff.range.location, selected.location + delta)
+                }
+                let clampedLoc = min(max(0, adjustedLoc), newNS.length)
+                let clampedLen = min(selected.length, newNS.length - clampedLoc)
+                nextSelected = NSRange(location: clampedLoc, length: clampedLen)
+            } else {
+                let clampedLoc = min(selected.location, newNS.length)
+                let clampedLen = min(selected.length, newNS.length - clampedLoc)
+                nextSelected = NSRange(location: clampedLoc, length: clampedLen)
             }
-            textView.needsDisplay = true
-            if text.isEmpty {
+            if textView.selectedRange() != nextSelected {
+                textView.setSelectedRange(nextSelected)
+            }
+
+            let measured: (lineHeight: CGFloat, contentHeight: CGFloat)
+            if let composerScroll = scrollView as? ComposerScrollView, scrollView.contentSize.width > 1,
+               let synced = composerScroll.syncDocumentFrame() {
+                measured = synced
+            } else {
+                let width = max(40, scrollView.frame.width > 1 ? scrollView.frame.width : textView.frame.width)
+                measured = textView.measuredContentHeight(forWidth: width)
+            }
+            let maxHeight = ceil(measured.lineHeight * CGFloat(max(1, maxLines)))
+            let clampedHeight = min(max(measured.lineHeight, measured.contentHeight), maxHeight)
+            let needsScroll = measured.contentHeight > maxHeight + 0.5
+            let heightChanged = abs(clampedHeight - coordinator.lastMeasuredHeight) > 0.5
+
+            if coordinator.scheduledVerticalScroller != needsScroll {
+                coordinator.scheduledVerticalScroller = needsScroll
+                DispatchQueue.main.async {
+                    if scrollView.hasVerticalScroller != needsScroll {
+                        scrollView.hasVerticalScroller = needsScroll
+                    }
+                    if scrollView.scrollerStyle != .overlay {
+                        scrollView.scrollerStyle = .overlay
+                    }
+                }
+            }
+
+            if wasEmpty != isEmptyNow {
+                textView.needsDisplay = true
+            }
+            if isEmptyNow {
                 scrollView.contentView.scroll(to: .zero)
                 scrollView.reflectScrolledClipView(scrollView.contentView)
+            } else if needsScroll && (isDictating || wasAtEnd) {
+                textView.scrollRangeToVisible(nextSelected)
             }
             coordinator.isUpdatingFromSwiftUI = false
-            scrollView.needsLayout = true
-            scrollView.invalidateIntrinsicContentSize()
+            if heightChanged {
+                coordinator.lastMeasuredHeight = clampedHeight
+                scrollView.needsLayout = true
+                if let composerScroll = scrollView as? ComposerScrollView {
+                    composerScroll.invalidateIntrinsicContentSizeSafely()
+                } else {
+                    scrollView.invalidateIntrinsicContentSize()
+                }
+            }
         }
     }
 
@@ -560,7 +693,10 @@ struct MacComposerTextView: NSViewRepresentable {
             return CGSize(width: 1, height: line)
         }
         let width = max(40, proposal.width ?? (scrollView.frame.width > 1 ? scrollView.frame.width : 200))
-        let (lineHeight, contentHeight) = textView.measuredContentHeight(forWidth: width)
+        let (lineHeight, contentHeight) = textView.measuredContentHeight(
+            forWidth: width,
+            commitContainerWidth: false
+        )
         let maxHeight = ceil(lineHeight * CGFloat(max(1, maxLines)))
         let clamped = min(max(lineHeight, contentHeight), maxHeight)
         let needsScroll = contentHeight > maxHeight + 0.5
@@ -638,6 +774,16 @@ struct MacComposerTextView: NSViewRepresentable {
         textView.onPasteLargeText = onPasteLargeText
         textView.onFocusChange = onFocusChange
         textView.onMarkedTextChange = onMarkedTextChange
+        textView.onWindowAttached = { [weak coordinator, weak textView] in
+            guard let coordinator, let textView,
+                  let pending = coordinator.pendingFocusTrigger,
+                  let window = textView.window else { return }
+            coordinator.lastFocusTrigger = pending
+            coordinator.pendingFocusTrigger = nil
+            if textView.acceptsFirstResponder, window.firstResponder !== textView {
+                window.makeFirstResponder(textView)
+            }
+        }
         textView.onTab = onTab
         textView.onEscape = onEscape
     }

@@ -13,6 +13,7 @@ final class MobileTerminalVoiceCoordinator {
     private(set) var snapshot = VoiceInputSnapshot()
     private(set) var isKeyboardVisible = false
     var showUpgradeSheet = false
+    @ObservationIgnored private var didEmitCaptureReadyHaptic = false
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -64,19 +65,27 @@ final class MobileTerminalVoiceCoordinator {
 
         let boundKey = stream.sessionKey
         activeKey = boundKey
+        didEmitCaptureReadyHaptic = false
         snapshot = VoiceInputSnapshot(phase: .connecting)
         plugin.startDictation(
             contextSummary: nil,
             onChange: { [weak self] snap in
                 guard let self, self.activeKey == boundKey else { return }
+                let captureReady = snap.isCaptureReady || snap.rmsLevel > 0
+                if captureReady && !self.didEmitCaptureReadyHaptic {
+                    self.didEmitCaptureReadyHaptic = true
+                    HapticFeedback.shared.emit(.committed)
+                }
                 self.snapshot = snap
                 if snap.phase == .idle {
                     self.activeKey = nil
+                    self.didEmitCaptureReadyHaptic = false
                 }
             },
             onCommit: { [weak self, weak stream] finalText in
                 guard let self, self.activeKey == boundKey else { return }
                 self.activeKey = nil
+                self.didEmitCaptureReadyHaptic = false
                 self.snapshot = VoiceInputSnapshot()
                 guard !finalText.isEmpty else { return }
                 stream?.input.insertDictation(finalText, isShell: isShell)
@@ -99,12 +108,14 @@ final class MobileTerminalVoiceCoordinator {
             VoiceInputPluginRegistry.shared.plugin.cancelDictation()
         }
         activeKey = nil
+        didEmitCaptureReadyHaptic = false
         snapshot = VoiceInputSnapshot()
     }
 
     private func dismiss(for sessionKey: String) {
         guard activeKey == sessionKey else { return }
         activeKey = nil
+        didEmitCaptureReadyHaptic = false
         snapshot = VoiceInputSnapshot()
     }
 }

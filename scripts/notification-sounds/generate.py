@@ -12,7 +12,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = Path(__file__).resolve().parent / "sources"
 OUT = ROOT / "Shared" / "Resources" / "Sounds"
-PRESETS = ("wooden-duet", "water-drop", "electronic-chime")
+PRESETS = (
+    "rhodes-bloom",
+    "koto-dew",
+    "kalimba-spark",
+    "synthwave-pulse",
+    "bossa-pluck",
+    "glass-celesta",
+    "chiptune-spark",
+    "handpan-zen",
+    "pizzicato-hop",
+    "future-bell",
+)
 
 
 def main() -> int:

@@ -304,12 +304,7 @@ struct CocoChatScreen: View {
                 onFollowUp: followUpDraft,
                 onRecallQueued: recallQueuedItem
             )
-            #if os(macOS)
-            .frame(maxWidth: 800 * interfaceScale)
-            .frame(maxWidth: .infinity)
-            #endif
         }
-        .background(Palette.pageCanvas)
     }
 
     // MARK: - Ownership & State

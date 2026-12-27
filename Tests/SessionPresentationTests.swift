@@ -522,4 +522,58 @@ final class SessionPresentationTests: XCTestCase {
         tracker.clearAutoExpansion(for: "smart-group-g1")
         XCTAssertFalse(tracker.isAutoExpanded("smart-group-g1"))
     }
+
+    func testVisibleReadPolicyCoversIPadIPhoneAndMacVisibilityMatrix() {
+        // iPad regular split: visible whenever selected, active, and uncovered.
+        XCTAssertTrue(SessionPresentation.VisibleReadPolicy.isMobileDetailVisible(
+            hasSelection: true,
+            isRegularWidth: true,
+            isCompactDetailColumn: false,
+            isSceneActive: true,
+            isCoveredByModal: false
+        ))
+        // iPad backgrounded or covered by Coco / Settings / Quotas: not visible.
+        XCTAssertFalse(SessionPresentation.VisibleReadPolicy.isMobileDetailVisible(
+            hasSelection: true,
+            isRegularWidth: true,
+            isCompactDetailColumn: false,
+            isSceneActive: false,
+            isCoveredByModal: false
+        ))
+        XCTAssertFalse(SessionPresentation.VisibleReadPolicy.isMobileDetailVisible(
+            hasSelection: true,
+            isRegularWidth: true,
+            isCompactDetailColumn: false,
+            isSceneActive: true,
+            isCoveredByModal: true
+        ))
+        // iPhone compact width: only visible when detail column is active.
+        XCTAssertFalse(SessionPresentation.VisibleReadPolicy.isMobileDetailVisible(
+            hasSelection: true,
+            isRegularWidth: false,
+            isCompactDetailColumn: false,
+            isSceneActive: true,
+            isCoveredByModal: false
+        ))
+        XCTAssertTrue(SessionPresentation.VisibleReadPolicy.isMobileDetailVisible(
+            hasSelection: true,
+            isRegularWidth: false,
+            isCompactDetailColumn: true,
+            isSceneActive: true,
+            isCoveredByModal: false
+        ))
+        // macOS: visible only when pane is presented (not warm-cached/hidden) and window is key.
+        XCTAssertTrue(SessionPresentation.VisibleReadPolicy.isMacPaneVisible(
+            isPanePresented: true,
+            isWindowKey: true
+        ))
+        XCTAssertFalse(SessionPresentation.VisibleReadPolicy.isMacPaneVisible(
+            isPanePresented: true,
+            isWindowKey: false
+        ))
+        XCTAssertFalse(SessionPresentation.VisibleReadPolicy.isMacPaneVisible(
+            isPanePresented: false,
+            isWindowKey: true
+        ))
+    }
 }

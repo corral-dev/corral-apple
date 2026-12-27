@@ -8,11 +8,14 @@ import UIKit
 struct HostListView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showPairing = false
     @State private var showAccount = false
     @State private var showPaywall = false
     @State private var copiedPairCommand = false
     @State private var copyResetTask: Task<Void, Never>?
+    @State private var copiedVersion = false
+    @State private var copyVersionResetTask: Task<Void, Never>?
     @State private var hapticScope = HapticScope()
     @State private var discovery = NearbyHostDiscovery()
     @State private var selectedNearbyHost: NearbyHostDiscovery.DiscoveredEndpoint?
@@ -21,11 +24,13 @@ struct HostListView: View {
 
     var body: some View {
         List {
+            brandHeaderSection
             nearbySection
             manualPairSection
             if discovery.hosts.isEmpty {
                 cliSetupSection
             }
+            versionFooterSection
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -90,6 +95,7 @@ struct HostListView: View {
         }
         .onDisappear {
             copyResetTask?.cancel()
+            copyVersionResetTask?.cancel()
             discovery.stop()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -101,12 +107,44 @@ struct HostListView: View {
 
     // MARK: - Sections
 
+    private var brandHeaderSection: some View {
+        Section {
+            VStack(spacing: Space.sm) {
+                MachineIconTile(size: 52)
+                Text(verbatim: "Corral")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(Palette.inkHeading)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, Space.sm)
+            .padding(.bottom, Space.xs)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+        }
+        .listSectionSpacing(.compact)
+    }
+
+    private func rowIconBadge(symbol: String, tint: Color, fill: Color) -> some View {
+        RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+            .fill(fill)
+            .frame(width: 34, height: 34)
+            .overlay {
+                Image(systemName: symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tint)
+            }
+            .accessibilityHidden(true)
+    }
+
     private var nearbySection: some View {
         Section {
             if discovery.isLocalNetworkDenied {
                 HStack(spacing: Space.md) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .foregroundStyle(Palette.attentionWaiting)
+                    rowIconBadge(
+                        symbol: "wifi.exclamationmark",
+                        tint: Palette.attentionWaiting,
+                        fill: Palette.attentionWaiting.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                    )
                     Text("hosts.nearby.permission_denied")
                         .font(.subheadline)
                         .foregroundStyle(Palette.inkSecondary)
@@ -125,10 +163,7 @@ struct HostListView: View {
                         selectedNearbyHost = endpoint
                     } label: {
                         HStack(spacing: Space.md) {
-                            Image(systemName: "desktopcomputer")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(Palette.accent)
-                                .frame(width: 28, height: 28)
+                            MachineIconTile(size: 34)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: endpoint.hostName)
@@ -157,6 +192,7 @@ struct HostListView: View {
                 HStack(spacing: Space.md) {
                     ProgressView()
                         .controlSize(.small)
+                        .frame(width: 34, height: 34)
                     Text("hosts.nearby.scanning")
                         .font(.subheadline)
                         .foregroundStyle(Palette.inkSecondary)
@@ -171,20 +207,27 @@ struct HostListView: View {
         } header: {
             HStack(spacing: Space.xs) {
                 Text("hosts.nearby")
-                if discovery.isScanning && !discovery.hosts.isEmpty {
-                    ProgressView()
-                        .controlSize(.mini)
-                }
+                    .font(.footnote.weight(.medium))
+                    .textCase(nil)
                 Spacer()
-                Button {
-                    Task { await discovery.refresh() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Palette.inkTertiary)
+                if discovery.isScanning {
+                    if !discovery.hosts.isEmpty {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 32, height: 32)
+                    }
+                } else {
+                    Button {
+                        Task { await discovery.refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Palette.inkSecondary)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                .disabled(discovery.isScanning)
             }
         }
     }
@@ -195,10 +238,11 @@ struct HostListView: View {
                 showPairing = true
             } label: {
                 HStack(spacing: Space.md) {
-                    Image(systemName: "qrcode.viewfinder")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(Palette.accent)
-                        .frame(width: 28, height: 28)
+                    rowIconBadge(
+                        symbol: "qrcode.viewfinder",
+                        tint: Palette.accent,
+                        fill: Palette.accent.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                    )
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("hosts.pair")
@@ -215,6 +259,7 @@ struct HostListView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Palette.inkTertiary)
                 }
+                .padding(.vertical, 2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -229,10 +274,11 @@ struct HostListView: View {
                 copyPairingCommand()
             } label: {
                 HStack(spacing: Space.md) {
-                    Image(systemName: "terminal")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(Palette.inkSecondary)
-                        .frame(width: 28, height: 28)
+                    rowIconBadge(
+                        symbol: "terminal",
+                        tint: Palette.inkSecondary,
+                        fill: Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)
+                    )
 
                     Text(verbatim: Self.pairCommand)
                         .font(.callout.monospaced())
@@ -242,7 +288,7 @@ struct HostListView: View {
                     Spacer(minLength: Space.xs)
 
                     Text(copiedPairCommand ? "action.copied" : "action.copy")
-                        .font(.footnote.weight(.medium))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(copiedPairCommand ? Palette.accent : Palette.inkSecondary)
                 }
                 .contentShape(Rectangle())
@@ -253,10 +299,11 @@ struct HostListView: View {
 
             Link(destination: CorralLinks.installGuide) {
                 HStack(spacing: Space.md) {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(Palette.inkSecondary)
-                        .frame(width: 28, height: 28)
+                    rowIconBadge(
+                        symbol: "arrow.down.circle",
+                        tint: Palette.inkSecondary,
+                        fill: Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)
+                    )
 
                     Text("pairing.install_guide")
                         .font(.subheadline)
@@ -272,6 +319,52 @@ struct HostListView: View {
             .listRowBackground(Palette.elevatedCanvas)
         } header: {
             Text("hosts.manual_setup")
+                .font(.footnote.weight(.medium))
+                .textCase(nil)
+        }
+    }
+
+    private static var appVersionDisplay: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? short : "\(short) (\(build))"
+    }
+
+    private var versionFooterSection: some View {
+        Section {
+            Button {
+                copyAppVersion()
+            } label: {
+                HStack(spacing: 5) {
+                    Text(verbatim: "Corral \(Self.appVersionDisplay)")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(Palette.inkTertiary)
+                    if copiedVersion {
+                        Image(systemName: "checkmark")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Palette.accent)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("hosts.app_version")
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
+        }
+    }
+
+    private func copyAppVersion() {
+        UIPasteboard.general.string = "Corral \(Self.appVersionDisplay)"
+        HapticFeedback.shared.emit(.selection, scope: hapticScope)
+        copiedVersion = true
+        copyVersionResetTask?.cancel()
+        copyVersionResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copiedVersion = false
         }
     }
 

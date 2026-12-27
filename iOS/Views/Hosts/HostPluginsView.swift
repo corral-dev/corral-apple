@@ -46,7 +46,7 @@ struct HostPluginsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         } icon: {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(Palette.attentionWaiting)
                         }
                     }
                 }
@@ -361,10 +361,22 @@ struct HostPluginsView: View {
                             .lineLimit(1)
                             .fixedSize()
                     }
+                    if let latest = plugin.updateAvailable, !latest.isEmpty {
+                        Text(verbatim: "↑ v\(latest)")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .foregroundStyle(Palette.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule().fill(Palette.accent.opacity(colorScheme == .dark ? 0.18 : 0.12))
+                            )
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     if !plugin.isHealthy {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Palette.attentionWaiting)
                     }
                 }
                 if !plugin.description.isEmpty {
@@ -376,7 +388,7 @@ struct HostPluginsView: View {
                 if !plugin.isHealthy, let issue = plugin.issue, !issue.isEmpty {
                     Text(verbatim: issue)
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Palette.attentionWaiting)
                 }
                 if !plugin.commands.isEmpty {
                     Text(verbatim: plugin.commands.map { "corral \($0)" }.joined(separator: " · "))

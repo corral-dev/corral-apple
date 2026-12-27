@@ -35,8 +35,9 @@ struct CalendarProbe {
         precondition(store.sections.map(\.id) == ["yesterday"], "offline day-change notification did not reproject")
         now = now.addingTimeInterval(86400)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
-        for _ in 0..<100 where store.sections.map(\.id) != ["earlier"] { await Task.yield() }
-        precondition(store.sections.map(\.id) == ["earlier"], "wake did not reproject")
+        // Two local days back belongs to the Oct 14 Wednesday weekday bucket.
+        for _ in 0..<100 where store.sections.map(\.id) != ["weekday-4"] { await Task.yield() }
+        precondition(store.sections.map(\.id) == ["weekday-4"], "wake did not reproject")
         feed.deactivate()
         let stoppedDate = store.presentationDate
         now = now.addingTimeInterval(86400)

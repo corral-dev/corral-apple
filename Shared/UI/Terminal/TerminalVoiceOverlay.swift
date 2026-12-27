@@ -17,11 +17,11 @@ struct TerminalVoiceOverlay: View {
                     .lineLimit(2)
                     .truncationMode(.head)
                     .frame(maxWidth: 420 * interfaceScale, alignment: .leading)
-            } else if snapshot.phase == .connecting {
+            } else if (snapshot.phase == .connecting || snapshot.phase == .listening) && !snapshot.isCaptureReady {
                 Text("voice.input.connecting")
                     .interfaceFont(.subheadline)
                     .foregroundStyle(Palette.inkSecondary)
-            } else if snapshot.phase == .listening {
+            } else if snapshot.isCaptureReady && (snapshot.phase == .connecting || snapshot.phase == .listening) {
                 Text("voice.input.listening")
                     .interfaceFont(.subheadline)
                     .foregroundStyle(Palette.inkSecondary)
@@ -36,8 +36,13 @@ struct TerminalVoiceOverlay: View {
             if snapshot.isActive {
                 Button(action: onCommitStop) {
                     HStack(spacing: Space.xs * interfaceScale) {
-                        VoiceInputMeter(level: snapshot.rmsLevel, barCount: 5, maxBarHeight: 18)
-                            .interfaceFont(.subheadline.weight(.semibold))
+                        if snapshot.isCaptureReady || snapshot.phase == .finishing {
+                            VoiceInputMeter(level: snapshot.rmsLevel, barCount: 5, maxBarHeight: 18)
+                                .interfaceFont(.subheadline.weight(.semibold))
+                        } else {
+                            Image(systemName: "mic")
+                                .interfaceFont(.subheadline.weight(.semibold))
+                        }
                         Text("voice.input.insert")
                     }
                 }

@@ -75,6 +75,7 @@ struct CorralMacApp: App {
         ProVoicePluginBootstrap.registerIfAvailable()
         let model = AppModel()
         _appModel = State(initialValue: model)
+        MacAppearanceApplier.apply(model.appAppearance)
         // Install before launch finishes so a cold-launch notification tap is retained.
         UNUserNotificationCenter.current().delegate = MacNotifications.shared
         let ws = MacWorkspace()
@@ -150,6 +151,7 @@ struct CorralMacApp: App {
         // The main window always opens at launch, even if it was closed when the
         // app last quit (a restored-closed state otherwise leaves no window).
         .defaultLaunchBehavior(.presented)
+        .handlesExternalEvents(matching: Set(arrayLiteral: "*"))
         .windowToolbarStyle(.unified)
         .commands {
             MacCommands(center: commands, settingsState: settingsState)
@@ -177,8 +179,48 @@ struct CorralMacApp: App {
         .defaultSize(width: 780, height: 680)
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
+        .handlesExternalEvents(matching: Set<String>())
         .restorationBehavior(.disabled)
         .windowToolbarStyle(.unified)
+    }
+}
+
+/// Single source of truth for process-wide macOS appearance.
+///
+/// SwiftUI's `.preferredColorScheme(_:)` on macOS has a known bug when
+/// transitioning from an explicit `.light`/`.dark` back to `nil` (`.system`):
+/// AppKit resets window chrome (`NSToolbar`, sidebar `NSVisualEffectView`) to
+/// the system appearance while SwiftUI's `@Environment(\.colorScheme)` stays
+/// stuck on the previous explicit scheme, producing a half-dark/half-light
+/// split across Main and Settings windows. Owning appearance strictly through
+/// `NSApp.appearance` updates every window, toolbar, sidebar material, menu,
+/// alert, and SwiftUI `colorScheme` environment atomically in one pass.
+@MainActor
+enum MacAppearanceApplier {
+    static func targetAppearance(for appearance: AppAppearance) -> NSAppearance? {
+        #if DEBUG
+        if let forced = InspectionLaunchOptions.forcedColorScheme {
+            return NSAppearance(named: forced == .dark ? .darkAqua : .aqua)
+        }
+        #endif
+        switch appearance {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    static func apply(_ appearance: AppAppearance) {
+        let target = targetAppearance(for: appearance)
+        let app = NSApplication.shared
+        guard app.appearance?.name != target?.name else { return }
+        app.appearance = target
+        for window in app.windows {
+            if window.appearance != nil {
+                window.appearance = nil
+            }
+            window.viewsNeedDisplay = true
+        }
     }
 }
 
@@ -187,14 +229,6 @@ struct CorralMacApp: App {
 private struct MacSceneAppearanceAndLocale: ViewModifier {
     let appModel: AppModel
 
-    private var resolvedColorScheme: ColorScheme? {
-        #if DEBUG
-        InspectionLaunchOptions.forcedColorScheme ?? appModel.appAppearance.colorScheme
-        #else
-        appModel.appAppearance.colorScheme
-        #endif
-    }
-
     private var resolvedLocale: Locale {
         appModel.appLanguage.locale ?? Locale.autoupdatingCurrent
     }
@@ -202,7 +236,9 @@ private struct MacSceneAppearanceAndLocale: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.locale, resolvedLocale)
-            .preferredColorScheme(resolvedColorScheme)
+            .onChange(of: appModel.appAppearance, initial: true) { _, next in
+                MacAppearanceApplier.apply(next)
+            }
     }
 }
 

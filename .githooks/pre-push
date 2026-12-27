@@ -39,9 +39,19 @@ if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(macOS/Sidebar/|macOS/Settings/Ma
   python3 "$ROOT/scripts/test_mac_sidebar_selection.py"
 fi
 
+if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Shared/|iOS/|macOS/|scripts/check_durable_watch_contract\.py$)'; then
+  echo "==> Pre-push gate (Durable Watch Subscription Contract): scripts/check_durable_watch_contract.py"
+  python3 "$ROOT/scripts/check_durable_watch_contract.py"
+fi
+
 if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Shared/Core/|Shared/UI/Chat/|Tests/)'; then
   echo "==> Pre-push gate (Full portable Core suite): swift test"
   swift test
+fi
+
+if printf '%s\n' "$CHANGED_FILES" | grep -Eq '^(Shared/Core/(Conversation|Network|Diagnostics)/|Shared/UI/Chat/|macOS/(Chat|Panes)/|scripts/test_mac_chat_media\.py$|scripts/mac-chat-media/|Tests/(ChatImage|MessageBubble|FloatingImage))'; then
+  echo "==> Pre-push gate (Real-path Mac chat media state machine & TextKit): scripts/test_mac_chat_media.py"
+  python3 "$ROOT/scripts/test_mac_chat_media.py"
 fi
 
 if printf '%s\n' "$CHANGED_FILES" | grep -Eq '(\.xcstrings$|^Shared/UI/)'; then

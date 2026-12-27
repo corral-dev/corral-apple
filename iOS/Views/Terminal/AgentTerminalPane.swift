@@ -8,6 +8,7 @@ struct AgentTerminalPane: View {
     @Environment(MobileTerminalSessions.self) private var terminals
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let session: SessionSummary
     let isPresented: Bool
     /// Visible beneath a sheet: the stream stays live but takes no input.
@@ -168,8 +169,9 @@ struct AgentTerminalPane: View {
         ProgressView {
             Text(appModel.connectionState == .reconnecting ? "connection.reconnecting" : "connection.connecting")
         }
-        .padding(Space.md)
-        .background(.regularMaterial, in: .rect(cornerRadius: Radius.lg))
+        .padding(.horizontal, Space.base)
+        .padding(.vertical, Space.md)
+        .modifier(FloatingCapsuleSurface(shape: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous), reduceTransparency: reduceTransparency, colorScheme: colorScheme))
     }
 
     private func resume(force: Bool = true) {

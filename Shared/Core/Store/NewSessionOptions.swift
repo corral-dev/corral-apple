@@ -34,12 +34,73 @@ nonisolated struct RuntimeEntry: Codable, Identifiable, Sendable, Equatable {
     let id: String
     let name: String?
     var available: Bool? = nil
+    var baseRuntime: String? = nil
+    var model: String? = nil
+    var effort: String? = nil
+    var extraArgs: [String]? = nil
+    var custom: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case available
+        case baseRuntime = "base_runtime"
+        case model
+        case effort
+        case extraArgs = "extra_args"
+        case custom
+    }
+
     var isUsable: Bool { available != false }
+    var isCustom: Bool { custom == true }
+    var effectiveBaseRuntimeID: String {
+        if let base = baseRuntime?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty {
+            return base.lowercased()
+        }
+        return id.lowercased()
+    }
+    static func builtinDisplayName(_ id: String?) -> String {
+        let raw = (id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch raw.lowercased() {
+        case "antigravity": return "Antigravity"
+        case "claude": return "Claude"
+        case "codex": return "Codex"
+        case "cursor": return "Cursor"
+        case "kimi": return "Kimi"
+        case "opencode": return "OpenCode"
+        case "pi": return "Pi"
+        case "": return ""
+        default: return raw
+        }
+    }
+
+    var displayName: String {
+        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return Self.builtinDisplayName(id)
+    }
+    var modelSummary: String? {
+        guard let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
+            return nil
+        }
+        let baseName = Self.builtinDisplayName(effectiveBaseRuntimeID)
+        let prefix = baseName.isEmpty ? effectiveBaseRuntimeID : baseName
+        if let eff = effort?.trimmingCharacters(in: .whitespacesAndNewlines), !eff.isEmpty {
+            return "\(prefix) · \(model) (\(eff))"
+        }
+        return "\(prefix) · \(model)"
+    }
     /// Corral 产品侧活跃运行时 allowlist；dormant 兼容（如 kimi）保留于服务端但不在手机 UI 中出现。
     static let activeIDs: Set<String> = ["claude", "codex", "opencode", "cursor", "pi", "antigravity"]
     /// Catalog membership stays a strict allowlist: unknown ids must never be
     /// listed, auto-selected, or creatable in new-session/handoff pickers.
-    var isActive: Bool { Self.activeIDs.contains(id.lowercased()) }
+    var isActive: Bool {
+        if isCustom {
+            return Self.activeIDs.contains(effectiveBaseRuntimeID)
+        }
+        return Self.activeIDs.contains(id.lowercased())
+    }
     var isInstalled: Bool { isActive && isUsable }
 }
 
@@ -242,10 +303,9 @@ final class NewSessionOptions {
                 throw InvalidResponse()
             }
             runtimes = items.compactMap { item in
-                guard let id = item["id"] as? String, !id.isEmpty else { return nil }
-                let entry = RuntimeEntry(id: id, name: item["name"] as? String,
-                                    available: item["available"] as? Bool)
-                guard entry.isInstalled else { return nil }
+                guard let entry = try? RemoteJSONDecoder.decode(RuntimeEntry.self, from: item),
+                      !entry.id.isEmpty,
+                      entry.isInstalled else { return nil }
                 return entry
             }
             if !runtimes.contains(where: { $0.id == selectedRuntime && $0.isUsable }) {
@@ -271,6 +331,49 @@ final class NewSessionOptions {
             // Dismissing the sheet cancels loading; reopening starts a fresh attempt.
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    #if DEBUG
+    func seedForInspection(
+        runtimes: [RuntimeEntry],
+        projects: [ProjectEntry],
+        selectedRuntime: String,
+        selectedProject: String
+    ) {
+        self.runtimes = runtimes
+        self.projects = projects
+        self.selectedRuntime = selectedRuntime
+        self.selectedProject = selectedProject
+        self.isLoading = false
+        self.errorMessage = nil
+        self.isReady = true
+    }
+    #endif
+
+    func reloadRuntimes(selecting preferredID: String? = nil, call: (String) async throws -> Any) async {
+        do {
+            let runtimeData = try await call(WireProtocol.mRuntimesList)
+            guard let items = (runtimeData as? [String: Any])?["runtimes"] as? [[String: Any]] else {
+                return
+            }
+            let updated = items.compactMap { item -> RuntimeEntry? in
+                guard let entry = try? RemoteJSONDecoder.decode(RuntimeEntry.self, from: item),
+                      !entry.id.isEmpty,
+                      entry.isInstalled else { return nil }
+                return entry
+            }
+            runtimes = updated
+            if let preferredID,
+               updated.contains(where: { $0.id.caseInsensitiveCompare(preferredID) == .orderedSame }) {
+                if let match = updated.first(where: { $0.id.caseInsensitiveCompare(preferredID) == .orderedSame }) {
+                    selectedRuntime = match.id
+                }
+            } else if !updated.contains(where: { $0.id == selectedRuntime && $0.isUsable }) {
+                selectedRuntime = updated.first(where: \.isUsable)?.id ?? ""
+            }
+        } catch {
+            // Keep existing catalog if refresh fails transiently.
         }
     }
 

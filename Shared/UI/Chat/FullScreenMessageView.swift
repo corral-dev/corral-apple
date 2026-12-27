@@ -146,6 +146,7 @@ struct FullScreenMessageView: View {
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 }
+                .tint(.primary)
                 .accessibilityLabel(Text("chat.copy_markdown"))
                 .accessibilityIdentifier("chat.message.fullscreen_copy")
             }
@@ -160,12 +161,14 @@ struct FullScreenMessageView: View {
                 Button(role: .close) {
                     onDismiss()
                 }
+                .tint(.primary)
                 .accessibilityIdentifier("chat.message.fullscreen_close")
             } else {
                 Button("action.dismiss", systemImage: "xmark") {
                     onDismiss()
                 }
                 .labelStyle(.iconOnly)
+                .tint(.primary)
                 .accessibilityIdentifier("chat.message.fullscreen_close")
             }
         }

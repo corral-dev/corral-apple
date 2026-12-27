@@ -13,3 +13,10 @@ enum Palette {
     static let inkTertiary = CommandLine.arguments.contains("--model-geometry") ? Color.green : Color.secondary
     static let elevatedCanvas = Color(.windowBackgroundColor)
 }
+nonisolated final class ChatImageAttachment: NSTextAttachment {
+    let ref: String = ""
+    let animatedData: Data? = nil
+}
+final class PassthroughAnimatedNSImageView: NSImageView {
+    func setAnimatedData(_ _: Data, fallback _: NSImage?) {}
+}

@@ -132,6 +132,10 @@ nonisolated enum WireProtocol {
     /// Resolve a search hit snippet/timestamp to its `session.messages` seq.
     static let mSessionLocateMessage = "session.locate_message"
     static let mRuntimesList = "runtimes.list"
+    static let mCustomRuntimesList = "custom_runtimes.list"
+    static let mCustomRuntimesSet = "custom_runtimes.set"
+    static let mCustomRuntimesRemove = "custom_runtimes.remove"
+    static let mRuntimeModels = "runtime.models"
     static let mQuotasSnapshot = "quotas.snapshot"
     static let mQuotasWatch = "quotas.watch"
     static let mQuotasUnwatch = "quotas.unwatch"
@@ -159,6 +163,7 @@ nonisolated enum WireProtocol {
     static let mPlannerGateApprove = "planner.gate.approve"
     static let mPlannerGateReject = "planner.gate.reject"
     static let mPlannerModels = "planner.models"
+
 
     static let mCocoMemoryList = "coco.memory.list"
     static let mCocoMemorySearch = "coco.memory.search"

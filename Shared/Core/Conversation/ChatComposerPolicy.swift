@@ -59,3 +59,45 @@ enum ComposerSendPolicy {
     static let maxFileAttachmentBytes = 20 * 1024 * 1024
     static let fileChunkRawBytes = 1_536_000
 }
+
+/// Computes minimal UTF-16 replacement ranges for streaming voice / programmatic
+/// composer updates so TextKit 1 leaves unchanged prefix line fragments intact.
+nonisolated enum ComposerTextDiff {
+    private static func isHighSurrogate(_ unit: unichar) -> Bool {
+        unit >= 0xD800 && unit <= 0xDBFF
+    }
+
+    private static func isLowSurrogate(_ unit: unichar) -> Bool {
+        unit >= 0xDC00 && unit <= 0xDFFF
+    }
+
+    static func incrementalDiff(from old: NSString, to new: NSString) -> (range: NSRange, replacement: String)? {
+        let oldLen = old.length
+        let newLen = new.length
+        let minLen = min(oldLen, newLen)
+        var prefix = 0
+        while prefix < minLen && old.character(at: prefix) == new.character(at: prefix) {
+            prefix += 1
+        }
+        if prefix == oldLen && prefix == newLen {
+            return nil
+        }
+        // Never split a UTF-16 surrogate pair across the prefix boundary.
+        if prefix > 0 && isHighSurrogate(old.character(at: prefix - 1)) {
+            prefix -= 1
+        }
+        var suffix = 0
+        let maxSuffix = minLen - prefix
+        while suffix < maxSuffix
+            && old.character(at: oldLen - 1 - suffix) == new.character(at: newLen - 1 - suffix) {
+            suffix += 1
+        }
+        // Never split a UTF-16 surrogate pair across the suffix boundary.
+        if suffix > 0 && isLowSurrogate(old.character(at: oldLen - suffix)) {
+            suffix -= 1
+        }
+        let replaceRange = NSRange(location: prefix, length: oldLen - prefix - suffix)
+        let insertedRange = NSRange(location: prefix, length: newLen - prefix - suffix)
+        return (replaceRange, new.substring(with: insertedRange))
+    }
+}

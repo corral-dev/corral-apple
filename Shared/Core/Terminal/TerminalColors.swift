@@ -60,11 +60,11 @@ nonisolated struct TerminalColorScheme: Sendable {
     var foregroundRGB: TerminalRGB { TerminalRGB(foreground) }
 
     #if os(macOS)
-    private static let darkBackground: RGB = (21, 23, 27)      // #15171B (Mac PageCanvas dark)
-    private static let lightBackground: RGB = (250, 251, 251)  // #FAFBFB (Mac PageCanvas light)
+    private static let darkBackground: RGB = (20, 23, 28)      // #14171C (Mac PageCanvas dark)
+    private static let lightBackground: RGB = (252, 252, 250)  // #FCFCFA (Mac PageCanvas light)
     #else
-    private static let darkBackground: RGB = (14, 16, 19)      // #0E1013 (iOS PageCanvas dark)
-    private static let lightBackground: RGB = (239, 243, 241)  // #EFF3F1 (iOS PageCanvas light)
+    private static let darkBackground: RGB = (14, 16, 20)      // #0E1014 (iOS PageCanvas dark)
+    private static let lightBackground: RGB = (243, 245, 244)  // #F3F5F4 (iOS PageCanvas light)
     #endif
 
     static let dark = TerminalColorScheme(

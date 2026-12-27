@@ -30,11 +30,11 @@ struct NearbyHostPairingSheet: View {
                     if let errorMessage {
                         Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Palette.danger)
                             .padding(.horizontal, Space.md)
                             .padding(.vertical, Space.sm)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Palette.dangerFill, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                            .background(Palette.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
                     pairButton
                 }
@@ -47,6 +47,7 @@ struct NearbyHostPairingSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("action.cancel") { dismiss() }
+                        .tint(.primary)
                         .disabled(isPairing)
                 }
             }
@@ -58,14 +59,7 @@ struct NearbyHostPairingSheet: View {
     private var hostHeaderCard: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
         return HStack(spacing: Space.md) {
-            Image(systemName: "desktopcomputer")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(Palette.inkPrimary)
-                .frame(width: 40, height: 40)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Palette.pageCanvas)
-                )
+            MachineIconTile(size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: endpoint.hostName)
                     .font(.headline)
@@ -91,6 +85,7 @@ struct NearbyHostPairingSheet: View {
             HStack(spacing: Space.sm) {
                 TextField("hosts.nearby.code_placeholder", text: $code)
                     .font(.body.monospaced())
+                    .kerning(1.2)
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .focused($codeFocused)
@@ -117,24 +112,22 @@ struct NearbyHostPairingSheet: View {
         Button {
             startPairing()
         } label: {
-            Group {
+            ZStack {
+                Text("mac.pairing.pair")
+                    .font(.body.weight(.semibold))
+                    .opacity(isPairing ? 0 : 1)
                 if isPairing {
                     ProgressView()
                         .tint(Palette.onAccent)
-                } else {
-                    Text("mac.pairing.pair")
-                        .font(.body.weight(.semibold))
                 }
             }
-            .foregroundStyle(Palette.onAccent)
             .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(canPair ? Palette.accent : Palette.accent.opacity(0.4))
-            )
         }
-        .buttonStyle(PressableButtonStyle())
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: Radius.md))
+        .controlSize(.large)
+        .tint(Palette.accent)
+        .foregroundStyle(Palette.onAccent)
         .disabled(!canPair)
     }
 

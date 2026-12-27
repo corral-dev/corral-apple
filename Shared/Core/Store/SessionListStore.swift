@@ -1,17 +1,19 @@
 import Foundation
 import Observation
 
-/// 会话列表的分组、搜索与排序状态。
+/// Session-list grouping, search, and ordering state.
 ///
-/// 分组规则：「等你回复」单独置顶，再是用户手动置顶，最后按今天 / 昨天 / 更早切时间档。
+/// Standard list grouping mirrors the desktop sidebar: pinned first, then local
+/// calendar Today, Yesterday, weekdays for offsets 2...6, and Earlier. Waiting
+/// is an activity marker only, never a section or sorting priority.
 @MainActor
 @Observable
 final class SessionListStore {
     enum Section: Identifiable, Equatable {
-        case waiting([SessionSummary])
         case pinned([SessionSummary])
         case today([SessionSummary])
         case yesterday([SessionSummary])
+        case weekday(Int, [SessionSummary])
         case earlier([SessionSummary])
         case smartPinnedActive([SessionSummary])
         case smartGroup(id: String, name: String, desc: String, sessions: [SessionSummary])
@@ -19,10 +21,10 @@ final class SessionListStore {
 
         var id: String {
             switch self {
-            case .waiting: "waiting"
             case .pinned: "pinned"
             case .today: "today"
             case .yesterday: "yesterday"
+            case .weekday(let day, _): "weekday-\(day)"
             case .earlier: "earlier"
             case .smartPinnedActive: "smart-pinned-active"
             case let .smartGroup(id, _, _, _): "smart-group-\(id)"
@@ -32,8 +34,9 @@ final class SessionListStore {
 
         var sessions: [SessionSummary] {
             switch self {
-            case let .waiting(items), let .pinned(items), let .today(items),
-                 let .yesterday(items), let .earlier(items),
+            case let .pinned(items), let .today(items),
+                 let .yesterday(items), let .weekday(_, items),
+                 let .earlier(items),
                  let .smartPinnedActive(items), let .smartFallback(items):
                 items
             case let .smartGroup(_, _, _, items):
@@ -240,7 +243,7 @@ final class SessionListStore {
     }
 
     func updateInstalledRuntimes(_ runtimes: [RuntimeEntry]?) {
-        let installed = runtimes?.filter(\.isInstalled)
+        let installed = runtimes?.filter { $0.isInstalled && !$0.isCustom }
         guard installedRuntimes != installed else { return }
         installedRuntimes = installed
         installedRuntimeIDs = installed.map { Set($0.map { $0.id.lowercased() }) }
@@ -486,6 +489,19 @@ final class SessionListStore {
               isRuntimeVisible(found)
         else { return nil }
         return found
+    }
+
+    /// Look up a visible session by canonical key, migrated alias, or Corral ID
+    /// (e.g. `codex:nk5wt3ph`). Used by deep-link navigation.
+    func session(matchingRef ref: String) -> SessionSummary? {
+        if let exact = session(for: ref) {
+            return exact
+        }
+        let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return recordsByKey.values.first { candidate in
+            isRuntimeVisible(candidate) && CorralDeepLink.matchesSession(candidate, ref: trimmed)
+        }
     }
 
     /// Key-scoped observation lookup for detail panes: invalidates only when
@@ -850,43 +866,37 @@ final class SessionListStore {
             if lp != rp { return lp < rp }
             return Self.byRecency(lhs, rhs)
         }
-        // Waiting membership follows the activity dot only; an independent red
-        // unread overlay never moves a session in or out of this section.
-        let waiting = source
-            .filter { SessionPresentation.activityMarker(for: $0) == .waiting }
-            .sorted(by: stableSort)
-
+        // Waiting is only an activity marker: pinned membership wins, and every
+        // unpinned session falls into its local-calendar bucket.
         let pinned = source
-            .filter { SessionPresentation.activityMarker(for: $0) != .waiting && ($0.pinned == true || $0.group?.pinned == true) }
+            .filter { $0.pinned == true || $0.group?.pinned == true }
             .sorted(by: stableSort)
 
-        let remaining = source.filter { session in
-            SessionPresentation.activityMarker(for: session) != .waiting
-                && session.pinned != true
-                && session.group?.pinned != true
-        }
+        let remaining = source.filter { !($0.pinned == true || $0.group?.pinned == true) }
 
-        var today: [SessionSummary] = []
-        var yesterday: [SessionSummary] = []
-        var earlier: [SessionSummary] = []
-        let calendar = presentationCalendar
-        let startOfToday = calendar.startOfDay(for: presentationDate)
-        let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday)
-
+        let thresholds = DesktopSidebarProjection.BucketThresholds(
+            now: presentationDate,
+            calendar: presentationCalendar
+        )
+        var buckets: [DesktopSidebarProjection.Bucket: [SessionSummary]] = [:]
         for session in remaining.sorted(by: stableSort) {
-            switch timeBucket(for: session.mtime, today: startOfToday, yesterday: startOfYesterday) {
-            case .today: today.append(session)
-            case .yesterday: yesterday.append(session)
-            case .earlier: earlier.append(session)
-            }
+            buckets[thresholds.bucket(forMtime: session.mtime), default: []].append(session)
         }
 
         var built: [Section] = []
-        if !waiting.isEmpty { built.append(.waiting(waiting)) }
         if !pinned.isEmpty { built.append(.pinned(pinned)) }
-        if !today.isEmpty { built.append(.today(today)) }
-        if !yesterday.isEmpty { built.append(.yesterday(yesterday)) }
-        if !earlier.isEmpty { built.append(.earlier(earlier)) }
+        for bucket in DesktopSidebarProjection.orderedBuckets(
+            now: presentationDate,
+            calendar: presentationCalendar
+        ) {
+            guard let items = buckets[bucket], !items.isEmpty else { continue }
+            switch bucket {
+            case .today: built.append(.today(items))
+            case .yesterday: built.append(.yesterday(items))
+            case .weekday(let day): built.append(.weekday(day, items))
+            case .older: built.append(.earlier(items))
+            }
+        }
         // Observation notifies on equal writes: an unchanged rebuild must not
         // publish a new sections value and re-drive every list subscriber.
         let sectionsChanged = built != sections
@@ -900,18 +910,6 @@ final class SessionListStore {
             SessionListStore.sectionSkips &+= 1
         }
         #endif
-    }
-
-    private enum TimeBucket {
-        case today, yesterday, earlier
-    }
-
-    private func timeBucket(for mtime: Double, today: Date, yesterday: Date?) -> TimeBucket {
-        guard mtime > 0 else { return .earlier }
-        let date = Date(timeIntervalSince1970: mtime)
-        if date >= today { return .today }
-        if let yesterday, date >= yesterday { return .yesterday }
-        return .earlier
     }
 
     private static func byRecency(_ lhs: SessionSummary, _ rhs: SessionSummary) -> Bool {
@@ -939,7 +937,7 @@ private extension SessionSummary {
             rich: rich, group: group,
             pinned: pinned, marker: isUnreadMarker ? "" : marker,
             needsAttention: needsAttention, completionID: completionID,
-            loopCount: loopCount
+            loopCount: loopCount, scope: scope
         )
     }
 
@@ -954,7 +952,7 @@ private extension SessionSummary {
             rich: rich, group: group,
             pinned: pinned, marker: marker,
             needsAttention: needsAttention, completionID: completionID,
-            loopCount: loopCount
+            loopCount: loopCount, scope: scope
         )
     }
 
@@ -973,7 +971,7 @@ private extension SessionSummary {
             rich: rich, group: group,
             pinned: pinned, marker: marker,
             needsAttention: needsAttention, completionID: completionID,
-            loopCount: loopCount
+            loopCount: loopCount, scope: scope
         )
     }
 }

@@ -40,46 +40,51 @@ struct MacCocoPinnedRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10 * interfaceScale) {
+                let shape = RoundedRectangle(cornerRadius: 7.5 * interfaceScale, style: .continuous)
                 ZStack {
-                    Circle()
-                        .fill(Palette.accent.opacity(isSelected ? 0.24 : 0.14))
-                        .frame(width: 28 * interfaceScale, height: 28 * interfaceScale)
+                    shape.fill(Palette.accent.opacity(isSelected ? 0.22 : 0.12))
+                    shape.strokeBorder(Palette.accent.opacity(0.22), lineWidth: 0.5)
                     Image(systemName: "sparkles")
-                        .font(.system(size: 13 * interfaceScale, weight: .semibold))
+                        .font(.system(size: 12.5 * interfaceScale, weight: .semibold))
                         .foregroundStyle(Palette.accent)
                 }
+                .frame(width: 26 * interfaceScale, height: 26 * interfaceScale)
                 .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2 * interfaceScale) {
+                VStack(alignment: .leading, spacing: MacSidebarMetrics.lineSpacing * interfaceScale) {
                     HStack(spacing: 6 * interfaceScale) {
                         Text("personal.title")
-                            .font(.system(size: 13 * interfaceScale, weight: .semibold))
+                            .interfaceFont(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Palette.inkHeading)
                         Spacer(minLength: 4)
                         if let mtime = previewSession?.mtime, mtime > 0 {
                             Text(Date(timeIntervalSince1970: mtime), format: .relative(presentation: .numeric))
-                                .font(.system(size: 10 * interfaceScale))
-                                .foregroundStyle(Palette.inkSecondary)
+                                .interfaceFont(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(Palette.inkTertiary)
                                 .lineLimit(1)
                         }
                         if isWorking {
                             Circle()
-                                .fill(Color.green)
-                                .frame(width: 7 * interfaceScale, height: 7 * interfaceScale)
+                                .fill(Palette.attentionWorking)
+                                .interfaceFrame(width: 6.5, height: 6.5)
                         } else if showsUnreadDot {
                             Circle()
                                 .fill(Palette.accent)
-                                .frame(width: 7 * interfaceScale, height: 7 * interfaceScale)
+                                .interfaceFrame(width: 6.5, height: 6.5)
                         }
                     }
+                    .interfaceFrame(height: MacSidebarMetrics.titleLineHeight)
+
                     Text(verbatim: snippetText)
-                        .font(.system(size: 11.5 * interfaceScale))
+                        .interfaceFont(.system(size: 11.5))
                         .foregroundStyle(Palette.inkSecondary)
                         .lineLimit(1)
+                        .interfaceFrame(height: MacSidebarMetrics.secondaryLineHeight, alignment: .leading)
                 }
             }
-            .padding(.horizontal, 10 * interfaceScale)
-            .padding(.vertical, 8 * interfaceScale)
+            .padding(.horizontal, 18 * interfaceScale)
+            .interfacePadding(.vertical, MacSidebarMetrics.rowPadding)
+            .interfaceFrame(height: MacSidebarMetrics.rowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(rowBackground)
             .contentShape(Rectangle())
@@ -97,12 +102,12 @@ struct MacCocoPinnedRow: View {
             if isSelected {
                 RoundedRectangle(cornerRadius: 8 * interfaceScale, style: .continuous)
                     .fill(Palette.accent.opacity(0.14))
-                    .padding(.horizontal, 6 * interfaceScale)
+                    .padding(.horizontal, 10 * interfaceScale)
                     .padding(.vertical, 2 * interfaceScale)
             } else if isHovered {
                 RoundedRectangle(cornerRadius: 8 * interfaceScale, style: .continuous)
                     .fill(Color.primary.opacity(0.05))
-                    .padding(.horizontal, 6 * interfaceScale)
+                    .padding(.horizontal, 10 * interfaceScale)
                     .padding(.vertical, 2 * interfaceScale)
             } else {
                 Color.clear

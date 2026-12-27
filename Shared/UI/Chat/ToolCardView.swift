@@ -22,6 +22,7 @@ enum ToolCallPresentation {
 /// lines of summary, and a disclosure chevron). Tapping opens `ToolDetailView`.
 struct ToolCardView: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
     let tool: ToolCall
     #if os(macOS)
     var isGrouped = false
@@ -68,23 +69,31 @@ struct ToolCardView: View {
     }
 
     private var standaloneCard: some View {
-        rowContent
+        let shape = RoundedRectangle(cornerRadius: Radius.lg * interfaceScale, style: .continuous)
+        return rowContent
             .interfacePadding(Space.md)
-            .background(
-                Palette.elevatedCanvas,
-                in: RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
-            )
+            .background(Palette.elevatedCanvas, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
-                    .strokeBorder(Palette.inkPrimary.opacity(0.07), lineWidth: 1)
+                shape
+                    .strokeBorder(
+                        Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.065),
+                        lineWidth: 0.5
+                    )
+                    .allowsHitTesting(false)
             }
-            .contentShape(RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous))
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.03),
+                radius: 6,
+                y: 2
+            )
+            .contentShape(shape)
     }
 }
 
 /// Full detail view for a single tool action selected from the Agent Activity list.
 struct ToolDetailView: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
     let tool: ToolCall
     var isLoadingDetail: Bool = false
     var detailError: String? = nil
@@ -189,15 +198,17 @@ struct ToolDetailView: View {
     }
 
     private func cardWrapper<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content()
+        let shape = RoundedRectangle(cornerRadius: Radius.lg * interfaceScale, style: .continuous)
+        return content()
             .interfacePadding(Space.md)
-            .background(
-                Palette.elevatedCanvas,
-                in: RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
-            )
+            .background(Palette.elevatedCanvas, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: Radius.md * interfaceScale, style: .continuous)
-                    .strokeBorder(Palette.inkPrimary.opacity(0.07), lineWidth: 1)
+                shape
+                    .strokeBorder(
+                        Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.065),
+                        lineWidth: 0.5
+                    )
+                    .allowsHitTesting(false)
             }
     }
 

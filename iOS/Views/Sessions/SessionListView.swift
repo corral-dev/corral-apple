@@ -23,6 +23,8 @@ struct SessionSplitContext {
     var openMode: (_ route: SessionRoute, _ mode: SessionDetailMode) -> Void = { _, _ in }
     /// Opens a full-text search hit and scrolls the conversation to the matched message.
     var openSearchResult: (_ route: SessionRoute, _ target: FulltextJumpTarget?) -> Void = { _, _ in }
+    /// Acknowledges an unread session that is already visible/selected (e.g. re-tapping the active row on iPad).
+    var acknowledgeRead: (_ key: String) -> Void = { _ in }
     var showSettings: () -> Void
     var showPairing: () -> Void
     var showQuotas: () -> Void
@@ -39,6 +41,7 @@ struct SessionSplitContext {
 struct SessionListView: View {
     static let listRecheckInterval = HostSessionFeed.listRecheckInterval
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var appModel
     @Environment(MobileTerminalSessions.self) private var terminals
@@ -56,12 +59,27 @@ struct SessionListView: View {
     private var loadError: String? { feed.loadError }
 
     private let split: SessionSplitContext
+    #if DEBUG
+    private let skipsBootstrap: Bool
+    #endif
 
     init(host: HostInfo, feed: HostSessionFeed, split: SessionSplitContext) {
         self.host = host
         self.split = split
         _feed = State(initialValue: feed)
+        #if DEBUG
+        self.skipsBootstrap = false
+        #endif
     }
+
+    #if DEBUG
+    init(host: HostInfo, feed: HostSessionFeed, split: SessionSplitContext, skipsBootstrap: Bool) {
+        self.host = host
+        self.split = split
+        _feed = State(initialValue: feed)
+        self.skipsBootstrap = skipsBootstrap
+    }
+    #endif
     @State private var showNewSession = false
     @State private var pendingCreatedSessionKey: String?
     @State private var hapticScope = HapticScope()
@@ -83,6 +101,7 @@ struct SessionListView: View {
     @State private var smartListFeed: HostSmartListFeed?
     @State private var smartOrder = SessionPresentation.SmartListStableOrder()
     @State private var smartReveal = SessionPresentation.SmartListRevealTracker()
+    @State private var hoverFreeze = MobileSessionListHoverFreezeState()
     @State private var runtimeFilter: Set<SessionRuntimeFilter> = []
     @State private var projectFilter: Set<SessionProjectFilter> = []
     @State private var showProjectPicker = false
@@ -104,13 +123,14 @@ struct SessionListView: View {
         case exported
         case stopping
         case stopped
+        case copiedLink
         case copiedCorralID
         case copiedPath
 
         var isBusy: Bool {
             switch self {
             case .exporting, .stopping: true
-            case .exported, .stopped, .copiedCorralID, .copiedPath: false
+            case .exported, .stopped, .copiedLink, .copiedCorralID, .copiedPath: false
             }
         }
 
@@ -120,6 +140,7 @@ struct SessionListView: View {
             case .exported: "mac.session.exported"
             case .stopping: "sessions.status.stopping"
             case .stopped: "sessions.status.stopped"
+            case .copiedLink: "session.actions.copied_link"
             case .copiedCorralID: "session.actions.copied_corral_id"
             case .copiedPath: "session.workspace.copied"
             }
@@ -165,11 +186,15 @@ struct SessionListView: View {
                 await activeFeed.activate(appModel: appModel)
             }
             .onChange(of: smartEnabled) { _, enabled in
+                hoverFreeze.rebase()
                 if !enabled {
                     smartOrder.reset()
                     smartReveal.reset()
                 }
             }
+            .onChange(of: quickFilter) { _, _ in hoverFreeze.rebase() }
+            .onChange(of: runtimeFilter) { _, _ in hoverFreeze.rebase() }
+            .onChange(of: projectFilter) { _, _ in hoverFreeze.rebase() }
             .onDisappear {
                 smartListFeed?.deactivate()
             }
@@ -232,6 +257,9 @@ struct SessionListView: View {
                 )
                 .refreshable {
                     await refreshSessions(showLoading: false)
+                }
+                .onHover { hovering in
+                    hoverFreeze.setHovering(hovering)
                 }
             case .loading:
                 SessionListCenteredState(bottomClearance: placeholderBottomClearance) {
@@ -334,6 +362,7 @@ struct SessionListView: View {
             if !active { sectionExpansion.clearFiltered() }
         }
         .onChange(of: listStore.searchQuery) { _, query in
+            hoverFreeze.rebase()
             scheduleRemoteSearch(query)
         }
         .task(id: fulltextQueryKey) {
@@ -390,11 +419,15 @@ struct SessionListView: View {
             NewSessionSheet(host: host) { session in
                 listStore.patchSession(session)
                 listStore.rememberOpened(session)
+                hoverFreeze.rebase()
                 pendingCreatedSessionKey = session.key
             }
         }
         .task(id: isActiveList) {
             guard isActiveList else { return }
+            #if DEBUG
+            if skipsBootstrap { return }
+            #endif
             await bootstrap()
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-CorralInspectSearchNavigation"), !navigationInspectionStarted {
@@ -438,6 +471,7 @@ struct SessionListView: View {
         }
         .onDisappear {
             isActiveList = false
+            hoverFreeze.reset()
             transientNoticeTask?.cancel()
             transientNoticeTask = nil
             teardownWatch()
@@ -460,9 +494,7 @@ struct SessionListView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-                .shadow(color: Color.black.opacity(0.12), radius: 8, y: 2)
+                .modifier(FloatingCapsuleSurface(shape: Capsule(), reduceTransparency: reduceTransparency, colorScheme: colorScheme))
                 .padding(.bottom, max(searchBarClearance, Space.md))
                 .allowsHitTesting(false)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -617,20 +649,16 @@ struct SessionListView: View {
                         onPin: { Task { await togglePin(row.session) } },
                         onStop: { Task { await stopSession(row.session) } },
                         onDelete: { target in Task { await deleteSession(target) } },
-                        onOpen: isCompact ? {
+                        onOpen: {
                             retainSearchResult(row.session)
                             split.openSearchResult(SessionRoute(key: row.session.key), jumpTarget)
-                        } : nil,
+                        },
+                        showsDisclosureChevron: isCompact,
                         contextActions: contextActions(for: row.session)
                     ) {
                         FulltextResultRow(session: row.session, match: row.match)
                     }
-                    .simultaneousGesture(
-                        TapGesture(count: 2).onEnded {
-                            retainSearchResult(row.session)
-                            split.openSearchResult(SessionRoute(key: row.session.key), jumpTarget)
-                        }
-                    )
+                    .modifier(OptionalSessionRouteTag(route: isCompact ? nil : SessionRoute(key: row.session.key)))
                     .listRowBackground(listBackground)
                     .onAppear {
                         retainSearchResult(row.session)
@@ -810,6 +838,31 @@ struct SessionListView: View {
     }
 
     private var visibleSections: [SessionListStore.Section] {
+        let _ = hoverFreeze.exitFlushGeneration
+        let rebaseGen = hoverFreeze.rebaseGeneration
+        let isHovered = hoverFreeze.isHovering
+        let live = liveVisibleSections
+        var byKey: [String: SessionSummary] = [:]
+        if isHovered || hoverFreeze.buffer.isFrozen {
+            byKey.reserveCapacity(windowSessions.count)
+            for s in windowSessions { byKey[s.key] = s }
+            for section in live {
+                for s in section.sessions where byKey[s.key] == nil {
+                    byKey[s.key] = s
+                }
+            }
+        }
+        return hoverFreeze.buffer.resolve(
+            liveSections: live,
+            liveSessionsByKey: byKey,
+            resolveKey: { listStore.resolvedKey($0) },
+            isDeleted: { listStore.isDeleted($0) },
+            isHovered: isHovered,
+            rebaseGeneration: rebaseGen
+        )
+    }
+
+    private var liveVisibleSections: [SessionListStore.Section] {
         if isSmartModeActive {
             let scoped = SessionListFiltering.apply(
                 sessions: windowSessions,
@@ -953,6 +1006,7 @@ struct SessionListView: View {
     }
 
     private func clearFilters() {
+        hoverFreeze.rebase()
         quickFilter = .all
         runtimeFilter.removeAll()
         projectFilter.removeAll()
@@ -960,17 +1014,7 @@ struct SessionListView: View {
     }
 
     private func sectionTitle(_ section: SessionListStore.Section) -> String {
-        // 移动端没有分组概念：置顶区标题就是纯标题，不再按桌面分屏组拼 emoji。
-        switch section {
-        case .waiting: String(localized: "sessions.section.waiting")
-        case .pinned: String(localized: "sessions.section.pinned")
-        case .today: String(localized: "sessions.section.today")
-        case .yesterday: String(localized: "sessions.section.yesterday")
-        case .earlier: String(localized: "sessions.section.earlier")
-        case .smartPinnedActive: String(localized: "sessions.smart.pinned_active")
-        case let .smartGroup(_, name, _, _): name
-        case .smartFallback: String(localized: "sessions.smart.fallback")
-        }
+        SessionListSectionContent.sectionTitle(for: section)
     }
 
     private var isSearching: Bool {
@@ -1005,12 +1049,7 @@ struct SessionListView: View {
         in allSections: [SessionListStore.Section]? = nil
     ) -> Bool {
         _ = allSections
-        switch section {
-        case .waiting, .pinned, .today, .smartPinnedActive, .smartGroup, .smartFallback:
-            return true
-        case .yesterday, .earlier:
-            return false
-        }
+        return SessionListSectionContent.defaultExpanded(for: section)
     }
 
     private func isSectionExpanded(
@@ -1032,12 +1071,21 @@ struct SessionListView: View {
             onPin: isSmartModeActive ? nil : { Task { await togglePin(session) } },
             onStop: { Task { await stopSession(session) } },
             onDelete: { target in Task { await deleteSession(target) } },
-            onOpen: isCompact ? {
-                listStore.rememberOpened(session)
-                split.open(SessionRoute(key: session.key), false)
-            } : nil,
+            onOpen: {
+                retainSearchResult(session)
+                if isCompact {
+                    split.open(SessionRoute(key: session.key), false)
+                } else if let selectedKey = split.selection.wrappedValue?.key,
+                          listStore.resolvedKey(selectedKey) == listStore.resolvedKey(session.key) {
+                    split.acknowledgeRead(session.key)
+                } else {
+                    split.selection.wrappedValue = SessionRoute(key: session.key)
+                }
+            },
+            showsDisclosureChevron: isCompact,
             contextActions: contextActions(for: session)
         )
+        .modifier(OptionalSessionRouteTag(route: isCompact ? nil : SessionRoute(key: session.key)))
         .listRowBackground(listBackground)
         .onAppear { listStore.rememberOpened(session) }
     }
@@ -1049,16 +1097,14 @@ struct SessionListView: View {
         let isSmartSection: Bool = {
             switch section {
             case .smartGroup, .smartPinnedActive, .smartFallback: return true
-            case .waiting, .pinned, .today, .yesterday, .earlier: return false
+            case .pinned, .today, .yesterday, .weekday, .earlier: return false
             }
         }()
-        let statusMarker = section.id == "waiting"
-            ? nil
-            : SessionPresentation.sectionHeaderStatusDot(
-                in: section.sessions,
-                surface: .inline(isExpanded: isSectionExpanded(section))
-            )
-        let expansion: Binding<Bool>? = section.id == "waiting" ? nil : Binding(
+        let statusMarker = SessionPresentation.sectionHeaderStatusDot(
+            in: section.sessions,
+            surface: .inline(isExpanded: isSectionExpanded(section))
+        )
+        let expansion = Binding<Bool>(
             get: { isSectionExpanded(section) },
             set: { expanded in
                 smartReveal.clearAutoExpansion(for: section.id)
@@ -1107,6 +1153,7 @@ struct SessionListView: View {
     }
 
     private func refreshSessions(showLoading: Bool) async {
+        hoverFreeze.rebase()
         listStore.resetStableOrder()
         if isSmartModeActive {
             smartOrder.reset()
@@ -1127,6 +1174,7 @@ struct SessionListView: View {
         let operationID = hapticScope.beginOperation()
         do {
             if try await feed.togglePin(session) {
+                hoverFreeze.rebase()
                 HapticFeedback.shared.emit(.selection, operationID: operationID, scope: hapticScope)
             }
         } catch {
@@ -1157,6 +1205,7 @@ struct SessionListView: View {
         let canonicalKey = listStore.resolvedKey(session.key)
         do {
             try await feed.delete(session)
+            hoverFreeze.rebase()
             appModel.followUpQueue.clearSession(hostID: host.hostID, sessionKey: session.key)
             terminals.close(session.key)
             if canonicalKey != session.key {
@@ -1219,6 +1268,11 @@ struct SessionListView: View {
             onHandoff: { target in Task { await handoffSession(session, to: target) } },
             onExport: { Task { await exportSession(session) } },
             onRestart: { Task { await restartSession(session) } },
+            hostID: host.hostID,
+            onCopyLink: {
+                HapticFeedback.shared.emit(.selection, scope: hapticScope)
+                showTransientNotice(.copiedLink)
+            },
             onCopyCorralID: {
                 HapticFeedback.shared.emit(.selection, scope: hapticScope)
                 showTransientNotice(.copiedCorralID)
@@ -1428,6 +1482,32 @@ private struct EnclosingHeaderCellFrameProbe: UIViewRepresentable {
 /// `SessionListView` and the offline sole-Other layout regression fixture.
 enum SessionListSectionContent {
     @MainActor
+    static func sectionTitle(for section: SessionListStore.Section) -> String {
+        switch section {
+        case .pinned: String(localized: "sessions.section.pinned")
+        case .today: String(localized: "sessions.section.today")
+        case .yesterday: String(localized: "sessions.section.yesterday")
+        case let .weekday(day, _): Calendar.current.weekdaySymbols[(day - 1 + 7) % 7]
+        case .earlier: String(localized: "sessions.section.earlier")
+        case .smartPinnedActive: String(localized: "sessions.smart.pinned_active")
+        case let .smartGroup(_, name, _, _): name
+        case .smartFallback: String(localized: "sessions.smart.fallback")
+        }
+    }
+
+    /// Date disclosures follow the Mac defaults: Pinned and Today start
+    /// expanded; Yesterday, weekday and Earlier sections start collapsed.
+    @MainActor
+    static func defaultExpanded(for section: SessionListStore.Section) -> Bool {
+        switch section {
+        case .pinned, .today, .smartPinnedActive, .smartGroup, .smartFallback:
+            return true
+        case .yesterday, .weekday, .earlier:
+            return false
+        }
+    }
+
+    @MainActor
     static func isFlatSoleOther(_ sections: [SessionListStore.Section]) -> Bool {
         guard sections.count == 1, case .smartFallback = sections[0] else { return false }
         return true
@@ -1506,7 +1586,7 @@ struct SessionListSectionHeader: View {
                         .modifier(SectionHeaderFrameReporter(part: "bar", probe: geometryProbe))
                         #endif
                     Text(verbatim: title)
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Palette.inkHeading)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1616,6 +1696,51 @@ private struct SessionListCenteredState<Content: View>: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+/// Pointer-hover structural freeze state for iPadOS trackpad/mouse interaction
+/// (touch-only iPhone never triggers `.onHover`).
+@MainActor
+@Observable
+private final class MobileSessionListHoverFreezeState {
+    @ObservationIgnored private(set) var isHovering = false
+    @ObservationIgnored let buffer = SessionListStoreHoverFreezeBuffer()
+    private(set) var rebaseGeneration: UInt64 = 0
+    private(set) var exitFlushGeneration: UInt64 = 0
+
+    func setHovering(_ hovering: Bool) {
+        guard isHovering != hovering else { return }
+        isHovering = hovering
+        if hovering {
+            buffer.anchorCurrentSnapshot()
+        } else if buffer.hasDeferredStructuralUpdate {
+            exitFlushGeneration &+= 1
+        } else {
+            buffer.clearFrozenWithoutFlush()
+        }
+    }
+
+    func rebase() {
+        rebaseGeneration &+= 1
+    }
+
+    func reset() {
+        isHovering = false
+        buffer.reset()
+        rebaseGeneration &+= 1
+    }
+}
+
+private struct OptionalSessionRouteTag: ViewModifier {
+    let route: SessionRoute?
+
+    func body(content: Content) -> some View {
+        if let route {
+            content.tag(route)
+        } else {
+            content
         }
     }
 }

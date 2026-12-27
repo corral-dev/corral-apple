@@ -43,6 +43,7 @@ final class HostSessionFeed {
     @ObservationIgnored private var watchClient: RemoteClient?
     @ObservationIgnored private var readyHandlerID: UUID?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private let watchDriver = DurableWatchDriver()
     @ObservationIgnored private var unwatchTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var calendarTask: Task<Void, Never>?
@@ -132,6 +133,7 @@ final class HostSessionFeed {
         calendarObservers.removeAll()
         watchTask?.cancel()
         watchTask = nil
+        watchDriver.cancel()
         searchTask?.cancel()
         searchTask = nil
         // Invalidate outstanding unstructured refreshes.
@@ -224,25 +226,84 @@ final class HostSessionFeed {
         refreshRevision &+= 1
         let revision = refreshRevision
         if showLoading { isLoading = true }
+        let hostID = host.hostID
+
+        if !didWatch {
+            await watchDriver.run(
+                isStillActive: { [weak self] in
+                    guard let self else { return false }
+                    return self.isActive && self.refreshRevision == revision
+                        && self.appModel?.client === client
+                        && self.appModel?.connectedHostID == hostID
+                },
+                attempt: { [weak self] _ in
+                    guard let self else { return }
+                    var params: [String: Any] = ["retained_keys": self.listStore.retainedSessionKeys]
+                    if !self.listStore.version.isEmpty {
+                        params["since_version"] = self.listStore.version
+                    }
+                    let response = try await client.call(
+                        WireProtocol.mSessionsWatch,
+                        params: params,
+                        as: SessionsListResponse.self
+                    )
+                    guard !Task.isCancelled, self.isActive, revision == self.refreshRevision,
+                          self.appModel?.client === client,
+                          self.appModel?.connectedHostID == hostID else { return }
+                    self.didWatch = true
+                    self.applyListResponse(response, client: client)
+                    self.loadError = nil
+                    self.isLoading = false
+                    // Older hosts send availability only through runtimes.list.
+                    if client.hostRuntimeCatalog == nil,
+                       let catalog = try? await client.call(WireProtocol.mRuntimesList, as: SessionsListResponse.self),
+                       !Task.isCancelled, revision == self.refreshRevision, self.appModel?.client === client,
+                       self.appModel?.connectedHostID == hostID, client.hostRuntimeCatalog == nil,
+                       let runtimes = catalog.runtimes {
+                        self.listStore.updateInstalledRuntimes(runtimes)
+                        self.applyRuntimeCatalog(runtimes, client: client)
+                    }
+                    await self.publishListChange(client)
+                },
+                onFailure: { [weak self] error, kind in
+                    guard let self, self.isActive, revision == self.refreshRevision,
+                          self.appModel?.client === client,
+                          self.appModel?.connectedHostID == hostID else { return }
+                    switch kind {
+                    case .retryable(_, willRetry: true):
+                        // Keep cached sessions visible while DurableWatchDriver retries
+                        // `sessions.watch` in the background.
+                        if self.listStore.sections.isEmpty {
+                            self.loadError = nil
+                            self.isLoading = true
+                        }
+                    case .retryable(_, willRetry: false), .terminal:
+                        self.isLoading = false
+                        if self.listStore.sections.isEmpty {
+                            self.loadError = error.localizedDescription
+                        }
+                    }
+                }
+            )
+            return
+        }
+
         do {
             var params: [String: Any] = ["retained_keys": listStore.retainedSessionKeys]
             if !listStore.version.isEmpty {
                 params["since_version"] = listStore.version
             }
-            // watch 兼具首包列表；若已 watch 则改走 list，避免二次 watch 空包覆盖。
-            let method = didWatch ? WireProtocol.mSessionsList : WireProtocol.mSessionsWatch
-            let response = try await client.call(method, params: params, as: SessionsListResponse.self)
+            let response = try await client.call(WireProtocol.mSessionsList, params: params, as: SessionsListResponse.self)
             guard !Task.isCancelled, revision == refreshRevision,
                   appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
-            didWatch = true
+                  appModel.connectedHostID == hostID else { return }
             applyListResponse(response, client: client)
             loadError = nil
             // Older hosts send availability only through runtimes.list.
             if client.hostRuntimeCatalog == nil,
                let catalog = try? await client.call(WireProtocol.mRuntimesList, as: SessionsListResponse.self),
                !Task.isCancelled, revision == refreshRevision, appModel.client === client,
-               appModel.connectedHostID == host.hostID, client.hostRuntimeCatalog == nil,
+               appModel.connectedHostID == hostID, client.hostRuntimeCatalog == nil,
                let runtimes = catalog.runtimes {
                 listStore.updateInstalledRuntimes(runtimes)
                 applyRuntimeCatalog(runtimes, client: client)
@@ -251,13 +312,13 @@ final class HostSessionFeed {
             // A stale failure must not clear a newer loading state or assign errors.
             guard !Task.isCancelled, revision == refreshRevision,
                   appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
+                  appModel.connectedHostID == hostID else { return }
             if listStore.sections.isEmpty {
                 loadError = error.localizedDescription
             }
         }
         guard revision == refreshRevision, appModel.client === client,
-              appModel.connectedHostID == host.hostID else { return }
+              appModel.connectedHostID == hostID else { return }
         isLoading = false
         await publishListChange(client)
     }

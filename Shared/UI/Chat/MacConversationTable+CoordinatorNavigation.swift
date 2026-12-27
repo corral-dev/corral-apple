@@ -91,8 +91,8 @@ extension MacConversationTable.Coordinator {
         guard let scroll else { return }
         let clip = scroll.contentView
         let maxTop = max(contentHeight - readingRect.height, 0)
-        let origin = NSPoint(x: clip.bounds.minX, y: min(max(y, 0), maxTop) - insets.top)
-        guard abs(clip.bounds.origin.y - origin.y) > 0.25 else { return }
+        let origin = NSPoint(x: 0, y: min(max(y, 0), maxTop) - insets.top)
+        guard abs(clip.bounds.origin.y - origin.y) > 0.25 || abs(clip.bounds.origin.x) > 0.25 else { return }
         adjustingPosition = true
         defer { adjustingPosition = false }
         clip.scroll(to: origin)

@@ -733,5 +733,194 @@ final class MessageBubbleLayoutTests: XCTestCase {
             XCTAssertEqual(attachments.first?.isPlaceholder, false)
         }
     }
+
+    func testInlineImageLinkMatchingEmbeddedMarkdownImageDoesNotDuplicateAttachment() {
+        let loader = ChatImageLoader(
+            client: nil,
+            hostID: "dedup-inline-\(UUID().uuidString)",
+            sessionKey: "antigravity:test"
+        )
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 800)).image { ctx in
+            UIColor.systemTeal.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1600, height: 800))
+        }
+        let path = "/tmp/corral-dedup/compare-1.jpg"
+        let fileURL = "file:///tmp/corral-dedup/compare-1.jpg"
+        loader.seedDebugPreview(preview, seq: 11, ref: path)
+        loader.seedDebugPreview(preview, seq: 11, ref: fileURL)
+        defer {
+            for tier in ChatImageTier.allCases {
+                loader.removeDebugDiskPreview(seq: 11, ref: path, tier: tier)
+                loader.removeDebugDiskPreview(seq: 11, ref: fileURL, tier: tier)
+            }
+        }
+
+        let markdown = """
+        ![改前 vs 改后](\(path))
+
+        点击看原图：[compare-1.jpg](\(fileURL))
+        """
+        let rendered = loader.rendered(text: markdown, dark: true, seq: 11)
+        let ns = NSAttributedString(rendered)
+        var attachments: [ChatImageAttachment] = []
+        var linkURLs: [URL] = []
+        ns.enumerateAttribute(.attachment, in: NSRange(location: 0, length: ns.length)) { value, _, _ in
+            if let att = value as? ChatImageAttachment { attachments.append(att) }
+        }
+        ns.enumerateAttribute(.link, in: NSRange(location: 0, length: ns.length)) { value, _, _ in
+            if let url = value as? URL { linkURLs.append(url) }
+        }
+        XCTAssertEqual(attachments.count, 1, "Duplicate file:// link for an already-embedded Markdown image must not render a second attachment")
+        XCTAssertTrue(linkURLs.contains(where: { $0.absoluteString == fileURL }), "The original clickable link must remain intact")
+    }
+
+    func testChatImageAttachmentCachesDisplayScaledRasterForBounds() throws {
+        ChatImageAttachment.purgeScaledCache()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 1200), format: format).image { ctx in
+            UIColor.systemIndigo.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1600, height: 1200))
+        }
+        let attachment = ChatImageAttachment(
+            ref: "/tmp/board-1.jpg",
+            alt: "Board",
+            image: large,
+            displayScale: 2,
+            open: {}
+        )
+        let bounds = CGRect(x: 0, y: 0, width: 373, height: 280)
+        let first = try XCTUnwrap(attachment.image(forBounds: bounds, textContainer: nil, characterIndex: 0))
+        let second = try XCTUnwrap(attachment.image(forBounds: bounds, textContainer: nil, characterIndex: 0))
+        XCTAssertTrue(first === second, "Repeated tile redraws must hit the scaled bitmap cache")
+        XCTAssertEqual(first.scale, 2, accuracy: 0.01)
+        XCTAssertEqual(first.cgImage?.width, 746)
+        XCTAssertEqual(first.cgImage?.height, 560)
+    }
+
+    func testCappedBubbleAvoidsOffscreenLayerMaskWhenUsingExternalEdgeFades() async throws {
+        let paragraph = "Scroll performance regression paragraph with enough lines to overflow the half-screen bubble cap cleanly.\n\n"
+        let longText = String(repeating: paragraph, count: 24)
+        let message = RichMessage(seq: 7, role: "assistant", text: longText)
+        let host = UIHostingController(
+            rootView: MessageBubbleView(message: message, bubbleTextCap: 240)
+                .frame(width: 360, alignment: .leading)
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.frame = CGRect(x: 0, y: 0, width: 360, height: 320)
+        host.view.layoutIfNeeded()
+        let textView = try XCTUnwrap(Self.descendants(of: host.view).compactMap { $0 as? UITextView }.first)
+        for _ in 0..<30 where !textView.isScrollEnabled {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(textView.isScrollEnabled)
+        textView.setContentOffset(CGPoint(x: 0, y: 120), animated: false)
+        textView.layoutIfNeeded()
+        XCTAssertNil(textView.layer.mask, "Capped MessageBubbleView text must use external fade overlays instead of offscreen CALayer.mask")
+    }
+
+    func testLightboxFullTierFetchInvalidatesRenderedCacheAndHealsInlinePlaceholder() async throws {
+        let png = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 240, height: 120)).image { ctx in
+                UIColor.systemBlue.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 120))
+            }.pngData()
+        )
+        let ref = "tmp/activity-acceptance/lock-screen.png"
+        let markdown = "![锁屏实时活动](\(ref))"
+        struct SimulatedTimeout: Error {}
+
+        let loader = ChatImageLoader(
+            client: nil,
+            hostID: "ios-lightbox-backfill-\(UUID().uuidString)",
+            sessionKey: "pi:c4bb7e01",
+            fetcher: { _, _, tier in
+                if tier != .full { throw SimulatedTimeout() }
+                return .init(data: png, mime: "image/png", hostFlaggedAnimated: false)
+            },
+            retryDelays: [30.0]
+        )
+        defer {
+            for tier in ChatImageTier.allCases {
+                loader.removeDebugDiskPreview(seq: 190, ref: ref, tier: tier)
+            }
+        }
+
+        let initial = NSAttributedString(loader.rendered(text: markdown, dark: false, seq: 190))
+        var initialAtts: [ChatImageAttachment] = []
+        initial.enumerateAttribute(.attachment, in: NSRange(location: 0, length: initial.length)) { val, _, _ in
+            if let att = val as? ChatImageAttachment { initialAtts.append(att) }
+        }
+        XCTAssertEqual(initialAtts.count, 1)
+        XCTAssertTrue(initialAtts[0].isPlaceholder)
+
+        _ = await loader.load(seq: 190, ref: ref, tier: loader.inlineTier())
+        let revBefore = loader.revision
+        let fullURL = await loader.fullImageFile(seq: 190, ref: ref, name: "锁屏实时活动")
+        XCTAssertNotNil(fullURL)
+        XCTAssertGreaterThan(loader.revision, revBefore)
+
+        let healed = NSAttributedString(loader.rendered(text: markdown, dark: false, seq: 190))
+        var healedAtts: [ChatImageAttachment] = []
+        healed.enumerateAttribute(.attachment, in: NSRange(location: 0, length: healed.length)) { val, _, _ in
+            if let att = val as? ChatImageAttachment { healedAtts.append(att) }
+        }
+        XCTAssertEqual(healedAtts.count, 1)
+        XCTAssertFalse(healedAtts[0].isPlaceholder, "Full-tier fetch must invalidate renderedCache and heal inline placeholder")
+    }
+
+    func testTransientImageFailureAutoRetriesWithoutReconnect() async throws {
+        let png = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 200, height: 100)).image { ctx in
+                UIColor.systemGreen.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+            }.pngData()
+        )
+        let ref = "tmp/activity-acceptance/island.png"
+        let markdown = "![灵动岛](\(ref))"
+        struct SimulatedTimeout: Error {}
+        @MainActor final class Counter { var count = 0 }
+        let attempts = Counter()
+
+        let loader = ChatImageLoader(
+            client: nil,
+            hostID: "ios-retry-\(UUID().uuidString)",
+            sessionKey: "pi:c4bb7e01",
+            fetcher: { _, _, _ in
+                attempts.count += 1
+                if attempts.count == 1 { throw SimulatedTimeout() }
+                return .init(data: png, mime: "image/png", hostFlaggedAnimated: false)
+            },
+            retryDelays: [0.03, 0.06]
+        )
+        defer {
+            for tier in ChatImageTier.allCases {
+                loader.removeDebugDiskPreview(seq: 190, ref: ref, tier: tier)
+            }
+        }
+
+        _ = loader.rendered(text: markdown, dark: false, seq: 190)
+        for _ in 0..<80 {
+            let ns = NSAttributedString(loader.rendered(text: markdown, dark: false, seq: 190))
+            var healed = false
+            ns.enumerateAttribute(.attachment, in: NSRange(location: 0, length: ns.length)) { val, _, _ in
+                if let att = val as? ChatImageAttachment, !att.isPlaceholder { healed = true }
+            }
+            if healed { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThanOrEqual(attempts.count, 2)
+        let finalNS = NSAttributedString(loader.rendered(text: markdown, dark: false, seq: 190))
+        var finalAtts: [ChatImageAttachment] = []
+        finalNS.enumerateAttribute(.attachment, in: NSRange(location: 0, length: finalNS.length)) { val, _, _ in
+            if let att = val as? ChatImageAttachment { finalAtts.append(att) }
+        }
+        XCTAssertEqual(finalAtts.count, 1)
+        XCTAssertFalse(finalAtts[0].isPlaceholder)
+    }
 }
 #endif

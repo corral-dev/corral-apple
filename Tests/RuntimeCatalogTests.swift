@@ -124,4 +124,73 @@ final class RuntimeCatalogTests: XCTestCase {
         XCTAssertFalse(catalog.isLoading)
         XCTAssertNil(catalog.errorMessage)
     }
+
+    func testCustomRuntimeShortIDSuggestions() {
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(
+                baseRuntime: "pi",
+                model: "subswap-opencode-go/deepseek-v4.1-flash"
+            ),
+            "pi-ds-flash"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(baseRuntime: "pi", model: "openai/gpt-5.6-sol"),
+            "pi-sol"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(baseRuntime: "pi", model: "llm-gateway/gemini-4-hydrogen"),
+            "pi-hydrogen"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(baseRuntime: "claude", model: "claude-opus-4-6"),
+            "claude-opus46"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(baseRuntime: "codex", model: "gpt-5.4-sol"),
+            "codex-sol"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(baseRuntime: "antigravity", model: "gemini-neon"),
+            "agy-neon"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(baseRuntime: "opencode", model: "openai/gpt-5"),
+            "oc-gpt5"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(baseRuntime: "pi", model: "provider/model-1214"),
+            "pi-1214"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(
+                baseRuntime: "pi",
+                model: "subswap-opencode-go/deepseek-v4.1-flash",
+                effort: "max",
+                existingIDs: ["PI-DS-FLASH"]
+            ),
+            "pi-ds-flash-max"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(
+                baseRuntime: "pi",
+                model: "subswap-opencode-go/deepseek-v4.1-flash",
+                effort: "max",
+                existingIDs: ["pi-ds-flash", "pi-ds-flash-max"]
+            ),
+            "pi-ds-flash-2"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(
+                baseRuntime: "pi",
+                model: "subswap-opencode-go/deepseek-v4.1-flash",
+                existingIDs: ["pi-ds-flash"]
+            ),
+            "pi-ds-flash-2"
+        )
+        XCTAssertEqual(
+            CustomRuntimeItem.suggestShortID(baseRuntime: "claude", model: "claude-sonnet-4-20250514"),
+            "claude-sonnet4"
+        )
+        XCTAssertEqual(CustomRuntimeItem.suggestShortID(baseRuntime: "pi", model: ""), "")
+    }
 }

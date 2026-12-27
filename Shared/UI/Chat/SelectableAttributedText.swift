@@ -4,17 +4,46 @@ import UIKit
 import QuartzCore
 
 /// 超长气泡内滚时的上下边缘淡出：提示“里面还能滑”。只有被 50% 屏高封顶、
-/// 真正进入内滚的气泡才挂 mask，短气泡不受影响。
+/// 真正进入内滚的气泡才启用；当外层已提供实色渐变遮罩（`usesExternalEdgeFade`）时
+/// 不挂 `layer.mask`，避免 Core Animation 离屏渲染导致 120Hz 滚动掉帧。
 private final class EdgeFadeTextView: UITextView {
     private static let fadeLength: CGFloat = 28
     private var fadeMask: CAGradientLayer?
     private var animatedAttachmentOverlays: [String: AnimatedGIFUIImageView] = [:]
+    private var hasAnimatedAttachments = false
     /// Original markdown source for Copy. When set, Copy puts this instead of
     /// the rendered plain text so a selection pastes as markdown.
     var sourceMarkdown: String?
-    /// Tells SwiftUI whether hidden text remains below, for the scroll-more arrow.
+    /// Tells SwiftUI whether hidden text remains above/below, for edge fades & chevron.
+    var onMoreAboveChange: ((Bool) -> Void)?
     var onMoreBelowChange: ((Bool) -> Void)?
+    var usesExternalEdgeFade = false {
+        didSet {
+            if usesExternalEdgeFade, layer.mask != nil {
+                layer.mask = nil
+            }
+        }
+    }
+    private var reportedMoreAbove: Bool?
     private var reportedMoreBelow: Bool?
+
+    override var attributedText: NSAttributedString! {
+        didSet {
+            hasAnimatedAttachments = Self.containsAnimatedAttachment(in: attributedText)
+        }
+    }
+
+    private static func containsAnimatedAttachment(in text: NSAttributedString?) -> Bool {
+        guard let text, text.length > 0 else { return false }
+        var found = false
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if let attachment = value as? ChatImageAttachment, attachment.animatedData != nil {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
 
     override func copy(_ sender: Any?) {
         if let source = sourceMarkdown, !source.isEmpty {
@@ -75,17 +104,21 @@ private final class EdgeFadeTextView: UITextView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        syncAnimatedAttachmentOverlays()
+        if hasAnimatedAttachments || !animatedAttachmentOverlays.isEmpty {
+            syncAnimatedAttachmentOverlays()
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         refreshEdgeFade()
-        syncAnimatedAttachmentOverlays()
+        if hasAnimatedAttachments || !animatedAttachmentOverlays.isEmpty {
+            syncAnimatedAttachmentOverlays()
+        }
     }
 
     private func syncAnimatedAttachmentOverlays() {
-        guard let text = attributedText, text.length > 0 else {
+        guard hasAnimatedAttachments, let text = attributedText, text.length > 0 else {
             if !animatedAttachmentOverlays.isEmpty {
                 for view in animatedAttachmentOverlays.values {
                     view.clearAnimatedData()
@@ -150,7 +183,12 @@ private final class EdgeFadeTextView: UITextView {
         let canScroll = isScrollEnabled && visibleH > 1 && contentH > visibleH + 1
         let topActive = canScroll && contentOffset.y > 1
         let bottomActive = canScroll && contentOffset.y + visibleH < contentH - 1
+        reportMoreAbove(topActive)
         reportMoreBelow(bottomActive)
+        if usesExternalEdgeFade {
+            if layer.mask != nil { layer.mask = nil }
+            return
+        }
         guard topActive || bottomActive else {
             if layer.mask != nil { layer.mask = nil }
             return
@@ -178,6 +216,13 @@ private final class EdgeFadeTextView: UITextView {
         ]
         mask.locations = [0, topStop, 1 - bottomStop, 1] as [NSNumber]
         CATransaction.commit()
+    }
+
+    /// Runs inside layout/scroll callbacks; SwiftUI state changes hop to the next turn.
+    private func reportMoreAbove(_ value: Bool) {
+        guard let onMoreAboveChange, reportedMoreAbove != value else { return }
+        reportedMoreAbove = value
+        DispatchQueue.main.async { onMoreAboveChange(value) }
     }
 
     /// Runs inside layout/scroll callbacks; SwiftUI state changes hop to the next turn.
@@ -209,6 +254,8 @@ struct SelectableAttributedText: View {
     var maxHeight: CGFloat? = nil
     /// Keeps a capped streaming bubble scrolled to its live bottom unless dragging.
     var autoFollowBottom: Bool = false
+    /// Reports whether capped text still has hidden content above the visible part.
+    var onMoreAboveChange: ((Bool) -> Void)? = nil
     /// Reports whether capped text still has hidden content below the visible part.
     var onMoreBelowChange: ((Bool) -> Void)? = nil
     /// Reports whether natural text height exceeds `maxHeight`.
@@ -236,11 +283,13 @@ struct SelectableAttributedText: View {
             tint: UIColor(tint),
             maxHeight: maxHeight,
             autoFollowBottom: autoFollowBottom,
+            onMoreAboveChange: onMoreAboveChange,
             onMoreBelowChange: onMoreBelowChange,
             onOverflowChange: onOverflowChange,
             sourceMarkdown: sourceMarkdown,
             linkHandler: linkHandler,
-            isUserBubble: isUserBubble
+            isUserBubble: isUserBubble,
+            hugWidth: hugWidth
         )
         .accessibilityLabel(Text(String(attributed.characters)))
     }
@@ -253,11 +302,13 @@ private struct SelectableTextView: UIViewRepresentable {
     let tint: UIColor
     let maxHeight: CGFloat?
     let autoFollowBottom: Bool
+    let onMoreAboveChange: ((Bool) -> Void)?
     let onMoreBelowChange: ((Bool) -> Void)?
     let onOverflowChange: ((Bool) -> Void)?
     let sourceMarkdown: String?
     let linkHandler: ((URL) -> (() -> Void)?)?
     let isUserBubble: Bool
+    let hugWidth: Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -327,7 +378,7 @@ private struct SelectableTextView: UIViewRepresentable {
         if let cached = coordinator.sizes[maxWidth] {
             natural = cached
         } else {
-            natural = Self.naturalSize(for: ns, font: font, proposalWidth: maxWidth)
+            natural = Self.naturalSize(for: ns, font: font, proposalWidth: maxWidth, hugWidth: hugWidth)
             if coordinator.sizes.count >= 24 { coordinator.sizes.removeAll() }
             coordinator.sizes[maxWidth] = natural
         }
@@ -375,8 +426,12 @@ private struct SelectableTextView: UIViewRepresentable {
             .underlineStyle: 0,
         ]
         view.tintColor = tint
-        (view as? EdgeFadeTextView)?.onMoreBelowChange = onMoreBelowChange
-        (view as? EdgeFadeTextView)?.refreshEdgeFade()
+        if let stable = view as? EdgeFadeTextView {
+            stable.onMoreAboveChange = onMoreAboveChange
+            stable.onMoreBelowChange = onMoreBelowChange
+            stable.usesExternalEdgeFade = (onMoreAboveChange != nil && onMoreBelowChange != nil)
+            stable.refreshEdgeFade()
+        }
         if maxHeight == nil, coordinator.reportedOverflow != false {
             coordinator.reportedOverflow = false
             if let onOverflowChange {
@@ -437,13 +492,19 @@ private struct SelectableTextView: UIViewRepresentable {
     private static func naturalSize(
         for ns: NSAttributedString,
         font: UIFont,
-        proposalWidth: CGFloat
+        proposalWidth: CGFloat,
+        hugWidth: Bool
     ) -> CGSize {
         let sizer = Self.sizerTextView
         sizer.textContainer.size = CGSize(width: proposalWidth, height: .greatestFiniteMagnitude)
         sizer.attributedText = ns
         sizer.layoutManager.ensureLayout(for: sizer.textContainer)
         let used = sizer.layoutManager.usedRect(for: sizer.textContainer)
+        if !hugWidth {
+            let height = ceil(max(used.maxY, used.height, font.lineHeight))
+            sizer.attributedText = nil
+            return CGSize(width: proposalWidth, height: height)
+        }
         let fittedWidth = min(ceil(max(used.maxX, 1)), proposalWidth)
         sizer.textContainer.size = CGSize(width: fittedWidth, height: .greatestFiniteMagnitude)
         sizer.layoutManager.ensureLayout(for: sizer.textContainer)
@@ -472,23 +533,31 @@ private struct SelectableTextView: UIViewRepresentable {
         guard full.length > 0 else { return mutable }
 
         let reference = ChatMarkdown.referenceBodyPointSize
+        var fontUpdates: [(NSRange, UIFont)] = []
+        var foregroundRanges: [NSRange] = []
         mutable.enumerateAttributes(in: full, options: []) { attrs, range, _ in
-            var next = attrs
             if let existing = attrs[.font] as? UIFont {
                 // ChatMarkdown bakes fonts at a fixed reference size; rescale to the
                 // session text size while keeping weight / monospaced / italic.
                 let ratio = existing.pointSize / max(reference, 1)
-                next[.font] = Self.resized(existing, to: font.pointSize * ratio)
+                fontUpdates.append((range, Self.resized(existing, to: font.pointSize * ratio)))
             } else if let inline = attrs[.inlinePresentationIntent] as? InlinePresentationIntent {
-                next[.font] = Self.font(for: inline, base: font)
+                fontUpdates.append((range, Self.font(for: inline, base: font)))
             } else {
-                next[.font] = font
+                fontUpdates.append((range, font))
             }
             if attrs[.foregroundColor] == nil {
-                next[.foregroundColor] = foreground
+                foregroundRanges.append(range)
             }
-            mutable.setAttributes(next, range: range)
         }
+        mutable.beginEditing()
+        for (range, updatedFont) in fontUpdates {
+            mutable.addAttribute(.font, value: updatedFont, range: range)
+        }
+        for range in foregroundRanges {
+            mutable.addAttribute(.foregroundColor, value: foreground, range: range)
+        }
+        mutable.endEditing()
         ChatMarkdownDecorator.applyInPlaceStyles(
             to: mutable,
             source: attributed,
@@ -501,9 +570,25 @@ private struct SelectableTextView: UIViewRepresentable {
         return mutable
     }
 
+    private struct ResizedUIFontKey: Hashable {
+        let descriptor: UIFontDescriptor
+        let sizeBits: UInt
+    }
+
+    private static var resizedFontCache: [ResizedUIFontKey: UIFont] = [:]
+    private static let resizedFontCacheLimit = 256
+
     private static func resized(_ font: UIFont, to size: CGFloat) -> UIFont {
+        if abs(size - font.pointSize) < 0.01 { return font }
         let descriptor = font.fontDescriptor
-        return UIFont(descriptor: descriptor, size: size)
+        let key = ResizedUIFontKey(descriptor: descriptor, sizeBits: size.bitPattern)
+        if let hit = resizedFontCache[key] { return hit }
+        if resizedFontCache.count >= resizedFontCacheLimit {
+            resizedFontCache.removeAll(keepingCapacity: true)
+        }
+        let resolved = UIFont(descriptor: descriptor, size: size)
+        resizedFontCache[key] = resolved
+        return resolved
     }
 
     private static func font(for intent: InlinePresentationIntent, base: UIFont) -> UIFont {
@@ -580,6 +665,7 @@ struct SelectableAttributedText: View {
     var maxHeight: CGFloat? = nil
     /// Keeps parity with the iOS interface; macOS conversations scroll externally.
     var autoFollowBottom: Bool = false
+    var onMoreAboveChange: ((Bool) -> Void)? = nil
     var onMoreBelowChange: ((Bool) -> Void)? = nil
     /// Kept in sync with the iOS interface; macOS bubbles are uncapped.
     var onOverflowChange: ((Bool) -> Void)? = nil
@@ -1058,13 +1144,47 @@ private struct MacSelectableTextView: NSViewRepresentable {
 }
 
 /// Shared conversion for measurement, drawing and the conversation text network.
-private enum MacMessageTextRenderer {
-    /// Cache key for one resolved display font: the baked source descriptor
-    /// plus the exact target size. The size is recomputed with identical inputs
-    /// for identical runs, so equal keys mean equal fonts.
+enum MacMessageTextRenderer {
+    /// Process-wide cache key for one resolved display font: the value-equal
+    /// source descriptor plus the exact target size. Sharing `NSFont` instances
+    /// across all messages prevents AppKit/UIFoundation from allocating a fresh
+    /// ~368 KB `_glyphAdvancementCache` per message.
     private struct ResolvedFontKey: Hashable {
-        let descriptor: ObjectIdentifier
+        let descriptor: NSFontDescriptor
         let sizeBits: UInt
+    }
+
+    private static var scaledFontCache: [ResolvedFontKey: NSFont] = [:]
+    private static let scaledFontCacheLimit = 256
+    private static var internedFontPool: [ResolvedFontKey: NSFont] = [:]
+    private static let internedFontPoolLimit = 512
+
+    /// Deduplicates `NSFont` attributes (especially AppKit `fixAttributes` CJK
+    /// and emoji fallback fonts such as `.PingFangUITextSC-*`) to canonical
+    /// process-wide instances so UIFoundation shares one `_glyphAdvancementCache`
+    /// per `(descriptor, size)` instead of allocating ~368 KB per duplicate.
+    static func internFonts(in mutable: NSMutableAttributedString, range: NSRange? = nil) {
+        let target = range ?? NSRange(location: 0, length: mutable.length)
+        guard target.length > 0 else { return }
+        var replacements: [(NSRange, NSFont)] = []
+        mutable.enumerateAttribute(.font, in: target, options: []) { value, subRange, _ in
+            guard let font = value as? NSFont else { return }
+            let key = ResolvedFontKey(descriptor: font.fontDescriptor, sizeBits: font.pointSize.bitPattern)
+            if let canonical = internedFontPool[key] {
+                if canonical !== font {
+                    replacements.append((subRange, canonical))
+                }
+            } else {
+                if internedFontPool.count >= internedFontPoolLimit {
+                    internedFontPool.removeAll(keepingCapacity: true)
+                }
+                internedFontPool[key] = font
+            }
+        }
+        guard !replacements.isEmpty else { return }
+        for (subRange, canonical) in replacements {
+            mutable.addAttribute(.font, value: canonical, range: subRange)
+        }
     }
 
     static func convert(_ attributed: AttributedString, font: NSFont, foreground: NSColor,
@@ -1079,23 +1199,26 @@ private enum MacMessageTextRenderer {
         // 0.1 ms per message, 120-message probe 2026-11-16). The result is the
         // same attributes: the font rescaled from the reference size and a
         // foreground only where the run has none.
-        // Runs share a handful of sizes (body, code, headers): resolve one NSFont
-        // per (descriptor, size) instead of one per run. A hit is the same font
-        // a fresh creation would return, so the stored attributes are unchanged.
-        var fontCache: [ResolvedFontKey: NSFont] = [:]
         var fonts: [(NSRange, NSFont)] = []
         var colorless: [NSRange] = []
         mutable.enumerateAttributes(in: full, options: []) { attrs, range, _ in
             if let existing = attrs[.font] as? NSFont {
-                let descriptor = existing.fontDescriptor
                 let size = font.pointSize * (existing.pointSize / max(reference, 1))
-                let key = ResolvedFontKey(descriptor: ObjectIdentifier(descriptor), sizeBits: size.bitPattern)
-                if let hit = fontCache[key] {
-                    fonts.append((range, hit))
+                if abs(size - existing.pointSize) < 0.01 {
+                    // Identity scale: keep existing font without allocating a new NSCTFont.
                 } else {
-                    let resolved = NSFont(descriptor: descriptor, size: size) ?? font
-                    fontCache[key] = resolved
-                    fonts.append((range, resolved))
+                    let descriptor = existing.fontDescriptor
+                    let key = ResolvedFontKey(descriptor: descriptor, sizeBits: size.bitPattern)
+                    if let hit = scaledFontCache[key] {
+                        fonts.append((range, hit))
+                    } else {
+                        if scaledFontCache.count >= scaledFontCacheLimit {
+                            scaledFontCache.removeAll(keepingCapacity: true)
+                        }
+                        let resolved = NSFont(descriptor: descriptor, size: size) ?? font
+                        scaledFontCache[key] = resolved
+                        fonts.append((range, resolved))
+                    }
                 }
             } else {
                 fonts.append((range, font))
@@ -1109,6 +1232,7 @@ private enum MacMessageTextRenderer {
         ChatMarkdownDecorator.insertCodeCardHeaders(into: mutable)
         ChatMarkdownDecorator.replaceMathExpressions(in: mutable, bodyFont: font, foreground: foreground)
         MacPathLinks.apply(to: mutable, workingDirectory: workingDirectory)
+        internFonts(in: mutable)
         return mutable
     }
 }

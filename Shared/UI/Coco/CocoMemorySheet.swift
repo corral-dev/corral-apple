@@ -17,6 +17,7 @@ struct CocoMemorySheet: View {
         var pinned: Bool
         var content: String
         var tags: [String]
+        var expiresAt: Int64?
     }
 
     var body: some View {
@@ -96,30 +97,30 @@ struct CocoMemorySheet: View {
                 initialKind: draft.kind,
                 initialPinned: draft.pinned,
                 initialContent: draft.content,
+                initialExpiresAt: draft.expiresAt,
                 isEditing: draft.existingID != nil,
                 isSaving: store.isSaving
-            ) { kind, pinned, content in
+            ) { kind, pinned, content, expiresAt in
                 await store.upsert(
                     client: appModel.client,
                     id: draft.existingID,
                     kind: kind,
                     pinned: pinned,
                     content: content,
-                    tags: draft.tags
+                    tags: draft.tags,
+                    expiresAt: expiresAt
                 )
             }
         }
         #else
         NavigationStack {
             stateContent
+            .background(Palette.pageCanvas)
             .navigationTitle("coco.memory.title")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchQuery, prompt: Text("coco.memory.search.placeholder"))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("action.done") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .corralTrailing) {
                     Button {
                         editingDraft = MemoryEditorDraft(
                             existingID: nil,
@@ -131,7 +132,20 @@ struct CocoMemorySheet: View {
                     } label: {
                         Label("coco.memory.add", systemImage: "plus")
                     }
+                    .tint(.primary)
                     .disabled(appModel.client?.state != .ready)
+                }
+                if #available(iOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .corralTrailing)
+                }
+                ToolbarItem(placement: .corralTrailing) {
+                    if #available(iOS 26.0, *) {
+                        Button(role: .close) { dismiss() }
+                            .tint(.primary)
+                    } else {
+                        Button("action.done") { dismiss() }
+                            .tint(.primary)
+                    }
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -156,16 +170,18 @@ struct CocoMemorySheet: View {
                 initialKind: draft.kind,
                 initialPinned: draft.pinned,
                 initialContent: draft.content,
+                initialExpiresAt: draft.expiresAt,
                 isEditing: draft.existingID != nil,
                 isSaving: store.isSaving
-            ) { kind, pinned, content in
+            ) { kind, pinned, content, expiresAt in
                 await store.upsert(
                     client: appModel.client,
                     id: draft.existingID,
                     kind: kind,
                     pinned: pinned,
                     content: content,
-                    tags: draft.tags
+                    tags: draft.tags,
+                    expiresAt: expiresAt
                 )
             }
         }
@@ -201,14 +217,14 @@ struct CocoMemorySheet: View {
         #if os(macOS)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                ForEach(store.groupedMemories, id: \.kind) { group in
+                ForEach(store.tieredSections) { section in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(LocalizedStringKey(group.kind.localizationKey))
+                        Text(LocalizedStringKey(section.tier.localizationKey))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Palette.inkSecondary)
                             .padding(.horizontal, 4)
                         VStack(spacing: 0) {
-                            ForEach(Array(group.items.enumerated()), id: \.element.id) { index, record in
+                            ForEach(Array(section.items.enumerated()), id: \.element.id) { index, record in
                                 if index > 0 {
                                     Divider()
                                         .padding(.leading, 12)
@@ -229,15 +245,22 @@ struct CocoMemorySheet: View {
         }
         #else
         List {
-            ForEach(store.groupedMemories, id: \.kind) { group in
-                Section(LocalizedStringKey(group.kind.localizationKey)) {
-                    ForEach(group.items) { record in
+            ForEach(store.tieredSections) { section in
+                Section {
+                    ForEach(section.items) { record in
                         memoryRow(record)
+                            .listRowBackground(Palette.elevatedCanvas)
                     }
+                } header: {
+                    Text(LocalizedStringKey(section.tier.localizationKey))
+                        .font(.footnote.weight(.medium))
+                        .textCase(nil)
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Palette.pageCanvas)
         .refreshable {
             await store.load(client: appModel.client, query: searchQuery)
         }
@@ -259,14 +282,34 @@ struct CocoMemorySheet: View {
                         .accessibilityLabel(Text("coco.memory.pinned"))
                 }
             }
-            HStack(spacing: 8) {
-                Text(verbatim: record.id)
-                    .font(.caption2.monospaced())
+            HStack(spacing: 6) {
+                Text(LocalizedStringKey(record.kind.localizationKey))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(Palette.inkSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Palette.pageCanvas, in: Capsule())
+                if !record.tags.isEmpty {
+                    ForEach(record.tags.prefix(3), id: \.self) { tag in
+                        Text(verbatim: tag)
+                            .font(.caption2)
+                            .foregroundStyle(Palette.inkTertiary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Palette.pageCanvas, in: Capsule())
+                    }
+                }
                 Spacer(minLength: 0)
+                if let expiryLabel = Self.remainingExpiryLabel(for: record.expiresAt) {
+                    Text(verbatim: expiryLabel)
+                        .font(.caption2)
+                        .foregroundStyle(Palette.inkSecondary)
+                        .monospacedDigit()
+                }
                 Text(Date(timeIntervalSince1970: TimeInterval(record.updatedAt) / 1000), style: .relative)
                     .font(.caption2)
-                    .foregroundStyle(Palette.inkSecondary)
+                    .foregroundStyle(Palette.inkTertiary)
+                    .monospacedDigit()
             }
         }
         .contentShape(Rectangle())
@@ -276,7 +319,8 @@ struct CocoMemorySheet: View {
                 kind: record.kind,
                 pinned: record.pinned,
                 content: record.content,
-                tags: record.tags
+                tags: record.tags,
+                expiresAt: record.expiresAt
             )
         }
         .contextMenu {
@@ -286,7 +330,8 @@ struct CocoMemorySheet: View {
                     kind: record.kind,
                     pinned: record.pinned,
                     content: record.content,
-                    tags: record.tags
+                    tags: record.tags,
+                    expiresAt: record.expiresAt
                 )
             } label: {
                 Label("coco.memory.edit", systemImage: "pencil")
@@ -325,6 +370,39 @@ struct CocoMemorySheet: View {
             .tint(Palette.accent)
         }
     }
+
+    static func remainingExpiryLabel(
+        for expiresAtMs: Int64?,
+        now: Date = Date()
+    ) -> String? {
+        switch CocoMemoryPolicy.remainingTTL(for: expiresAtMs, now: now) {
+        case .days(let days):
+            String(format: String(localized: "coco.memory.expires_in_days"), days)
+        case .hours(let hours):
+            String(format: String(localized: "coco.memory.expires_in_hours"), hours)
+        case nil:
+            nil
+        }
+    }
+}
+
+private enum CocoMemoryExpirationChoice: Hashable, Identifiable {
+    case keepCurrent
+    case never
+    case days(Int64)
+
+    var id: Self { self }
+
+    func resolvedExpiresAt(existing: Int64?, now: Date = Date()) -> Int64? {
+        switch self {
+        case .keepCurrent:
+            existing
+        case .never:
+            nil
+        case .days(let count):
+            Int64(now.timeIntervalSince1970 * 1000) + count * 86_400_000
+        }
+    }
 }
 
 private struct CocoMemoryEditorSheet: View {
@@ -333,21 +411,26 @@ private struct CocoMemoryEditorSheet: View {
     @State private var kind: CocoMemoryKind
     @State private var pinned: Bool
     @State private var content: String
+    @State private var expiration: CocoMemoryExpirationChoice
+    let initialExpiresAt: Int64?
     let isEditing: Bool
     let isSaving: Bool
-    let onSave: (CocoMemoryKind, Bool, String) async -> Bool
+    let onSave: (CocoMemoryKind, Bool, String, Int64?) async -> Bool
 
     init(
         initialKind: CocoMemoryKind,
         initialPinned: Bool,
         initialContent: String,
+        initialExpiresAt: Int64?,
         isEditing: Bool,
         isSaving: Bool,
-        onSave: @escaping (CocoMemoryKind, Bool, String) async -> Bool
+        onSave: @escaping (CocoMemoryKind, Bool, String, Int64?) async -> Bool
     ) {
         _kind = State(initialValue: initialKind)
         _pinned = State(initialValue: initialPinned)
         _content = State(initialValue: initialContent)
+        _expiration = State(initialValue: initialExpiresAt == nil ? .never : .keepCurrent)
+        self.initialExpiresAt = initialExpiresAt
         self.isEditing = isEditing
         self.isSaving = isSaving
         self.onSave = onSave
@@ -362,12 +445,28 @@ private struct CocoMemoryEditorSheet: View {
                     }
                 }
                 Toggle("coco.memory.field.pinned", isOn: $pinned)
+                Picker("coco.memory.field.expiration", selection: $expiration) {
+                    if initialExpiresAt != nil {
+                        Text("coco.memory.expiration.keep").tag(CocoMemoryExpirationChoice.keepCurrent)
+                    }
+                    Text("coco.memory.expiration.never").tag(CocoMemoryExpirationChoice.never)
+                    Text(String(format: String(localized: "coco.memory.expiration.days"), 7))
+                        .tag(CocoMemoryExpirationChoice.days(7))
+                    Text(String(format: String(localized: "coco.memory.expiration.days"), 30))
+                        .tag(CocoMemoryExpirationChoice.days(30))
+                    Text(String(format: String(localized: "coco.memory.expiration.days"), 90))
+                        .tag(CocoMemoryExpirationChoice.days(90))
+                }
                 Section("coco.memory.field.content") {
                     TextEditor(text: $content)
                         .frame(minHeight: 110)
                 }
             }
             .formStyle(.grouped)
+            #if os(iOS)
+            .scrollContentBackground(.hidden)
+            .background(Palette.pageCanvas)
+            #endif
             .navigationTitle(isEditing ? "coco.memory.edit" : "coco.memory.add")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -380,7 +479,8 @@ private struct CocoMemoryEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("coco.memory.save") {
                         Task {
-                            if await onSave(kind, pinned, content) {
+                            let resolvedExpires = expiration.resolvedExpiresAt(existing: initialExpiresAt)
+                            if await onSave(kind, pinned, content, resolvedExpires) {
                                 dismiss()
                             }
                         }
@@ -390,7 +490,7 @@ private struct CocoMemoryEditorSheet: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 380, idealWidth: 420, minHeight: 280, idealHeight: 320)
+        .frame(minWidth: 380, idealWidth: 420, minHeight: 310, idealHeight: 350)
         #endif
     }
 }

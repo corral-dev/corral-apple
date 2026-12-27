@@ -411,12 +411,12 @@ nonisolated enum RemoteEventSizing {
 
     func dispatch(_ box: WireResponseBox, from plane: PlaneIO, isControl: Bool) {
         guard isCurrentPlane(plane, isControl: isControl), !Task.isCancelled else { return }
-        dispatch(box)
+        dispatch(box, isControl: isControl)
     }
 
-    func dispatch(_ box: WireResponseBox) {
+    func dispatch(_ box: WireResponseBox, isControl: Bool? = nil) {
         guard let rawData = box.rawData, let header = box.header else {
-            dispatch(box.message)
+            dispatch(box.message, isControl: isControl)
             return
         }
         switch header.t {
@@ -428,9 +428,12 @@ nonisolated enum RemoteEventSizing {
                 pending.timeout.cancel()
                 if header.ok != false { pending.onResponse?() }
                 pending.continuation.resume(returning: box)
-                diagnose(header.ok == false ? .responseRejected : .responseReceived)
+                let rejected = header.ok == false
+                let code = rejected ? RemoteCallError(from: box.message)?.code : nil
+                diagnose(rejected ? .responseRejected : .responseReceived,
+                         isControl: isControl, method: pending.method, remoteErrorCode: code)
             } else {
-                diagnose(header.id == nil ? .malformedResponse : .orphanResponse)
+                diagnose(header.id == nil ? .malformedResponse : .orphanResponse, isControl: isControl)
             }
         case "evt":
             if let channel = header.c {
@@ -443,10 +446,10 @@ nonisolated enum RemoteEventSizing {
 
     func dispatch(_ message: [String: Any], from plane: PlaneIO, isControl: Bool) {
         guard isCurrentPlane(plane, isControl: isControl), !Task.isCancelled else { return }
-        dispatch(message)
+        dispatch(message, isControl: isControl)
     }
 
-    func dispatch(_ message: [String: Any]) {
+    func dispatch(_ message: [String: Any], isControl: Bool? = nil) {
         let kind = message["t"] as? String
         switch kind {
         case "res":
@@ -469,9 +472,12 @@ nonisolated enum RemoteEventSizing {
                 pending.timeout.cancel()
                 if message["ok"] as? Bool != false { pending.onResponse?() }
                 pending.continuation.resume(returning: WireResponseBox(value: message))
-                diagnose(message["ok"] as? Bool == false ? .responseRejected : .responseReceived)
+                let rejected = message["ok"] as? Bool == false
+                let code = rejected ? RemoteCallError(from: message)?.code : nil
+                diagnose(rejected ? .responseRejected : .responseReceived,
+                         isControl: isControl, method: pending.method, remoteErrorCode: code)
             } else {
-                diagnose(id == nil ? .malformedResponse : .orphanResponse)
+                diagnose(id == nil ? .malformedResponse : .orphanResponse, isControl: isControl)
             }
         case "evt":
             if let channel = message["c"] as? String {

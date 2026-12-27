@@ -6,6 +6,15 @@ enum ChatMarkdown {
     static func applyLinkFont(to _: NSMutableAttributedString, in _: NSRange) {}
 }
 
+// Chat-document compile dependencies outside the pane cache/lifetime fixture.
+nonisolated final class ChatImageAttachment: NSTextAttachment {
+    let ref = ""
+    let animatedData: Data? = nil
+}
+final class PassthroughAnimatedNSImageView: NSImageView {
+    func setAnimatedData(_ data: Data?, fallback: NSImage? = nil) {}
+}
+
 // The fixture substitutes only transport/product inputs, not the native cache.
 @MainActor final class ConversationStore {
     var clientIdentity: ObjectIdentifier? { nil }
@@ -27,6 +36,14 @@ struct SessionSummary: Equatable {
     let key: String
     var runtime: String = "claude"
     var cwd: String = "/tmp"
+}
+// Mirrors the shared visibility policy consulted by MacVisiblePaneReadTrigger.
+enum SessionPresentation {
+    enum VisibleReadPolicy {
+        static func isMacPaneVisible(isPanePresented: Bool, isWindowKey: Bool) -> Bool {
+            isPanePresented && isWindowKey
+        }
+    }
 }
 @MainActor final class SessionListStore {
     func session(for _: String) -> SessionSummary? { nil }
@@ -67,6 +84,21 @@ struct MacPaneView: View {
 }
 extension EnvironmentValues {
     @Entry var macVisiblePaneKeys: [String] = []
+}
+
+private final class ObservationCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    nonisolated(unsafe) private var count = 0
+    nonisolated func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+    nonisolated var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
 }
 
 @main
@@ -155,6 +187,60 @@ struct Probe {
         precondition(!a.lifetime.isPresented)
         precondition(cache.entry(for: "a") !== a, "host switch must release every surface")
         await exerciseRetainedLayout()
-        print("PASS native surfaces: reuse, stale lease, unwatch ordering, dormant bound, terminal/large release, responder retirement, host reset")
+
+        // Cached re-presentation: same key window, store and mtime, only the
+        // pane presentation changes from hidden to visible with unread set.
+        let observedLifetime = MacPaneLifetime()
+        let presentationCount = ObservationCounter()
+        withObservationTracking {
+            _ = observedLifetime.isPresented
+        } onChange: {
+            presentationCount.increment()
+        }
+        let presentedLease = observedLifetime.present()
+        precondition(presentationCount.value == 1, "present() must notify observation of isPresented")
+        withObservationTracking {
+            _ = observedLifetime.isPresented
+        } onChange: {
+            presentationCount.increment()
+        }
+        observedLifetime.suspend(lease: presentedLease)
+        precondition(presentationCount.value == 2, "suspend() must notify observation of isPresented")
+
+        let readStore = ConversationStore()
+        let readStoreID = ObjectIdentifier(readStore)
+        let hiddenUnread = MacVisiblePaneReadTrigger(
+            isPresented: false, isKeyWindow: true, isUnread: true,
+            mtime: 100, storeID: readStoreID, isConnected: true)
+        let visibleUnread = MacVisiblePaneReadTrigger(
+            isPresented: true, isKeyWindow: true, isUnread: true,
+            mtime: 100, storeID: readStoreID, isConnected: true)
+        precondition(hiddenUnread != visibleUnread,
+                     "cached re-presentation must change the read trigger even when key/store/mtime are unchanged")
+        precondition(!hiddenUnread.isVisiblyActive)
+        precondition(visibleUnread.isVisiblyActive)
+        var acknowledgement = MacPaneReadAcknowledgementState()
+        precondition(!acknowledgement.needsAcknowledgement(hiddenUnread),
+                     "a hidden pane must not acknowledge unread")
+        precondition(acknowledgement.needsAcknowledgement(visibleUnread),
+                     "hidden→visible same unread must reevaluate and acknowledge")
+        acknowledgement.markAcknowledged(visibleUnread)
+        precondition(!acknowledgement.needsAcknowledgement(visibleUnread),
+                     "the same unread activity must not acknowledge twice")
+        let visibleNotKey = MacVisiblePaneReadTrigger(
+            isPresented: true, isKeyWindow: false, isUnread: true,
+            mtime: 100, storeID: readStoreID, isConnected: true)
+        precondition(!visibleNotKey.isVisiblyActive)
+        precondition(!acknowledgement.needsAcknowledgement(visibleNotKey),
+                     "a non-key window must not acknowledge the same unread activity")
+        let newerUnread = MacVisiblePaneReadTrigger(
+            isPresented: true, isKeyWindow: true, isUnread: true,
+            mtime: 200, storeID: readStoreID, isConnected: true)
+        precondition(acknowledgement.needsAcknowledgement(newerUnread),
+                     "newer unread activity must acknowledge again")
+        acknowledgement.reset()
+        precondition(acknowledgement.needsAcknowledgement(visibleUnread),
+                     "a fresh unread cycle must acknowledge again")
+        print("PASS native surfaces: reuse, stale lease, unwatch ordering, dormant bound, terminal/large release, responder retirement, host reset, cached re-presentation unread trigger")
     }
 }

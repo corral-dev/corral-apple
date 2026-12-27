@@ -37,6 +37,8 @@ struct SessionDetailView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var sessionColorScheme
     #if os(macOS)
     @Environment(\.macSessionTextScaleOverride) private var macSessionTextScaleOverride
     #endif
@@ -128,6 +130,7 @@ struct SessionDetailView: View {
         case exported
         case stopping
         case stopped
+        case copiedLink
         case copiedCorralID
         case copiedPath
         case copiedPrompt
@@ -136,7 +139,7 @@ struct SessionDetailView: View {
         var isBusy: Bool {
             switch self {
             case .exporting, .stopping: true
-            case .exported, .stopped, .copiedCorralID, .copiedPath, .copiedPrompt, .copiedAllPrompts: false
+            case .exported, .stopped, .copiedLink, .copiedCorralID, .copiedPath, .copiedPrompt, .copiedAllPrompts: false
             }
         }
 
@@ -146,6 +149,7 @@ struct SessionDetailView: View {
             case .exported: "mac.session.exported"
             case .stopping: "sessions.status.stopping"
             case .stopped: "sessions.status.stopped"
+            case .copiedLink: "session.actions.copied_link"
             case .copiedCorralID: "session.actions.copied_corral_id"
             case .copiedPath: "session.workspace.copied"
             case .copiedPrompt: "prompts.feedback.copied"
@@ -451,6 +455,7 @@ struct SessionDetailView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 conversationStore?.refreshModelState(force: true)
+                imageLoader?.retryTransientFailuresIfNeeded()
             }
         }
         .onChange(of: composerFocusRequest) { _, request in
@@ -521,7 +526,8 @@ struct SessionDetailView: View {
     private var actionsMenu: some View {
         SessionActionsMenuView(
             session: session,
-            runtimes: appModel.client?.hostRuntimeCatalog == nil ? runtimeCatalog.runtimes : appModel.connectedRuntimes,
+            hostID: appModel.selectedHost?.hostID,
+            runtimes: runtimeCatalog.isLoaded ? runtimeCatalog.runtimes : appModel.connectedRuntimes,
             runtimesLoaded: runtimeCatalog.isLoaded || appModel.client?.hostRuntimeCatalog != nil,
             runtimesLoading: runtimeCatalog.isLoading,
             runtimesError: runtimeCatalog.errorMessage,
@@ -537,6 +543,7 @@ struct SessionDetailView: View {
             onHandoff: { target in Task { await handoffSession(to: target) } },
             onExport: { Task { await exportSession() } },
             onStop: onStop != nil ? { Task { await stopSession() } } : nil,
+            onCopyLink: showCopiedLinkNotice,
             onCopyCorralID: showCopiedCorralIDNotice,
             onCopyPath: showCopiedPathNotice,
             onDelete: onDelete != nil ? { onDelete?(session) } : nil,
@@ -688,6 +695,7 @@ struct SessionDetailView: View {
     private func bindMediaLoaders() {
         let hostID = effectiveHostID
         imageLoader?.bind(client: appModel.client, hostID: hostID)
+        imageLoader?.retryTransientFailuresIfNeeded()
         #if os(iOS)
         fileLoader?.bind(client: appModel.client, hostID: hostID)
         #endif
@@ -801,9 +809,7 @@ struct SessionDetailView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-                    .shadow(color: Color.black.opacity(0.12), radius: 8, y: 2)
+                    .modifier(FloatingCapsuleSurface(shape: Capsule(), reduceTransparency: reduceTransparency, colorScheme: sessionColorScheme))
                     .padding(.bottom, Space.md)
                     .allowsHitTesting(false)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -927,8 +933,7 @@ struct SessionDetailView: View {
             .interfaceFont(.footnote.weight(.medium))
         }
         .padding(Space.lg)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
-        .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
+        .modifier(FloatingCapsuleSurface(shape: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous), reduceTransparency: reduceTransparency, colorScheme: sessionColorScheme))
         .padding(Space.xl)
     }
     #endif
@@ -1023,7 +1028,7 @@ struct SessionDetailView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .interfaceFont(.body.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                             .interfaceFrame(width: TouchTarget.minimum, height: TouchTarget.minimum)
                             .contentShape(Rectangle())
                     }
@@ -1091,14 +1096,14 @@ struct SessionDetailView: View {
                 isStopping: isInterrupting,
                 showsFollowUpContextAction: currentFollowUpSnapshot.shouldQueueNewFollowUp || !activeFollowUpQueue.isEmpty,
                 modelParts: ComposerModelFormatter.parts(
-                    model: conversationStore?.observedSessionModel,
-                    reasoningLevel: conversationStore?.observedSessionReasoningLevel,
-                    catalog: conversationStore?.modelCatalog
+                    model: conversationStore?.displaySessionModel,
+                    reasoningLevel: conversationStore?.displaySessionReasoningLevel,
+                    catalog: conversationStore?.displayModelCatalog
                 ),
-                modelCatalog: isReadOnly ? nil : conversationStore?.modelCatalog,
-                currentModelRaw: conversationStore?.observedSessionModel,
-                currentEffortRaw: conversationStore?.observedSessionReasoningLevel,
-                isSwitchingModel: isSwitchingModel,
+                modelCatalog: isReadOnly ? nil : conversationStore?.displayModelCatalog,
+                currentModelRaw: conversationStore?.displaySessionModel,
+                currentEffortRaw: conversationStore?.displaySessionReasoningLevel,
+                isSwitchingModel: false,
                 onSelectModel: isReadOnly ? nil : { modelID in switchModel(model: modelID, effort: nil) },
                 onSelectEffort: isReadOnly ? nil : { effort in switchModel(model: nil, effort: effort) },
                 onSelectModelAndEffort: isReadOnly ? nil : { modelID, effort in switchModel(model: modelID, effort: effort) },
@@ -1496,6 +1501,11 @@ struct SessionDetailView: View {
             HapticFeedback.shared.failure(error, operationID: operationID, scope: hapticScope)
             showComposerError(SessionActionsMenu.failureMessage(for: error), feedback: nil)
         }
+    }
+
+    private func showCopiedLinkNotice() {
+        HapticFeedback.shared.emit(.selection, scope: hapticScope)
+        showTransientNotice(.copiedLink)
     }
 
     private func showCopiedCorralIDNotice() {

@@ -12,7 +12,6 @@ struct MacPairingView: View {
     @Environment(AppModel.self) private var appModel
     @Environment(MacCommandCenter.self) private var commands
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     var isSheet = false
 
     @State private var link = ""
@@ -130,7 +129,7 @@ struct MacPairingView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .interfaceFont(.title3)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                     .buttonStyle(.borderless)
                     .tint(.primary)
@@ -434,17 +433,7 @@ struct MacPairingView: View {
 
     private var footerRow: some View {
         VStack(alignment: .leading, spacing: Space.sm * interfaceScale) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.md * interfaceScale) {
-                    trustCaption
-                    Spacer(minLength: Space.sm * interfaceScale)
-                    installGuideLink
-                }
-                VStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
-                    trustCaption
-                    installGuideLink
-                }
-            }
+            MacPairingGuide()
             if isFirstLaunchWelcome && AccountPluginRegistry.shared.isAvailable {
                 Button {
                     commands.openSettings(pane: .account)
@@ -480,30 +469,6 @@ struct MacPairingView: View {
         .interfacePadding(.horizontal, Space.xs)
     }
 
-    private var trustCaption: some View {
-        Text("mac.pairing.trust")
-            .interfaceFont(.caption)
-            .foregroundStyle(.tertiary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var installGuideLink: some View {
-        Button {
-            openURL(CorralLinks.installGuide)
-        } label: {
-            HStack(spacing: 3 * interfaceScale) {
-                Text("mac.pairing.install_cli")
-                Image(systemName: "arrow.up.right")
-                    .interfaceFont(.caption2.weight(.semibold))
-            }
-            .interfaceFont(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(.isLink)
-    }
-
     private var pairedHostIDs: Set<String> { Set(appModel.hosts.map(\.hostID)) }
 
     private var nearbyHosts: [NearbyHostDiscovery.DiscoveredEndpoint] {
@@ -527,7 +492,7 @@ struct MacPairingView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .interfaceFont(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                     .buttonStyle(.borderless)
                     .disabled(discovery.isScanning)

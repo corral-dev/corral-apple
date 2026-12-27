@@ -642,5 +642,374 @@ extension MacSidebar {
             }
         }
     }
+
+    func inspectSidebarHoverFreezeAndDeadZones() async {
+        func descendants(_ view: NSView) -> [NSView] {
+            view.subviews.flatMap { [$0] + descendants($0) }
+        }
+        func mountedOutline() -> NSOutlineView? {
+            NSApp.windows.compactMap(\.contentView).flatMap(descendants)
+                .compactMap { $0 as? NSOutlineView }.first { $0.window != nil }
+        }
+        var outline: NSOutlineView?
+        for _ in 0..<100 {
+            outline = mountedOutline()
+            if outline != nil, workspace.layout.revision > 0, !sidebarSections.isEmpty, sectionDock.sessionRowIndices.count >= 2 { break }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        guard let outline, let window = outline.window, let contentView = window.contentView else {
+            let err: [String: Any] = ["ok": false, "error": "outline_not_ready"]
+            if let data = try? JSONSerialization.data(withJSONObject: err) {
+                try? data.write(to: URL(fileURLWithPath: "/tmp/corral-sidebar-hover-deadzone.json"), options: .atomic)
+            }
+            return
+        }
+
+        let originalSelected = selectedKeys
+        let originalPanes = workspace.paneKeys
+        let originalFocus = workspace.focusedKey
+        let originalHovered = hoverFreeze.isPointerHoveringList
+        defer {
+            hoverFreeze.setHovering(originalHovered)
+            selectedKeys = originalSelected.intersection(visibleKeys)
+            workspace.inspectionRestoreWorkspace(keys: originalPanes, focus: originalFocus)
+        }
+
+        // 1. Verify MacSidebarHoverFreezeTracker attached passive NSTrackingArea on sidebar NSScrollView
+        let scrollView = outline.enclosingScrollView
+        let hasActiveAlwaysTracking = scrollView?.trackingAreas.contains { area in
+            area.options.contains(.mouseEnteredAndExited) && area.options.contains(.activeAlways)
+        } ?? false
+
+        // 2. Pick 2 visible session rows with valid rects inside the clip view
+        let visibleRect = outline.visibleRect
+        let rowCandidates = sectionDock.sessionRowIndices
+            .map { (key: $0.key, row: $0.value) }
+            .sorted { $0.row < $1.row }
+            .filter { cand in
+                guard cand.row >= 0, cand.row < outline.numberOfRows else { return false }
+                let r = outline.rect(ofRow: cand.row)
+                return r.height >= 20 && visibleRect.contains(NSPoint(x: r.midX, y: r.midY))
+            }
+
+        guard rowCandidates.count >= 2 else {
+            let err: [String: Any] = ["ok": false, "error": "insufficient_visible_rows", "count": rowCandidates.count]
+            if let data = try? JSONSerialization.data(withJSONObject: err) {
+                try? data.write(to: URL(fileURLWithPath: "/tmp/corral-sidebar-hover-deadzone.json"), options: .atomic)
+            }
+            return
+        }
+
+        let rowA = rowCandidates[0]
+        let rowB = rowCandidates[1]
+
+        // Helper to dispatch a real AppKit mouseDown+mouseUp at an outline-local point
+        // without stealing focus or moving the user's cursor.
+        func clickAndVerify(target: (key: String, row: Int), label: String, offset: (NSRect) -> NSPoint) async -> [String: Any] {
+            let rect = outline.rect(ofRow: target.row)
+            let localPt = offset(rect)
+            let winPt = outline.convert(localPt, to: nil)
+            let contentPt = contentView.convert(winPt, from: nil)
+            let hitView = contentView.hitTest(contentPt)
+            let hitClass = hitView.map { String(describing: type(of: $0)) } ?? "nil"
+            let passiveBlocked = hitClass.contains("HoverAnchor") || hitClass.contains("HoverFreeze")
+
+            let ts = ProcessInfo.processInfo.systemUptime
+            if let down = NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: winPt,
+                modifierFlags: [],
+                timestamp: ts,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            ), let up = NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: winPt,
+                modifierFlags: [],
+                timestamp: ts + 0.02,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 2,
+                clickCount: 1,
+                pressure: 0.0
+            ) {
+                // Local event monitor runs via NSApp.sendEvent; dispatch through NSApp so
+                // TableSelectionHub's .leftMouseDown monitor executes on the real path.
+                NSApp.sendEvent(down)
+                NSApp.sendEvent(up)
+            }
+
+            var switched = false
+            for _ in 0..<40 {
+                if workspace.focusedKey == target.key && selectedKeys == [target.key] {
+                    switched = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            return [
+                "label": label,
+                "targetKey": target.key,
+                "row": target.row,
+                "localX": Double(localPt.x),
+                "localY": Double(localPt.y),
+                "rowWidth": Double(rect.width),
+                "rowHeight": Double(rect.height),
+                "hitClass": hitClass,
+                "passiveBlocked": passiveBlocked,
+                "switched": switched,
+                "focusedKey": workspace.focusedKey ?? "nil",
+                "selectedKeys": Array(selectedKeys).sorted(),
+            ]
+        }
+
+        // First select rowA so we test switching to rowB and back across every edge/margin
+        _ = await clickAndVerify(target: rowA, label: "primeA", offset: { NSPoint(x: $0.midX, y: $0.midY) })
+
+        let probes: [(String, (key: String, row: Int), (NSRect) -> NSPoint)] = [
+            ("leftMargin_x4", rowB, { NSPoint(x: 4, y: $0.midY) }),
+            ("rightMargin_xW-4", rowA, { NSPoint(x: $0.width - 4, y: $0.midY) }),
+            ("topSeam_y+0.5", rowB, { NSPoint(x: $0.midX, y: $0.minY + 0.5) }),
+            ("bottomSeam_y-0.5", rowA, { NSPoint(x: $0.midX, y: $0.maxY - 0.5) }),
+            ("center", rowB, { NSPoint(x: $0.midX, y: $0.midY) }),
+        ]
+
+        var clickResults: [[String: Any]] = []
+        for (label, target, offsetFn) in probes {
+            let res = await clickAndVerify(target: target, label: label, offset: offsetFn)
+            clickResults.append(res)
+        }
+        let allClicksSwitched = clickResults.allSatisfy { ($0["switched"] as? Bool) == true }
+        let anyPassiveBlocked = clickResults.contains { ($0["passiveBlocked"] as? Bool) == true }
+
+        // 2b. Verify WCAG 2.5.2 pointer cancellation: press on rowA, drag off to rowB (or outside)
+        // before release -> must NOT switch away from currently selected rowB.
+        let rectA = outline.rect(ofRow: rowA.row)
+        let rectB = outline.rect(ofRow: rowB.row)
+        let downInA = outline.convert(NSPoint(x: 4, y: rectA.midY), to: nil)
+        let upOutsideA = outline.convert(NSPoint(x: rectB.midX, y: rectB.maxY + 80), to: nil)
+        let cancelTS = ProcessInfo.processInfo.systemUptime
+        if let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: downInA, modifierFlags: [],
+            timestamp: cancelTS, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 10, clickCount: 1, pressure: 1.0
+        ), let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: upOutsideA, modifierFlags: [],
+            timestamp: cancelTS + 0.03, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 11, clickCount: 1, pressure: 0.0
+        ) {
+            NSApp.sendEvent(down)
+            NSApp.sendEvent(up)
+        }
+        try? await Task.sleep(for: .milliseconds(120))
+        let dragOffCancelled = (workspace.focusedKey == rowB.key && selectedKeys == [rowB.key])
+
+        // 3. Real-runtime pointer-hover structural freeze check
+        hoverFreeze.setHovering(false)
+        try? await Task.sleep(for: .milliseconds(50))
+        let liveBefore = sidebarSections
+        let liveBeforeKeys = liveBefore.flatMap(\.items).map { $0.session.key }
+
+        // Enter hover -> anchor frozen snapshot
+        hoverFreeze.setHovering(true)
+        try? await Task.sleep(for: .milliseconds(50))
+        _ = sidebarSections
+        let frozenActive = orderBox.hoverFreeze.isFrozen
+
+        // Simulate background structural mutation (reverse sections/items + rename first session)
+        let mutatedSections = Array(liveBefore.reversed()).map { sec in
+            DesktopSidebarProjection.Section(kind: sec.kind, items: Array(sec.items.reversed()))
+        }
+        var liveMap: [String: SessionSummary] = [:]
+        for sec in liveBefore {
+            for item in sec.items {
+                var copy = item.session
+                if copy.key == liveBeforeKeys.first {
+                    copy.title = "__RUNTIME_INPLACE_TITLE__"
+                }
+                liveMap[copy.key] = copy
+            }
+        }
+        let resolvedWhileHovered = orderBox.hoverFreeze.resolve(
+            liveSections: mutatedSections,
+            liveSessionsByKey: liveMap,
+            resolveKey: { $0 },
+            isHovered: hoverFreeze.isPointerHoveringList,
+            rebaseGeneration: hoverFreeze.rebaseGeneration
+        )
+        let frozenKeys = resolvedWhileHovered.flatMap(\.items).map { $0.session.key }
+        let inPlaceTitleUpdated = resolvedWhileHovered.flatMap(\.items).first?.session.title == "__RUNTIME_INPLACE_TITLE__"
+        let structurePreservedWhileHovered = (frozenKeys == liveBeforeKeys)
+
+        // Explicit user action -> rebase applies immediately while still hovered
+        hoverFreeze.rebase()
+        let resolvedAfterRebase = orderBox.hoverFreeze.resolve(
+            liveSections: mutatedSections,
+            liveSessionsByKey: liveMap,
+            resolveKey: { $0 },
+            isHovered: hoverFreeze.isPointerHoveringList,
+            rebaseGeneration: hoverFreeze.rebaseGeneration
+        )
+        let rebasedKeys = resolvedAfterRebase.flatMap(\.items).map { $0.session.key }
+        let expectedMutatedKeys = mutatedSections.flatMap(\.items).map { $0.session.key }
+        let rebaseAppliedImmediately = (rebasedKeys == expectedMutatedKeys)
+
+        // Exit hover -> freeze clears cleanly
+        hoverFreeze.setHovering(false)
+        _ = orderBox.hoverFreeze.resolve(
+            liveSections: liveBefore,
+            liveSessionsByKey: liveMap,
+            resolveKey: { $0 },
+            isHovered: hoverFreeze.isPointerHoveringList,
+            rebaseGeneration: hoverFreeze.rebaseGeneration
+        )
+        let clearedOnExit = !orderBox.hoverFreeze.isFrozen
+
+        let ok = hasActiveAlwaysTracking
+            && allClicksSwitched
+            && !anyPassiveBlocked
+            && dragOffCancelled
+            && frozenActive
+            && structurePreservedWhileHovered
+            && inPlaceTitleUpdated
+            && rebaseAppliedImmediately
+            && clearedOnExit
+
+        let report: [String: Any] = [
+            "ok": ok,
+            "hasActiveAlwaysTracking": hasActiveAlwaysTracking,
+            "allClicksSwitched": allClicksSwitched,
+            "anyPassiveBlocked": anyPassiveBlocked,
+            "dragOffCancelled": dragOffCancelled,
+            "clickResults": clickResults,
+            "hoverFreeze": [
+                "frozenActive": frozenActive,
+                "structurePreservedWhileHovered": structurePreservedWhileHovered,
+                "inPlaceTitleUpdated": inPlaceTitleUpdated,
+                "rebaseAppliedImmediately": rebaseAppliedImmediately,
+                "clearedOnExit": clearedOnExit,
+                "rowCount": liveBeforeKeys.count,
+            ],
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: .prettyPrinted) {
+            try? data.write(to: URL(fileURLWithPath: "/tmp/corral-sidebar-hover-deadzone.json"), options: .atomic)
+        }
+    }
+
+    func inspectHoverPreviewPreference() async {
+        // 1. Default preference contract (isolated suite, never mutating user defaults).
+        let suiteName = "com.caozc.corral.inspect.hover-preview.\(UUID().uuidString)"
+        let isolatedDefaults = UserDefaults(suiteName: suiteName)!
+        isolatedDefaults.removePersistentDomain(forName: suiteName)
+        defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+
+        let key = MacSessionHoverPreviewController.enabledPreferenceKey
+        let defaultConstantFalse = !MacSessionHoverPreviewController.defaultEnabled
+        let unsetReadsFalse = (isolatedDefaults.object(forKey: key) as? Bool) ?? MacSessionHoverPreviewController.defaultEnabled
+        isolatedDefaults.set(true, forKey: key)
+        let persistedTrue = isolatedDefaults.bool(forKey: key)
+        isolatedDefaults.set(false, forKey: key)
+        let persistedFalse = !isolatedDefaults.bool(forKey: key)
+
+        // 2. Real MacSessionHoverPreviewController lifecycle inside an offscreen window + NSScrollView.
+        let controller = MacSessionHoverPreviewController()
+        let initialDisabled = !controller.isEnabled
+        let initialNoMonitor = !controller.hasActivePointerMonitor
+        let initialNoPanel = !controller.isPanelVisible
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        let docView = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+        scrollView.documentView = docView
+        window.contentView = scrollView
+
+        let sampleSession = SessionSummary(
+            key: "codex:inspect-hover-pref",
+            runtime: "codex",
+            sessionID: "inspect-hover-pref",
+            title: "Hover preview preference check",
+            cwd: "/tmp/corral",
+            mtime: 1_760_000_000,
+            live: false,
+            lastUser: "Test prompt",
+            lastAgent: "Test reply",
+            lastMessageRole: "assistant"
+        )
+        let item = MacSessionHoverItem(session: sampleSession, interfaceScale: 1)
+        let anchor = HoverAnchorView(item: item, controller: controller)
+        anchor.frame = NSRect(x: 0, y: 0, width: 320, height: 60)
+        docView.addSubview(anchor)
+
+        let disabledNoMonitorAfterRegister = !controller.hasActivePointerMonitor
+        controller.rowEntered(item: item, anchorView: anchor)
+        try? await Task.sleep(for: .milliseconds(360))
+        let disabledNoPanelAfterHover = !controller.isPanelVisible && !controller.hasActivePointerMonitor
+
+        // Enable dynamically -> pointer monitor attaches immediately for already-mounted anchor.
+        controller.setEnabled(true)
+        let enabledFlag = controller.isEnabled
+        let enabledAttachedMonitor = controller.hasActivePointerMonitor
+
+        // Disable dynamically -> immediate teardown removes monitor and ensures no visible panel.
+        controller.setEnabled(false)
+        let disabledAgainFlag = !controller.isEnabled
+        let disabledToreDownMonitor = !controller.hasActivePointerMonitor
+        let disabledNoPanelAfterDisable = !controller.isPanelVisible
+
+        anchor.detach()
+        controller.tearDown()
+        window.orderOut(nil)
+
+        // 3. Live MacSidebar state when user has not opted in.
+        let standardUnset = UserDefaults.standard.object(forKey: key) == nil
+        let liveSidebarMatchesDefault = standardUnset ? (!hoverPreview.isEnabled && !hoverPreview.hasActivePointerMonitor) : true
+
+        let ok = defaultConstantFalse
+            && !unsetReadsFalse
+            && persistedTrue
+            && persistedFalse
+            && initialDisabled
+            && initialNoMonitor
+            && initialNoPanel
+            && disabledNoMonitorAfterRegister
+            && disabledNoPanelAfterHover
+            && enabledFlag
+            && enabledAttachedMonitor
+            && disabledAgainFlag
+            && disabledToreDownMonitor
+            && disabledNoPanelAfterDisable
+            && liveSidebarMatchesDefault
+
+        let report: [String: Any] = [
+            "ok": ok,
+            "defaultConstantFalse": defaultConstantFalse,
+            "unsetReadsFalse": !unsetReadsFalse,
+            "persistedTrue": persistedTrue,
+            "persistedFalse": persistedFalse,
+            "initialDisabled": initialDisabled,
+            "initialNoMonitor": initialNoMonitor,
+            "initialNoPanel": initialNoPanel,
+            "disabledNoMonitorAfterRegister": disabledNoMonitorAfterRegister,
+            "disabledNoPanelAfterHover": disabledNoPanelAfterHover,
+            "enabledFlag": enabledFlag,
+            "enabledAttachedMonitor": enabledAttachedMonitor,
+            "disabledAgainFlag": disabledAgainFlag,
+            "disabledToreDownMonitor": disabledToreDownMonitor,
+            "disabledNoPanelAfterDisable": disabledNoPanelAfterDisable,
+            "standardUnset": standardUnset,
+            "liveSidebarMatchesDefault": liveSidebarMatchesDefault,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: .prettyPrinted) {
+            try? data.write(to: URL(fileURLWithPath: "/tmp/corral-hover-preview-preference.json"), options: .atomic)
+        }
+    }
 }
 #endif

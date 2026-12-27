@@ -19,7 +19,9 @@ struct UserPromptsView: View {
     var onInsertIntoComposer: ((RichMessage) -> Void)? = nil
     var onCopyAll: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.sessionTextScale) private var sessionTextScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private static let listBottomID = "corral-user-prompts-list-bottom"
 
     var body: some View {
@@ -70,11 +72,13 @@ struct UserPromptsView: View {
                         Button(role: .close) {
                             dismiss()
                         }
+                        .tint(.primary)
                     } else {
                         Button("action.dismiss", systemImage: "xmark") {
                             dismiss()
                         }
                         .labelStyle(.iconOnly)
+                        .tint(.primary)
                     }
                 }
             }
@@ -83,13 +87,22 @@ struct UserPromptsView: View {
     }
 
     private func promptCard(index: Int, prompt: RichMessage) -> some View {
-        HStack(alignment: .top, spacing: Space.md * interfaceScale) {
+        let shape = RoundedRectangle(cornerRadius: Radius.lg * interfaceScale, style: .continuous)
+        return HStack(alignment: .top, spacing: Space.md * interfaceScale) {
             Text("\(index + 1)")
-                .interfaceFont(.caption.weight(.bold))
+                .interfaceFont(.caption.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(.primary)
+                .foregroundStyle(Palette.userBubbleForeground)
                 .interfaceFrame(width: 28, height: 28)
-                .background(Palette.warmSurface, in: Circle())
+                .background(Palette.userBubble, in: Circle())
+                .overlay {
+                    Circle()
+                        .strokeBorder(
+                            Palette.accent.opacity(colorScheme == .dark ? 0.28 : 0.16),
+                            lineWidth: 0.5
+                        )
+                        .allowsHitTesting(false)
+                }
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: Space.xs * interfaceScale) {
@@ -99,33 +112,41 @@ struct UserPromptsView: View {
                 } else if let stamp = timeLabel(for: prompt) {
                     Text(stamp)
                         .interfaceFont(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Palette.inkTertiary)
                         .monospacedDigit()
                 }
                 Text(promptDisplayText(prompt))
                     .sessionFont(.bubbleBody)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Palette.inkPrimary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 4)
+                    .truncationMode(.tail)
                     .multilineTextAlignment(.leading)
                     .interfaceFrame(maxWidth: .infinity, alignment: .leading)
             }
 
             Image(systemName: "chevron.right")
                 .interfaceFont(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Palette.inkTertiary)
                 .interfacePadding(.top, 6)
                 .accessibilityHidden(true)
         }
         .interfacePadding(Space.md)
-        .background(
-            Palette.assistantBubble,
-            in: RoundedRectangle(cornerRadius: Radius.lg * interfaceScale, style: .continuous)
-        )
+        .background(Palette.assistantBubble, in: shape)
         .overlay {
-            RoundedRectangle(cornerRadius: Radius.lg * interfaceScale, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+            shape
+                .strokeBorder(
+                    Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.065),
+                    lineWidth: 0.5
+                )
+                .allowsHitTesting(false)
         }
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.03),
+            radius: 6,
+            y: 2
+        )
         .interfaceFrame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(RoundedRectangle(cornerRadius: Radius.lg * interfaceScale, style: .continuous))
+        .contentShape(shape)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(promptAccessibilityLabel(index: index, prompt: prompt))
     }

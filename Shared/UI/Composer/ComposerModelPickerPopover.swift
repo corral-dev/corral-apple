@@ -213,7 +213,7 @@ struct ComposerModelPickerPopover: View {
                 if isActive {
                     Image(systemName: "checkmark")
                         .font(.system(size: 10 * interfaceScale, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Palette.accent)
                 } else if hasMultipleEfforts && isPreviewed {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9 * interfaceScale, weight: .semibold))
@@ -221,14 +221,18 @@ struct ComposerModelPickerPopover: View {
                 }
             }
             .padding(.horizontal, 8 * interfaceScale)
+            #if os(iOS)
+            .padding(.vertical, 7)
+            #else
             .padding(.vertical, 5 * interfaceScale)
+            #endif
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: Radius.sm * interfaceScale, style: .continuous)
                     .fill(
                         isPreviewed
-                            ? Color.accentColor.opacity(0.14)
-                            : (isHovered ? Color.accentColor.opacity(0.08) : Color.clear)
+                            ? Palette.accent.opacity(0.14)
+                            : (isHovered ? Palette.accent.opacity(0.08) : Color.clear)
                     )
             )
             .contentShape(Rectangle())
@@ -293,9 +297,9 @@ struct ComposerModelPickerPopover: View {
         let isHovered = hoveredEffort == normalizedLevel
         let title = ComposerModelFormatter.formatEffort(level) ?? level
         let rowFill: Color = if isHovered {
-            Color.accentColor.opacity(0.14)
+            Palette.accent.opacity(0.14)
         } else if isCurrentEffort {
-            Color.accentColor.opacity(0.10)
+            Palette.accent.opacity(0.10)
         } else {
             Color.clear
         }
@@ -312,7 +316,7 @@ struct ComposerModelPickerPopover: View {
                 if isCurrentEffort {
                     Image(systemName: "checkmark")
                         .font(.system(size: 10 * interfaceScale, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Palette.accent)
                 } else if isDefaultEffort {
                     Text("composer.effort_default")
                         .interfaceFont(.caption2)
@@ -320,7 +324,11 @@ struct ComposerModelPickerPopover: View {
                 }
             }
             .padding(.horizontal, 8 * interfaceScale)
+            #if os(iOS)
+            .padding(.vertical, 7)
+            #else
             .padding(.vertical, 5 * interfaceScale)
+            #endif
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: Radius.sm * interfaceScale, style: .continuous)

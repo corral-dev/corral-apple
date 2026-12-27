@@ -29,6 +29,7 @@ struct MacRootView: View {
     @State private var showQuotas = false
     @State private var showPersonal = false
     @State private var pairingError: String?
+    @State private var deepLinkError: String?
     @State private var terminalVoiceActive = false
     @State private var terminalVoiceSnapshot = VoiceInputSnapshot()
     @State private var terminalVoiceTargetKey: String?
@@ -100,6 +101,18 @@ struct MacRootView: View {
             }
         }
         .onChange(of: commands.toggleVoiceInputRequest) { _, _ in toggleVoiceInput() }
+        .task(id: VoiceInputPluginRegistry.shared.isEnabled) {
+            if VoiceInputPluginRegistry.shared.isEnabled {
+                VoiceInputPluginRegistry.shared.plugin.warmUp()
+            } else {
+                VoiceInputPluginRegistry.shared.plugin.releaseStandby()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if VoiceInputPluginRegistry.shared.isEnabled {
+                VoiceInputPluginRegistry.shared.plugin.warmUp()
+            }
+        }
         .onChange(of: notifications.openCocoRequest) { _, _ in
             guard appModel.hostCapabilities.cocoEnabled else { return }
             setPersonal(true)
@@ -119,7 +132,26 @@ struct MacRootView: View {
                 .modifier(MacZoomContent())
         }
         .onOpenURL { url in
-            Task { await pair(url: url) }
+            Task { await handleOpenURL(url) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .corralOpenURL)) { note in
+            guard let url = note.object as? URL else { return }
+            Task { await handleOpenURL(url) }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            if CorralDeepLink.isCorralURL(url) {
+                Task { await handleOpenURL(url) }
+                return .handled
+            }
+            return .systemAction
+        })
+        .alert(
+            "deeplink.error.title",
+            isPresented: Binding(get: { !showPersonal && deepLinkError != nil }, set: { if !$0 { deepLinkError = nil } })
+        ) {
+            Button("action.ok", role: .cancel) { deepLinkError = nil }
+        } message: {
+            Text(verbatim: deepLinkError ?? "")
         }
         .alert(
             "pairing.failed.title",
@@ -1090,6 +1122,76 @@ struct MacRootView: View {
         workspace.restorePanes(keys)
     }
 
+    private func handleOpenURL(_ url: URL) async {
+        do {
+            let link = try CorralDeepLink.parse(url: url)
+            switch link {
+            case .pair:
+                await pair(url: url)
+            case .session(let target):
+                await openSessionDeepLink(target)
+            case .coco(let hostHint):
+                await openCocoDeepLink(hostHint: hostHint)
+            }
+        } catch let error as PairingParseError {
+            pairingError = ConnectionFailureMessage.text(for: error)
+        } catch {
+            deepLinkError = error.localizedDescription
+        }
+    }
+
+    private func openSessionDeepLink(_ target: CorralDeepLink.SessionTarget) async {
+        let resolution = CorralDeepLink.resolveHost(
+            hostHint: target.hostHint,
+            sessionRef: target.sessionRef,
+            hosts: appModel.hosts,
+            selectedHostID: appModel.selectedHost?.hostID,
+            cachedSessionsForHost: { hostID in
+                if let feed, feed.host.hostID == hostID {
+                    feed.loadCacheIfNeeded()
+                    return feed.listStore.windowSessions
+                }
+                return SessionListCache.load(hostID: hostID)?.sessions ?? []
+            }
+        )
+        switch resolution {
+        case .resolved(let host):
+            if showPersonal { setPersonal(false) }
+            await notifications.open(
+                hostID: host.hostID,
+                key: target.sessionRef,
+                preferredView: target.preferredView,
+                openInSplit: target.openInSplit
+            )
+        case .noPairedHosts:
+            deepLinkError = String(localized: "deeplink.error.no_hosts")
+        case .hostNotFound(let hint):
+            deepLinkError = String(localized: "deeplink.error.host_not_found \(hint)")
+        case .ambiguousHost(let hint):
+            deepLinkError = String(localized: "deeplink.error.host_ambiguous \(hint)")
+        }
+    }
+
+    private func openCocoDeepLink(hostHint: String?) async {
+        let resolution = CorralDeepLink.resolveHost(
+            hostHint: hostHint,
+            sessionRef: "coco:main",
+            hosts: appModel.hosts,
+            selectedHostID: appModel.selectedHost?.hostID,
+            cachedSessionsForHost: { _ in [] }
+        )
+        switch resolution {
+        case .resolved(let host):
+            await notifications.open(hostID: host.hostID, key: "coco:main")
+        case .noPairedHosts:
+            deepLinkError = String(localized: "deeplink.error.no_hosts")
+        case .hostNotFound(let hint):
+            deepLinkError = String(localized: "deeplink.error.host_not_found \(hint)")
+        case .ambiguousHost(let hint):
+            deepLinkError = String(localized: "deeplink.error.host_ambiguous \(hint)")
+        }
+    }
+
     private func pair(url: URL, deviceName: String = UIDeviceName.current) async {
         do {
             let payload = try PairingPayload.parse(url: url)
@@ -1338,6 +1440,7 @@ private struct MacTransientFeedbackOverlay: View {
         switch feedback {
         case .exporting: Text("mac.session.exporting")
         case .copied: Text("mac.session.exported")
+        case .copiedLink: Text("session.actions.copied_link")
         case .copiedCorralID: Text("session.actions.copied_corral_id")
         case .copiedPrompt: Text("prompts.feedback.copied")
         case .copiedAllPrompts: Text("prompts.feedback.copied_all")

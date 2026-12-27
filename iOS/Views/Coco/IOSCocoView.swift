@@ -25,17 +25,22 @@ struct IOSCocoView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                    }
-                    .accessibilityLabel(Text("personal.close"))
-                    .accessibilityIdentifier("personal.close")
-                }
-                ToolbarItem(placement: .principal) {
-                    if jobsStore.activeJobs.isEmpty {
-                        Text("personal.title")
-                            .font(.headline)
+                    if #available(iOS 26.0, *) {
+                        Button(role: .close, action: onClose)
+                            .tint(.primary)
+                            .accessibilityLabel(Text("personal.close"))
+                            .accessibilityIdentifier("personal.close")
                     } else {
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                        }
+                        .tint(.primary)
+                        .accessibilityLabel(Text("personal.close"))
+                        .accessibilityIdentifier("personal.close")
+                    }
+                }
+                if !jobsStore.activeJobs.isEmpty {
+                    ToolbarItem(placement: .principal) {
                         CocoActiveJobsPill(activeCount: jobsStore.activeJobs.count) {
                             showJobs = true
                         }
@@ -47,6 +52,7 @@ struct IOSCocoView: View {
                     } label: {
                         Image(systemName: "brain.head.profile")
                     }
+                    .tint(.primary)
                     .accessibilityLabel(Text("coco.memory.title"))
                     .accessibilityIdentifier("coco.memory.open")
                 }

@@ -16,7 +16,7 @@ struct FulltextResultRow: View {
             VStack(alignment: .leading, spacing: FulltextResultLayout.lineSpacing) {
                 Text(SessionPresentation.displayTitle(for: session))
                     .font(.body.weight(.medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Palette.inkHeading)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                 ForEach(Array(match.lines.prefix(FulltextResultLayout.maxHits).enumerated()), id: \.offset) { _, line in
@@ -80,14 +80,7 @@ struct FulltextResultRow: View {
                     .fixedSize()
             }
             Spacer(minLength: Space.sm)
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                let time = SessionPresentation.timeLabel(for: session, now: context.date)
-                if !time.isEmpty {
-                    Text(time)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-            }
+            SessionTimeLabel(session: session)
             SessionStatusDots(session: session)
                 .fixedSize()
         }

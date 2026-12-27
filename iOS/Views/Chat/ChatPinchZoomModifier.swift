@@ -179,15 +179,21 @@ final class ChatPinchAnchorView: UIView {
 
     func attachIfNeeded() {
         if let scroll = enclosingScrollView {
-            if attachedScrollView !== scroll {
+            let needsAttach = attachedScrollView !== scroll
+            if needsAttach {
                 detach()
                 attachedScrollView = scroll
                 coordinator?.attach(to: scroll)
             }
-            installScrollDelegate(on: scroll)
-            if reconcilesRestingOffset {
-                consecutiveCorrections = 0
-                scheduleReconcile()
+            let needsDelegate = scrollToTopDelegate == nil || scroll.delegate !== scrollToTopDelegate
+            if needsAttach || needsDelegate {
+                installScrollDelegate(on: scroll)
+                if reconcilesRestingOffset {
+                    consecutiveCorrections = 0
+                    scheduleReconcile()
+                }
+            } else if let delegate = scrollToTopDelegate {
+                delegate.onScrollToTop = onScrollToTop
             }
         } else if superview != nil {
             scheduleRetry()

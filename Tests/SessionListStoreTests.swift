@@ -174,12 +174,16 @@ final class SessionListStoreTests: XCTestCase {
         store.searchQuery = "Last"
         now = now.addingTimeInterval(86400)
         store.refreshCalendar()
-        XCTAssertEqual(store.sections.map(\.id), ["earlier"])
+        XCTAssertEqual(store.sections.map(\.id), ["weekday-4"])
         XCTAssertEqual(store.searchQuery, "Last")
         // Reopening the same host must not keep yesterday's projection.
         now = now.addingTimeInterval(-86400)
         store.loadPersisted(hostID: "calendar-host")
         XCTAssertEqual(store.sections.map(\.id), ["yesterday"])
+        // More than six local days behind is Earlier.
+        now = now.addingTimeInterval(6 * 86400)
+        store.refreshCalendar()
+        XCTAssertEqual(store.sections.map(\.id), ["earlier"])
     }
 
     func testCalendarUsesNewTimeZoneAndDSTDayLength() {
@@ -198,6 +202,178 @@ final class SessionListStoreTests: XCTestCase {
         store.refreshCalendar()
         XCTAssertEqual(store.presentationCalendar.timeZone.identifier, "Pacific/Honolulu")
         XCTAssertEqual(store.sections.map(\.id), ["today"])
+    }
+
+    func testStandardSectionsFollowCalendarWeekdaysSkipEmptyAndHaveNoWaitingSection() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 12))!
+        func time(daysAgo: Int, seconds: Double = 0) -> Double {
+            calendar.date(byAdding: .day, value: -daysAgo, to: now)!.timeIntervalSince1970 + seconds
+        }
+        let store = SessionListStore(now: { now }, calendar: { calendar })
+        store.updateSessions([
+            SessionSummary(key: "claude:pinned-waiting", runtime: "claude", title: "Pinned waiting",
+                           cwd: "/p", mtime: time(daysAgo: 0, seconds: -30), attention: .waiting,
+                           pinned: true, marker: "waiting"),
+            SessionSummary(key: "claude:pinned-old", runtime: "claude", title: "Pinned old",
+                           cwd: "/p", mtime: time(daysAgo: 4), pinned: true),
+            SessionSummary(key: "claude:today-waiting", runtime: "claude", title: "Waiting today",
+                           cwd: "/p", mtime: time(daysAgo: 0, seconds: -60), attention: .waiting,
+                           marker: "waiting"),
+            SessionSummary(key: "codex:yesterday", runtime: "codex", title: "Yesterday",
+                           cwd: "/p", mtime: time(daysAgo: 1)),
+            SessionSummary(key: "claude:day2", runtime: "claude", title: "Day 2",
+                           cwd: "/p", mtime: time(daysAgo: 2, seconds: -60)),
+            SessionSummary(key: "claude:day4", runtime: "claude", title: "Day 4",
+                           cwd: "/p", mtime: time(daysAgo: 4, seconds: 60)),
+            SessionSummary(key: "claude:day6", runtime: "claude", title: "Day 6",
+                           cwd: "/p", mtime: time(daysAgo: 6)),
+            SessionSummary(key: "pi:earlier", runtime: "pi", title: "Earlier",
+                           cwd: "/p", mtime: time(daysAgo: 7)),
+        ])
+
+        // Oct 14 2026 is Wednesday. Offsets 2...6 are Mon, Sun, Sat, Fri, Thu;
+        // missing offsets (3 and 5) are skipped rather than rendered empty.
+        XCTAssertEqual(
+            store.sections.map(\.id),
+            ["pinned", "today", "yesterday", "weekday-2", "weekday-7", "weekday-5", "earlier"]
+        )
+        XCTAssertEqual(store.sections[0].sessions.map(\.key),
+                       ["claude:pinned-waiting", "claude:pinned-old"])
+        XCTAssertEqual(store.sections[1].sessions.map(\.key), ["claude:today-waiting"])
+        XCTAssertEqual(store.sections[2].sessions.map(\.key), ["codex:yesterday"])
+        XCTAssertEqual(store.sections[3].sessions.map(\.key), ["claude:day2"])
+        XCTAssertEqual(store.sections[4].sessions.map(\.key), ["claude:day4"])
+        XCTAssertEqual(store.sections[5].sessions.map(\.key), ["claude:day6"])
+        XCTAssertEqual(store.sections[6].sessions.map(\.key), ["pi:earlier"])
+        XCTAssertFalse(store.sections.contains { $0.id == "waiting" })
+        XCTAssertEqual(store.waitingCount, 2)
+        XCTAssertEqual(store.appIconBadgeCount, 2)
+    }
+
+    func testWaitingIsMarkerOnlyAcrossPinAndActivityTransitions() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 12))!
+        func time(daysAgo: Int, seconds: Double = 0) -> Double {
+            calendar.date(byAdding: .day, value: -daysAgo, to: now)!.timeIntervalSince1970 + seconds
+        }
+        func row(
+            _ key: String,
+            _ title: String,
+            mtime: Double,
+            attention: AttentionKind = .none,
+            marker: String? = nil,
+            pinned: Bool = false
+        ) -> SessionSummary {
+            SessionSummary(key: key, runtime: "claude", title: title, cwd: "/p",
+                           mtime: mtime, attention: attention, pinned: pinned, marker: marker)
+        }
+        let store = SessionListStore(now: { now }, calendar: { calendar })
+        let pinnedWaiting = row("claude:pinned-waiting", "Pinned waiting",
+                                mtime: time(daysAgo: 0, seconds: -30), attention: .waiting,
+                                marker: "waiting", pinned: true)
+        let pinnedWorking = row("codex:pinned-working", "Pinned working",
+                                mtime: time(daysAgo: 1), marker: "working", pinned: true)
+        let todayWorking = row("codex:today-working", "Today working",
+                               mtime: time(daysAgo: 0, seconds: -100), marker: "working")
+        let todayWaiting = row("claude:today-waiting", "Today waiting",
+                               mtime: time(daysAgo: 0, seconds: -200), attention: .waiting,
+                               marker: "waiting")
+        let yesterdayWaiting = row("pi:yesterday-waiting", "Yesterday waiting",
+                                   mtime: time(daysAgo: 1, seconds: -60), attention: .waiting,
+                                   marker: "waiting")
+        store.updateSessions([pinnedWaiting, pinnedWorking, todayWorking, todayWaiting, yesterdayWaiting])
+
+        // Waiting never creates a section or promotes a row above recency.
+        XCTAssertEqual(store.sections.map(\.id), ["pinned", "today", "yesterday"])
+        XCTAssertEqual(store.sections[0].sessions.map(\.key),
+                       ["claude:pinned-waiting", "codex:pinned-working"])
+        XCTAssertEqual(store.sections[1].sessions.map(\.key),
+                       ["codex:today-working", "claude:today-waiting"])
+        XCTAssertEqual(store.sections[2].sessions.map(\.key), ["pi:yesterday-waiting"])
+        XCTAssertEqual(store.waitingCount, 3)
+
+        // Unpinning a waiting session keeps its yellow marker and moves it to Today.
+        let unpinnedWaiting = row("claude:pinned-waiting", "Pinned waiting",
+                                  mtime: pinnedWaiting.mtime, attention: .waiting,
+                                  marker: "waiting")
+        store.updateSessions([unpinnedWaiting, pinnedWorking, todayWorking, todayWaiting, yesterdayWaiting])
+        XCTAssertEqual(store.sections.map(\.id), ["pinned", "today", "yesterday"])
+        XCTAssertEqual(store.sections[0].sessions.map(\.key), ["codex:pinned-working"])
+        XCTAssertEqual(Set(store.sections[1].sessions.map(\.key)),
+                       ["codex:today-working", "claude:today-waiting", "claude:pinned-waiting"])
+        XCTAssertEqual(SessionPresentation.activityMarker(for: store.session(for: "claude:pinned-waiting")!), .waiting)
+
+        // A pinned session that becomes waiting stays pinned and keeps its slot.
+        let pinnedWorkingWaiting = row("codex:pinned-working", "Pinned working",
+                                       mtime: pinnedWorking.mtime, attention: .waiting,
+                                       marker: "waiting", pinned: true)
+        store.updateSessions([unpinnedWaiting, pinnedWorkingWaiting, todayWorking, todayWaiting, yesterdayWaiting])
+        XCTAssertEqual(store.sections[0].sessions.map(\.key), ["codex:pinned-working"])
+        XCTAssertEqual(SessionPresentation.activityMarker(for: store.session(for: "codex:pinned-working")!), .waiting)
+        XCTAssertEqual(store.waitingCount, 4)
+
+        // Ending a wait keeps section membership and only clears the yellow dot/count.
+        let pinnedWaitingWorking = row("claude:pinned-waiting", "Pinned waiting",
+                                       mtime: pinnedWaiting.mtime, attention: .none, marker: "working")
+        store.updateSessions([pinnedWaitingWorking, pinnedWorkingWaiting, todayWorking, todayWaiting, yesterdayWaiting])
+        XCTAssertEqual(Set(store.sections[1].sessions.map(\.key)),
+                       ["codex:today-working", "claude:today-waiting", "claude:pinned-waiting"])
+        XCTAssertEqual(SessionPresentation.activityMarker(for: store.session(for: "claude:pinned-waiting")!), .working)
+        XCTAssertEqual(store.waitingCount, 3)
+
+        // Pinning the only Yesterday waiting row moves it into Pinned and drops empty Yesterday.
+        let yesterdayPinned = row("pi:yesterday-waiting", "Yesterday waiting",
+                                  mtime: yesterdayWaiting.mtime, attention: .waiting,
+                                  marker: "waiting", pinned: true)
+        store.updateSessions([pinnedWaitingWorking, pinnedWorkingWaiting, todayWorking, todayWaiting, yesterdayPinned])
+        XCTAssertEqual(store.sections.map(\.id), ["pinned", "today"])
+        XCTAssertEqual(Set(store.sections[0].sessions.map(\.key)),
+                       ["codex:pinned-working", "pi:yesterday-waiting"])
+        XCTAssertEqual(Set(store.sections[1].sessions.map(\.key)),
+                       ["codex:today-working", "claude:today-waiting", "claude:pinned-waiting"])
+        XCTAssertEqual(store.waitingCount, 3)
+        XCTAssertEqual(store.appIconBadgeCount, 3)
+    }
+
+    func testWeekdayBucketsUseLocalCalendarDaysAcrossDSTBoundaries() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 0, minute: 30))!
+        let startToday = calendar.startOfDay(for: now)
+        func start(daysAgo: Int) -> Date {
+            calendar.date(byAdding: .day, value: -daysAgo, to: startToday)!
+        }
+        func row(_ key: String, _ date: Date) -> SessionSummary {
+            SessionSummary(key: key, runtime: "claude", title: key, cwd: "/p", mtime: date.timeIntervalSince1970)
+        }
+        // 2026-03-08 is a 23-hour spring-forward day in this zone.
+        XCTAssertEqual(start(daysAgo: 1).timeIntervalSince(start(daysAgo: 2)), 23 * 3600)
+        let store = SessionListStore(now: { now }, calendar: { calendar })
+        store.updateSessions([
+            row("claude:today-start", startToday),
+            row("claude:yesterday-end", startToday.addingTimeInterval(-1)),
+            row("claude:yesterday-start", start(daysAgo: 1)),
+            row("claude:dst-day-end", start(daysAgo: 1).addingTimeInterval(-1)),
+            row("claude:dst-day-start", start(daysAgo: 2)),
+            row("claude:mar7", start(daysAgo: 3).addingTimeInterval(12 * 3600)),
+            row("claude:week-start", start(daysAgo: 6)),
+            row("claude:older", start(daysAgo: 6).addingTimeInterval(-1)),
+        ])
+        XCTAssertEqual(
+            store.sections.map(\.id),
+            ["today", "yesterday", "weekday-1", "weekday-7", "weekday-4", "earlier"]
+        )
+        XCTAssertEqual(store.sections[0].sessions.map(\.key), ["claude:today-start"])
+        XCTAssertEqual(Set(store.sections[1].sessions.map(\.key)),
+                       ["claude:yesterday-end", "claude:yesterday-start"])
+        XCTAssertEqual(Set(store.sections[2].sessions.map(\.key)),
+                       ["claude:dst-day-end", "claude:dst-day-start"])
+        XCTAssertEqual(store.sections[3].sessions.map(\.key), ["claude:mar7"])
+        XCTAssertEqual(store.sections[4].sessions.map(\.key), ["claude:week-start"])
+        XCTAssertEqual(store.sections[5].sessions.map(\.key), ["claude:older"])
     }
 
     func testConfirmedDeleteRejectsDelayedListSearchAndDetailAcrossReconnect() throws {
@@ -1010,14 +1186,15 @@ final class SessionListStoreTests: XCTestCase {
         XCTAssertTrue(SessionPresentation.hasUnread(for: store.session(for: "claude:d")!))
         XCTAssertEqual(SessionPresentation.activityMarker(for: store.session(for: "claude:d")!), .working)
 
-        // Yellow behind red stays in the waiting section after the read.
+        // Yellow behind red stays a yellow activity marker after the read.
         XCTAssertTrue(store.markReadLocally(key: "claude:w"))
         let waited = store.session(for: "claude:w")!
         XCTAssertEqual(SessionPresentation.activityMarker(for: waited), .waiting)
-        XCTAssertTrue(store.sections.contains {
-            if case .waiting(let items) = $0 { return items.map(\.key).contains("claude:w") }
-            return false
-        })
+        let waitedSection = store.sections.first { section in
+            section.sessions.contains { $0.key == "claude:w" }
+        }
+        XCTAssertEqual(waitedSection?.id, "earlier")
+        XCTAssertFalse(store.sections.contains { $0.id == "waiting" })
         XCTAssertEqual(store.waitingCount, 1)
     }
 

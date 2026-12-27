@@ -103,6 +103,144 @@ final class AppModelIdentityTests: XCTestCase {
         XCTAssertEqual(model.connectionState, .reconnecting)
         XCTAssertGreaterThan(invalidations.value, 0)
     }
+
+    func testSmartListFeedRewatchesOnInPlaceReconnectEventGapAndLifecycle() async throws {
+        let model = AppModel()
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 4, count: 32))
+        defer {
+            model.disconnect()
+            client.disconnect()
+        }
+        let host = HostInfo(hostID: "host-smart", name: "SmartHost", publicKeyHex: String(repeating: "2", count: 64))
+        client.hostCapabilities.plugins["smartlist"] = RemotePluginCapability(
+            version: "0.2.0",
+            namespaces: ["smartlist."]
+        )
+        client.setConnectionStateForTesting(.ready)
+        client.controlConfirmed = true
+        client.activeTransport = .local
+        model.observeConnectionForTesting(client, hostID: host.hostID)
+
+        let tempCache = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corral-smartlist-feed-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempCache) }
+
+        var watchCalls = 0
+        let feed = HostSmartListFeed(
+            host: host,
+            watchRetryDelays: [],
+            recheckInterval: .seconds(300),
+            lifecycleDebounceInterval: 0,
+            cacheDirectoryOverride: tempCache,
+            watchRPC: { _ in
+                watchCalls += 1
+                return try Self.makeSmartSnapshot(revision: watchCalls)
+            },
+            unwatchRPC: { _ in }
+        )
+        defer { feed.deactivate() }
+
+        await feed.activate(appModel: model)
+        XCTAssertEqual(watchCalls, 1)
+        XCTAssertEqual(feed.snapshot?.revision, 1)
+
+        // 1. In-place transport reconnect on the SAME RemoteClient instance must re-watch.
+        client.notifyReadyHandlers()
+        try await waitUntil { feed.snapshot?.revision == 2 }
+        XCTAssertEqual(watchCalls, 2)
+
+        // 2. Explicit event-gap resync marker on chSmartlist must re-watch.
+        client.dispatch([
+            "t": "evt",
+            "c": WireProtocol.chSmartlist,
+            "d": ["resync": true, "dropped": 1],
+        ])
+        try await waitUntil { feed.snapshot?.revision == 3 }
+        XCTAssertEqual(watchCalls, 3)
+
+        // 3. Foreground / wake lifecycle hook must re-watch.
+        feed.handleLifecycleRewatch(now: Date())
+        try await waitUntil { feed.snapshot?.revision == 4 }
+        XCTAssertEqual(watchCalls, 4)
+
+        // 4. After deactivate, ready callbacks must NOT re-watch.
+        feed.deactivate()
+        client.notifyReadyHandlers()
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(watchCalls, 4)
+    }
+
+    func testSmartListFeedPeriodicRecheckRecoversMissedSnapshots() async throws {
+        let model = AppModel()
+        let client = RemoteClient(devicePrivateKey: Data(repeating: 5, count: 32))
+        defer {
+            model.disconnect()
+            client.disconnect()
+        }
+        let host = HostInfo(hostID: "host-smart-periodic", name: "SmartHost", publicKeyHex: String(repeating: "3", count: 64))
+        client.hostCapabilities.plugins["smartlist"] = RemotePluginCapability(
+            version: "0.2.0",
+            namespaces: ["smartlist."]
+        )
+        client.setConnectionStateForTesting(.ready)
+        client.controlConfirmed = true
+        client.activeTransport = .local
+        model.observeConnectionForTesting(client, hostID: host.hostID)
+
+        let tempCache = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corral-smartlist-periodic-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempCache) }
+
+        var watchCalls = 0
+        let feed = HostSmartListFeed(
+            host: host,
+            watchRetryDelays: [],
+            recheckInterval: .milliseconds(80),
+            lifecycleDebounceInterval: 0,
+            cacheDirectoryOverride: tempCache,
+            watchRPC: { _ in
+                watchCalls += 1
+                return try Self.makeSmartSnapshot(revision: watchCalls)
+            },
+            unwatchRPC: { _ in }
+        )
+        defer { feed.deactivate() }
+
+        await feed.activate(appModel: model)
+        XCTAssertEqual(feed.snapshot?.revision, 1)
+
+        try await waitUntil { (feed.snapshot?.revision ?? 0) >= 2 }
+        XCTAssertGreaterThanOrEqual(watchCalls, 2)
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 3.0,
+        condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for SmartList condition")
+    }
+
+    private static func makeSmartSnapshot(revision: Int) throws -> SmartListSnapshot {
+        let json = """
+        {
+          "schema_version": 1,
+          "revision": \(revision),
+          "generated_at": \(1798272000 + revision),
+          "session_ttl_seconds": 129600,
+          "staging_new": [],
+          "groups": [],
+          "fallback_recent": [],
+          "pinned_active": [],
+          "sections": [],
+          "refreshing": false
+        }
+        """
+        return try JSONDecoder().decode(SmartListSnapshot.self, from: Data(json.utf8))
+    }
 #endif
 }
 

@@ -8,8 +8,8 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
     /// Keys share the width up to this cap, so a wide keyboard never turns
     /// into oversized touch targets.
     static let maxKeyWidth: CGFloat = 56
-    static let keySpacing: CGFloat = 2
-    static let horizontalInset: CGFloat = 4
+    static let keySpacing: CGFloat = 3
+    static let horizontalInset: CGFloat = 3
     private let row = UIStackView()
     private let rowHeight: CGFloat
     private weak var terminal: TerminalView?
@@ -72,7 +72,7 @@ final class TerminalShortcutStrip: UIInputView, UIInputViewAudioFeedback {
 
     init(terminal: TerminalView) {
         self.terminal = terminal
-        rowHeight = terminal.traitCollection.userInterfaceIdiom == .pad ? 48 : 36
+        rowHeight = terminal.traitCollection.userInterfaceIdiom == .pad ? 48 : 42
         super.init(frame: CGRect(x: 0, y: 0, width: terminal.bounds.width, height: rowHeight), inputViewStyle: .keyboard)
         allowsSelfSizing = true
         semanticContentAttribute = .forceLeftToRight

@@ -19,17 +19,17 @@ final class TerminalColorSchemeTests: XCTestCase {
 
     private var expectedDarkBackgroundHex: String {
         #if os(macOS)
-        "#15171b"
+        "#14171c"
         #else
-        "#0e1013"
+        "#0e1014"
         #endif
     }
 
     private var expectedLightBackgroundHex: String {
         #if os(macOS)
-        "#fafbfb"
+        "#fcfcfa"
         #else
-        "#eff3f1"
+        "#f3f5f4"
         #endif
     }
 

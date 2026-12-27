@@ -7,6 +7,8 @@ nonisolated enum ClientDiagnosticEvent: String, Codable, Sendable {
     case disconnected, socketTeardown, planeFailed, reconnectScheduled
     case dataAttached, dataAttachFailed, dataRetryScheduled, dataRetryExhausted
     case responseReceived, responseRejected, orphanResponse, malformedResponse, slowRequest
+    /// Inline image exhausted automatic transient-failure retries while placeholder stayed visible.
+    case mediaRetryExhausted
     /// Cold-start/warm-open stage durations (`snapshot`/`connect`/`list`); still
     /// fixed names plus monotonic durations, never content.
     case launchStage
@@ -237,11 +239,14 @@ nonisolated enum LaunchClock {
     }
 
     func diagnose(_ event: ClientDiagnosticEvent, isControl: Bool? = nil,
-                  durationMs: Double? = nil, error: (any Error)? = nil, reason: ClientDiagnosticFailure? = nil,
+                  method: String? = nil,
+                  durationMs: Double? = nil, error: (any Error)? = nil,
+                  remoteErrorCode: String? = nil, reason: ClientDiagnosticFailure? = nil,
                   stage: String? = nil) {
-        diagnostics.record(event, plane: isControl.map { $0 ? "control" : "data" }, stage: stage,
+        diagnostics.record(event, plane: isControl.map { $0 ? "control" : "data" },
+                           method: method, stage: stage,
                            durationMs: durationMs, errorCode: error.map { ($0 as NSError).code },
-                           remoteErrorCode: (error as? RemoteCallError)?.code, reason: reason)
+                           remoteErrorCode: remoteErrorCode ?? (error as? RemoteCallError)?.code, reason: reason)
         diagnostics.persist(state: diagnosticState, force: event == .created || event == .disconnected)
     }
 

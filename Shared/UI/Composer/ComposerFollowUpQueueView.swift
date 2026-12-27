@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ComposerFollowUpQueueView: View {
     @Environment(\.interfaceScale) private var interfaceScale
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.composerRecedes) private var recedes
 
@@ -19,7 +20,7 @@ struct ComposerFollowUpQueueView: View {
 
     private var rowHeight: CGFloat {
         #if os(iOS)
-        40 * interfaceScale
+        44 * interfaceScale
         #else
         32 * interfaceScale
         #endif
@@ -27,7 +28,7 @@ struct ComposerFollowUpQueueView: View {
 
     private var buttonSize: CGFloat {
         #if os(iOS)
-        32 * interfaceScale
+        36 * interfaceScale
         #else
         24 * interfaceScale
         #endif
@@ -48,7 +49,25 @@ struct ComposerFollowUpQueueView: View {
                 cardShape.fill(.regularMaterial)
             }
         }
-        .overlay(cardShape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        .overlay {
+            cardShape
+                .strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(0.15), Color.white.opacity(0.06)]
+                            : [Color.white.opacity(0.85), Palette.inkPrimary.opacity(0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
+                )
+                .allowsHitTesting(false)
+        }
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.04),
+            radius: 10,
+            y: 3
+        )
         .opacity(recedes ? 0.5 : 1)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer.followup.queue")
@@ -181,6 +200,28 @@ struct ComposerFollowUpQueueView: View {
                     onSendNow(item)
                 }
 
+                #if os(iOS)
+                Menu {
+                    Button {
+                        onEdit(item)
+                    } label: {
+                        Label("composer.followup.edit", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        onRemove(item)
+                    } label: {
+                        Label("composer.followup.remove", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .interfaceFont(.caption.weight(.semibold))
+                        .foregroundStyle(item.isSending ? Color.secondary.opacity(0.35) : Color.secondary)
+                        .frame(width: buttonSize, height: buttonSize)
+                        .contentShape(Rectangle())
+                }
+                .disabled(item.isSending)
+                .accessibilityLabel(Text("action.more"))
+                #else
                 rowActionButton(
                     systemImage: "pencil",
                     label: "composer.followup.edit",
@@ -198,6 +239,7 @@ struct ComposerFollowUpQueueView: View {
                 ) {
                     onRemove(item)
                 }
+                #endif
             }
         }
         .frame(height: rowHeight)

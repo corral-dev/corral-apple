@@ -12,6 +12,7 @@ struct PairingScannerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var cameraAccess: CameraAccess = .unknown
     @State private var isPairing = false
@@ -67,12 +68,21 @@ struct PairingScannerView: View {
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
+                    if #available(iOS 26.0, *) {
+                        Button(role: .close) {
+                            dismiss()
+                        }
+                        .tint(.white)
+                        .accessibilityLabel(Text("action.cancel"))
+                    } else {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .tint(.white)
+                        .accessibilityLabel(Text("action.cancel"))
                     }
-                    .accessibilityLabel(Text("action.cancel"))
                 }
             }
         }
@@ -230,8 +240,8 @@ struct PairingScannerView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
                         .padding(.horizontal, Space.md)
-                        .padding(.vertical, 8)
-                        .background(.white.opacity(0.14), in: Capsule())
+                        .padding(.vertical, 9)
+                        .modifier(FloatingCapsuleSurface(shape: Capsule(), interactive: true, reduceTransparency: reduceTransparency, colorScheme: .dark))
                 }
                 .disabled(isPairing)
             }

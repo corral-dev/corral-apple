@@ -292,6 +292,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
     var composerCompletions: Bool = false
     /// Host exposes runtime-native model and reasoning effort switching (`session.models`, `session.setModel`).
     var sessionModelSwitch: Bool = false
+    var customRuntimes: Bool = false
     /// Enabled remote-aware plugins advertised in `hello.capabilities.plugins`.
     var plugins: [String: RemotePluginCapability] = [:]
 
@@ -332,6 +333,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         case pluginManagement = "plugin_management"
         case composerCompletions = "composer_completions"
         case sessionModelSwitch = "session_model_switch"
+        case customRuntimes = "custom_runtimes"
         case plugins
     }
 
@@ -362,6 +364,7 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
         pluginManagement = (try? container.decode(Bool.self, forKey: .pluginManagement)) ?? features.contains("plugin_management")
         composerCompletions = (try? container.decode(Bool.self, forKey: .composerCompletions)) ?? features.contains("composer_completions")
         sessionModelSwitch = (try? container.decode(Bool.self, forKey: .sessionModelSwitch)) ?? features.contains("session_model_switch")
+        customRuntimes = (try? container.decode(Bool.self, forKey: .customRuntimes)) ?? features.contains("custom_runtimes")
         plugins = (try? container.decode([String: RemotePluginCapability].self, forKey: .plugins)) ?? [:]
         if container.contains(.commandReceipts) {
             if let flag = try? container.decode(Bool.self, forKey: .commandReceipts) {
@@ -415,6 +418,310 @@ nonisolated struct HostCapabilities: Codable, Sendable, Equatable {
 }
 
 /// Host reply shape for `coco.settings.get` / `coco.settings.set`.
+nonisolated struct CustomRuntimeItem: Codable, Identifiable, Sendable, Equatable {
+    var id: String
+    var name: String?
+    var baseRuntime: String
+    var model: String
+    var effort: String?
+    var extraArgs: [String]
+    var enabled: Bool
+    var available: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case baseRuntime = "base_runtime"
+        case model
+        case effort
+        case extraArgs = "extra_args"
+        case enabled
+        case available
+    }
+
+    init(
+        id: String,
+        name: String? = nil,
+        baseRuntime: String,
+        model: String,
+        effort: String? = nil,
+        extraArgs: [String] = [],
+        enabled: Bool = true,
+        available: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.baseRuntime = baseRuntime
+        self.model = model
+        self.effort = effort
+        self.extraArgs = extraArgs
+        self.enabled = enabled
+        self.available = available
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        baseRuntime = try c.decode(String.self, forKey: .baseRuntime)
+        model = try c.decode(String.self, forKey: .model)
+        effort = try c.decodeIfPresent(String.self, forKey: .effort)
+        extraArgs = (try? c.decodeIfPresent([String].self, forKey: .extraArgs)) ?? []
+        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+        available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? true
+    }
+
+    var displayName: String {
+        if let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+            return trimmed
+        }
+        return id
+    }
+
+    var summaryLine: String {
+        let baseName = RuntimeEntry.builtinDisplayName(baseRuntime)
+        let prefix = baseName.isEmpty ? baseRuntime : baseName
+        if let eff = effort?.trimmingCharacters(in: .whitespacesAndNewlines), !eff.isEmpty {
+            return "\(prefix) · \(model) (\(eff))"
+        }
+        return "\(prefix) · \(model)"
+    }
+
+    private static let reservedIDs: Set<String> = [
+        "claude", "claude-code", "codex", "opencode", "cursor", "cursor-agent",
+        "agent", "pi", "agy", "antigravity", "kimi", "shell", "coco",
+        "version", "doctor", "scan", "peers", "list", "recall", "search",
+        "show", "share", "export", "context", "describe", "diagnose", "run",
+        "runs", "send", "a2a", "plugin", "memory", "flex", "internal",
+        "control", "daemon", "gateway", "worker", "reclaim", "remote", "plan",
+        "cache", "shim", "skills", "remote-status", "remote-pair", "serve",
+        "tui", "login", "logout", "whoami", "handoff", "update", "models",
+        "runtime", "runtimes", "help",
+    ]
+
+    /// Generates a concise, valid, collision-free custom runtime short ID
+    /// of the form `<prefix>-<short-model-suffix>` (capped to 20 chars before dedup).
+    nonisolated static func suggestShortID(
+        baseRuntime: String,
+        model: String,
+        effort: String? = nil,
+        existingIDs: Set<String> = []
+    ) -> String {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else { return "" }
+
+        let prefix: String
+        switch baseRuntime.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pi": prefix = "pi"
+        case "antigravity", "agy": prefix = "agy"
+        case "opencode": prefix = "oc"
+        case "claude", "claude-code": prefix = "claude"
+        case "codex": prefix = "codex"
+        case "cursor", "cursor-agent", "agent": prefix = "cursor"
+        default:
+            let clean = collapseHyphens(baseRuntime.lowercased())
+            prefix = clean.isEmpty ? "rt" : clean
+        }
+
+        let afterSlash = trimmedModel.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? trimmedModel
+        let beforeColon = afterSlash.split(separator: ":", omittingEmptySubsequences: false).first.map(String.init) ?? afterSlash
+        let lowered = stripTrailingDateStamp(beforeColon.lowercased())
+
+        let noise: Set<String> = ["latest", "preview", "instruct", "chat", "exp", "it"]
+        let genericTiers: Set<String> = ["flash", "pro", "mini", "max", "lite", "turbo", "fast"]
+
+        var tokens = lowered
+            .split(whereSeparator: { $0 == "-" || $0 == "_" })
+            .map { normalizeModelToken(String($0)) }
+            .filter { !$0.isEmpty && !noise.contains($0) }
+
+        if tokens.count > 1 {
+            if prefix == "claude" && tokens[0] == "claude" {
+                tokens.removeFirst()
+            } else if prefix == "agy" && tokens[0] == "gemini" {
+                tokens.removeFirst()
+            }
+        }
+
+        guard let last = tokens.last else { return "" }
+
+        let isDigits: (String) -> Bool = { s in
+            !s.isEmpty && s.utf8.allSatisfy { $0 >= 48 && $0 <= 57 }
+        }
+        let isAlpha: (String) -> Bool = { s in
+            !s.isEmpty && s.utf8.contains { $0 >= 97 && $0 <= 122 }
+        }
+
+        let rawSuffix: String
+        if last.count >= 2 && isAlpha(last) && !isDigits(last) {
+            if genericTiers.contains(last) {
+                let prev = tokens.dropLast().reversed().first(where: isAlpha)
+                rawSuffix = prev.map { "\($0)-\(last)" } ?? last
+            } else {
+                rawSuffix = last
+            }
+        } else if isDigits(last) && last.count >= 4 {
+            rawSuffix = last
+        } else {
+            let splitIdx = tokens.lastIndex(where: { isAlpha($0) && !isDigits($0) }).map { $0 + 1 } ?? 0
+            let compactDigits = tokens[splitIdx...].joined()
+            if splitIdx > 0 {
+                let prevAlpha = tokens[splitIdx - 1]
+                rawSuffix = compactDigits.isEmpty ? prevAlpha : "\(prevAlpha)\(compactDigits)"
+            } else {
+                rawSuffix = compactDigits
+            }
+        }
+
+        let suffix = collapseHyphens(rawSuffix)
+        guard !suffix.isEmpty else { return "" }
+
+        let baseCandidate = truncateID("\(prefix)-\(suffix)", maxLength: 20)
+        guard !baseCandidate.isEmpty else { return "" }
+
+        var taken = Set(existingIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+        taken.formUnion(reservedIDs)
+
+        if !taken.contains(baseCandidate) {
+            return baseCandidate
+        }
+
+        if let eff = effort?.trimmingCharacters(in: .whitespacesAndNewlines), !eff.isEmpty {
+            let effClean = collapseHyphens(eff.lowercased())
+            if !effClean.isEmpty {
+                let maxPrefix = max(0, 32 - effClean.count - 1)
+                let stem = truncateID(baseCandidate, maxLength: maxPrefix)
+                let withEffort = "\(stem)-\(effClean)"
+                if !taken.contains(withEffort) {
+                    return withEffort
+                }
+            }
+        }
+
+        for n in 2...999 {
+            let tag = "-\(n)"
+            let maxPrefix = max(0, 32 - tag.count)
+            let stem = truncateID(baseCandidate, maxLength: maxPrefix)
+            let candidate = "\(stem)\(tag)"
+            if !taken.contains(candidate) {
+                return candidate
+            }
+        }
+        return baseCandidate
+    }
+
+    private nonisolated static func stripTrailingDateStamp(_ s: String) -> String {
+        let bytes = Array(s.utf8)
+        guard bytes.count > 9 else { return s }
+        let sep = bytes[bytes.count - 9]
+        let tail = bytes[(bytes.count - 8)...]
+        if (sep == 45 || sep == 95)
+            && tail.first == 50 && tail.dropFirst().first == 48
+            && tail.allSatisfy({ $0 >= 48 && $0 <= 57 })
+        {
+            return String(decoding: bytes[..<(bytes.count - 9)], as: UTF8.self)
+        }
+        return s
+    }
+
+    private nonisolated static func normalizeModelToken(_ tok: String) -> String {
+        let lower = tok.lowercased()
+        if lower == "deepseek" { return "ds" }
+        let hasLeadingVDigit = lower.hasPrefix("v") && lower.count > 1 && {
+            let second = lower.utf8[lower.utf8.index(after: lower.utf8.startIndex)]
+            return second >= 48 && second <= 57
+        }()
+        let maybeVer = hasLeadingVDigit ? String(lower.dropFirst()) : lower
+        if maybeVer.contains(".") && maybeVer.utf8.allSatisfy({ ($0 >= 48 && $0 <= 57) || $0 == 46 }) {
+            return maybeVer.replacingOccurrences(of: ".", with: "")
+        }
+        if hasLeadingVDigit && maybeVer.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) {
+            return maybeVer
+        }
+        return String(lower.filter { ch in
+            guard let ascii = ch.asciiValue else { return false }
+            return (ascii >= 97 && ascii <= 122) || (ascii >= 48 && ascii <= 57)
+        })
+    }
+
+    private nonisolated static func collapseHyphens(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.count)
+        var prevDash = false
+        for ch in s.lowercased() {
+            if let ascii = ch.asciiValue, (ascii >= 97 && ascii <= 122) || (ascii >= 48 && ascii <= 57) {
+                prevDash = false
+                out.append(ch)
+            } else if !prevDash && !out.isEmpty {
+                prevDash = true
+                out.append("-")
+            }
+        }
+        while out.hasSuffix("-") { out.removeLast() }
+        return out
+    }
+
+    private nonisolated static func truncateID(_ s: String, maxLength: Int) -> String {
+        var out = s.count <= maxLength ? s : String(s.prefix(maxLength))
+        while out.hasPrefix("-") { out.removeFirst() }
+        while out.hasSuffix("-") { out.removeLast() }
+        return out
+    }
+}
+
+nonisolated struct CustomRuntimeListResponse: Codable, Sendable {
+    var customRuntimes: [CustomRuntimeItem]
+    var baseRuntimes: [RuntimeEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case customRuntimes = "custom_runtimes"
+        case baseRuntimes = "base_runtimes"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        customRuntimes = (try? c.decodeIfPresent([CustomRuntimeItem].self, forKey: .customRuntimes)) ?? []
+        baseRuntimes = (try? c.decodeIfPresent([RuntimeEntry].self, forKey: .baseRuntimes)) ?? []
+    }
+}
+
+nonisolated struct CustomRuntimeMutationResponse: Codable, Sendable {
+    var customRuntimes: [CustomRuntimeItem]
+
+    enum CodingKeys: String, CodingKey {
+        case customRuntimes = "custom_runtimes"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        customRuntimes = (try? c.decodeIfPresent([CustomRuntimeItem].self, forKey: .customRuntimes)) ?? []
+    }
+}
+
+nonisolated struct RuntimeModelChoice: Codable, Identifiable, Sendable, Equatable {
+    let id: String
+    let label: String
+    let efforts: [String]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? id
+        efforts = (try? c.decodeIfPresent([String].self, forKey: .efforts)) ?? []
+    }
+}
+
+nonisolated struct RuntimeModelsResponse: Codable, Sendable {
+    let runtime: String
+    let models: [RuntimeModelChoice]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        runtime = (try? c.decodeIfPresent(String.self, forKey: .runtime)) ?? ""
+        models = (try? c.decodeIfPresent([RuntimeModelChoice].self, forKey: .models)) ?? []
+    }
+}
+
 nonisolated struct CocoSettingsResponse: Codable, Sendable, Equatable {
     let enabled: Bool
 }

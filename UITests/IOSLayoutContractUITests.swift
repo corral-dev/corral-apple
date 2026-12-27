@@ -500,4 +500,235 @@ nonisolated final class IOSLayoutContractUITests: XCTestCase {
 
         attachScreenshot(app, name: "coco-chat-layout")
     }
+
+    @MainActor func testNewSessionSheetRendersGroupedCardsWithinWindowBounds() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CorralInspectNewSessionLayout",
+            "-CorralInspectLight",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        defer { app.terminate() }
+
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 8), "New Session fixture window missing")
+        let windowFrame = window.frame
+
+        let startBtn = app.buttons["new_session.start"].firstMatch
+        XCTAssertTrue(startBtn.waitForExistence(timeout: 8), "New Session Start button missing")
+        XCTAssertTrue(startBtn.isEnabled, "New Session Start button must be enabled when seeded")
+
+        let closeBtn = app.buttons["new_session.close"].firstMatch
+        XCTAssertTrue(closeBtn.waitForExistence(timeout: 5), "New Session Close button missing")
+
+        let claudeBtn = app.buttons["Claude"].firstMatch
+        XCTAssertTrue(claudeBtn.waitForExistence(timeout: 5), "Claude runtime chip missing")
+        let corralBtn = app.buttons["Corral"].firstMatch
+        XCTAssertTrue(corralBtn.waitForExistence(timeout: 5), "Corral project chip missing")
+
+        for btn in [claudeBtn, corralBtn] {
+            let f = btn.frame
+            XCTAssertGreaterThanOrEqual(f.minX, 12, "Chip clipped past leading margin: \(f)")
+            XCTAssertLessThanOrEqual(f.maxX, windowFrame.width - 12, "Chip clipped past trailing margin: \(f)")
+            XCTAssertGreaterThanOrEqual(f.height, 40, "Chip touch height below compact touch target: \(f)")
+        }
+
+        // Quick Start must sit below Project rather than displacing choices above it.
+        XCTAssertLessThan(
+            claudeBtn.frame.maxY, corralBtn.frame.minY,
+            "Assistant choices must appear above Project choices"
+        )
+
+        attachScreenshot(app, name: "new-session-sheet-light")
+    }
+
+    @MainActor func testHostSettingsAndWelcomeDisplayAppVersionAndBuild() throws {
+        // 1. Host Settings screen must expose a copyable Version (Build) row in its About section.
+        let settingsApp = XCUIApplication()
+        settingsApp.launchArguments = [
+            "-CorralInspectHostSettings",
+            "-CorralInspectLight",
+            "-AppleLanguages", "(en)",
+        ]
+        settingsApp.launch()
+        let settingsWindow = settingsApp.windows.firstMatch
+        XCTAssertTrue(settingsWindow.waitForExistence(timeout: 8), "Host Settings window missing")
+
+        let versionRow = settingsApp.buttons["settings.app_version"].firstMatch
+        for _ in 0..<3 where !versionRow.isHittable {
+            settingsApp.swipeUp()
+        }
+        XCTAssertTrue(versionRow.waitForExistence(timeout: 5), "Host Settings version row missing")
+        XCTAssertTrue(versionRow.isHittable, "Host Settings version row must be hittable after scrolling")
+        let label = versionRow.label
+        XCTAssertTrue(
+            label.contains("(") && label.contains(")"),
+            "Host Settings version row must show marketing version and build number, got: \(label)"
+        )
+        attachScreenshot(settingsApp, name: "host-settings-version-light")
+        settingsApp.terminate()
+
+        // 2. Unpaired Machines screen must also display the version footer.
+        let welcomeApp = XCUIApplication()
+        welcomeApp.launchArguments = [
+            "-CorralInspectEmptyWelcome",
+            "-CorralInspectLight",
+            "-AppleLanguages", "(en)",
+        ]
+        welcomeApp.launch()
+        defer { welcomeApp.terminate() }
+
+        let welcomeVersion = welcomeApp.buttons["hosts.app_version"].firstMatch
+        for _ in 0..<2 where !welcomeVersion.isHittable {
+            welcomeApp.swipeUp()
+        }
+        XCTAssertTrue(welcomeVersion.waitForExistence(timeout: 5), "Welcome screen version footer missing")
+        let welcomeLabel = welcomeVersion.label
+        XCTAssertTrue(
+            welcomeLabel.contains("Corral") && welcomeLabel.contains("(") && welcomeLabel.contains(")"),
+            "Welcome footer must include app name, version, and build number, got: \(welcomeLabel)"
+        )
+        attachScreenshot(welcomeApp, name: "welcome-version-light")
+    }
+
+    @MainActor func testDateGroupsRenderWeekdaySectionsWithoutWaitingAndExpandWeekday() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CorralInspectSessionDateGroups",
+            "-CorralInspectLight",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        defer { app.terminate() }
+
+        let list = app.collectionViews["inspection.session_date_groups"].firstMatch
+        let listExists = list.waitForExistence(timeout: 8) || app.collectionViews.firstMatch.waitForExistence(timeout: 4)
+        XCTAssertTrue(listExists, "Date groups fixture list missing")
+        let scrollTarget = list.exists ? list : app.collectionViews.firstMatch
+
+        let probe = app.staticTexts["inspection.date_groups.projection"].firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 8), "Date groups projection probe missing")
+        let raw = try XCTUnwrap(probe.value as? String, "Missing projection value")
+        let parts = raw.components(separatedBy: ";").map { $0.components(separatedBy: "|") }
+        XCTAssertEqual(
+            parts.map { $0.first ?? "" },
+            ["pinned", "today", "yesterday", "weekday-2", "weekday-1", "weekday-7", "weekday-6", "weekday-5", "earlier"],
+            "Standard date groups must render pinned first, then Today, Yesterday, weekdays 2...6 newest first, and Earlier"
+        )
+        XCTAssertFalse(parts.contains { $0.first == "waiting" }, "Waiting must not be a section")
+        for part in parts {
+            XCTAssertEqual(part.count, 3, "Malformed projected section entry: \(part)")
+            XCTAssertFalse(part[1].isEmpty, "Empty section title for \(part[0])")
+            XCTAssertEqual(part[2], "1", "Unexpected count for \(part[0])")
+        }
+        let weekdayEntries = Array(parts.dropFirst(3).prefix(5))
+        XCTAssertEqual(Set(weekdayEntries.map { $0[1] }).count, 5, "Weekday headers must use distinct localized names")
+        for entry in weekdayEntries {
+            XCTAssertNotEqual(entry[1], entry[0], "Weekday header must not fall back to its raw id")
+        }
+
+        func header(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any)["session.section.header.\(id)"].firstMatch
+        }
+        for (index, id) in ["pinned", "today", "yesterday"].enumerated() {
+            let element = header(id)
+            XCTAssertTrue(element.waitForExistence(timeout: 5), "Missing visible header: \(id)")
+            XCTAssertTrue(element.isHittable, "Header not hittable: \(id)")
+            XCTAssertEqual(element.label, parts[index][1], "Header label mismatch for \(id)")
+        }
+        XCTAssertTrue(
+            app.descendants(matching: .any)["inspection.date_group.row.claude:pinned-waiting"].firstMatch.waitForExistence(timeout: 5),
+            "Pinned waiting row missing from expanded Pinned section"
+        )
+        XCTAssertTrue(
+            app.descendants(matching: .any)["inspection.date_group.row.claude:today-waiting"].firstMatch.waitForExistence(timeout: 5),
+            "Waiting today row missing from expanded Today section"
+        )
+        XCTAssertFalse(header("waiting").exists, "Separate waiting section must not render")
+        XCTAssertFalse(app.staticTexts["Waiting for you"].exists, "Waiting section title must not appear")
+
+        let weekdayHeader = header("weekday-2")
+        for _ in 0..<4 where !weekdayHeader.isHittable {
+            scrollTarget.swipeUp()
+        }
+        XCTAssertTrue(weekdayHeader.waitForExistence(timeout: 5), "Missing weekday-2 header")
+        XCTAssertTrue(weekdayHeader.isHittable, "weekday-2 header not visible")
+        XCTAssertEqual(weekdayHeader.label, weekdayEntries.first?[1], "Weekday header label mismatch")
+        let weekdayRow = app.descendants(matching: .any)["inspection.date_group.row.claude:day-2"].firstMatch
+        XCTAssertFalse(weekdayRow.exists, "Weekday sections must start collapsed")
+        weekdayHeader.tap()
+        XCTAssertTrue(weekdayRow.waitForExistence(timeout: 5), "Expanding weekday-2 must reveal its session row")
+        attachScreenshot(app, name: "session-date-groups-expanded-weekday")
+
+        for id in ["weekday-1", "weekday-7", "weekday-6", "weekday-5", "earlier"] {
+            let element = header(id)
+            for _ in 0..<5 where !element.exists {
+                scrollTarget.swipeUp()
+            }
+            XCTAssertTrue(element.waitForExistence(timeout: 3), "Missing visible header: \(id)")
+        }
+        XCTAssertFalse(header("waiting").exists, "Separate waiting section must not render after scrolling")
+    }
+
+    @MainActor func testSessionListRowsOpenOnTapInProductionListView() throws {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-CorralInspectSessionListTap",
+            "-CorralInspectLight",
+            "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+        defer { app.terminate() }
+
+        let alpha = app.staticTexts["Tap Alpha Session"].firstMatch
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), "Tap Alpha Session row missing")
+        XCTAssertTrue(alpha.isHittable, "Tap Alpha Session row not hittable")
+        alpha.tap()
+
+        let selectedKey = app.staticTexts["inspection.tap.selected_key"].firstMatch
+        XCTAssertTrue(
+            selectedKey.waitForExistence(timeout: 5),
+            "Tapping a session row must open the detail view (regression guard for List simultaneousGesture TapGesture)"
+        )
+        XCTAssertEqual(selectedKey.label, "claude:tap-alpha", "Selected key must match tapped Alpha row")
+        attachScreenshot(app, name: "session-list-tap-opened-alpha")
+
+        let layoutMode = app.staticTexts["inspection.tap.layout_mode"].firstMatch
+        let isRegular = layoutMode.exists && layoutMode.label == "regular"
+        if isRegular {
+            // Regular width (iPad): switch to Beta, then re-tap already-selected Beta to verify acknowledgeRead.
+            let beta = app.staticTexts["Tap Beta Session"].firstMatch
+            XCTAssertTrue(beta.waitForExistence(timeout: 5), "Tap Beta Session row missing")
+            beta.tap()
+            let predicate = NSPredicate(format: "label == %@", "codex:tap-beta")
+            let betaExpectation = expectation(for: predicate, evaluatedWith: selectedKey)
+            XCTAssertEqual(XCTWaiter.wait(for: [betaExpectation], timeout: 5), .completed, "Tapping Beta must switch selection")
+
+            let markUnread = app.buttons["inspection.tap.mark_unread"].firstMatch
+            XCTAssertTrue(markUnread.waitForExistence(timeout: 5), "Mark Selected Unread button missing")
+            markUnread.tap()
+            beta.tap()
+            let metrics = app.staticTexts["inspection.tap.metrics"].firstMatch
+            let ackPredicate = NSPredicate(format: "label CONTAINS %@", "acks=1,lastAck=codex:tap-beta")
+            let ackExpectation = expectation(for: ackPredicate, evaluatedWith: metrics)
+            XCTAssertEqual(
+                XCTWaiter.wait(for: [ackExpectation], timeout: 5),
+                .completed,
+                "Re-tapping already-selected iPad row must fire acknowledgeRead (got \(metrics.label))"
+            )
+            attachScreenshot(app, name: "session-list-tap-ipad-retap")
+        } else {
+            // Compact width (iPhone): go back to list and tap Beta to verify consecutive opens work.
+            let backButton = app.navigationBars.buttons.element(boundBy: 0)
+            XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Back button missing in compact detail view")
+            backButton.tap()
+
+            let beta = app.staticTexts["Tap Beta Session"].firstMatch
+            XCTAssertTrue(beta.waitForExistence(timeout: 5), "Tap Beta Session row missing after back navigation")
+            beta.tap()
+            XCTAssertTrue(selectedKey.waitForExistence(timeout: 5), "Tapping Beta row must open detail view")
+            XCTAssertEqual(selectedKey.label, "codex:tap-beta", "Selected key must match tapped Beta row")
+        }
+    }
 }

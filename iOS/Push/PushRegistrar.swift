@@ -253,6 +253,26 @@ final class PushRegistrar: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Deep-link navigation entry point: reuses the notification-open pipeline
+    /// (cold launch, host switch, cache hit or `session.get` fallback) with
+    /// optional view hints. Strictly read-only navigation; never sends input.
+    func openDeepLink(
+        hostID: String,
+        sessionKey: String,
+        preferredView: CorralDeepLink.ViewMode? = nil,
+        openInSplit: Bool = false
+    ) {
+        pendingOpen.store(
+            hostID: hostID,
+            sessionKey: sessionKey,
+            preferredView: preferredView,
+            openInSplit: openInSplit
+        )
+        NotificationTapTrace.log("deepLink.open ticket=\(pendingOpen.ticket) host=\(hostID.prefix(8)) key=\(sessionKey.prefix(16))")
+        NotificationCenter.default.post(name: .corralPendingNotificationOpen, object: nil)
+        kickPendingHostConnection()
+    }
+
     /// Navigation-only tap: record the pending request, signal the navigation path,
     /// and kick the connection without awaiting it; the completion handler fires
     /// immediately via the caller's defer. Never emits input.

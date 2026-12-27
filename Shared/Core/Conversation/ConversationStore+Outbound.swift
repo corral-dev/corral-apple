@@ -190,9 +190,7 @@ extension ConversationStore {
         catchUpTask?.cancel()
         catchUpTask = nil
         catchUpRequested = false
-        snapshotRetryTask?.cancel()
-        snapshotRetryTask = nil
-        snapshotRetryAttempt = 0
+        watchDriver.cancel()
         lifecycleRevision &+= 1
         let revision = lifecycleRevision
         hasStopped = false
@@ -228,13 +226,15 @@ extension ConversationStore {
         // Install the local subscriber synchronously before sending the watch.
         ensureEventSubscription(client)
         registerReadyHandler(client)
+        async let pendingRead: Void = flushPendingMarkRead()
         await pullSnapshot(client, resumeCursor: shouldResumeWarmTail)
+        await pendingRead
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
         await flushPendingModelSwitchIfNeeded()
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
         await reconcilePendingCommands(client)
         guard lifecycleRevision == revision, !hasStopped, !Task.isCancelled else { return }
-        if isLoading && snapshotRetryTask == nil {
+        if isLoading && !watchDriver.hasScheduledRetry {
             isLoading = false
         }
         persistTail()
@@ -274,9 +274,7 @@ extension ConversationStore {
         catchUpTask?.cancel()
         catchUpTask = nil
         catchUpRequested = false
-        snapshotRetryTask?.cancel()
-        snapshotRetryTask = nil
-        snapshotRetryAttempt = 0
+        watchDriver.cancel()
         eventTask?.cancel()
         eventTask = nil
         eventDelivery = nil
@@ -411,10 +409,7 @@ extension ConversationStore {
     }
 
     func deliverText(_ text: String, submit: Bool, commandID: String?) async throws {
-        await flushPendingModelSwitchIfNeeded()
-        if let switchTask = pendingModelSwitchTask {
-            await switchTask.value
-        }
+        await ensurePendingModelSwitchSettled()
         guard let client else {
             throw RemoteClient.ConnectionError.notConnected
         }
@@ -522,6 +517,7 @@ extension ConversationStore {
     }
 
     func deliverImage(base64: String, commandID: String?) async throws {
+        await ensurePendingModelSwitchSettled()
         guard let client else {
             throw RemoteClient.ConnectionError.notConnected
         }
@@ -549,6 +545,7 @@ extension ConversationStore {
     }
 
     func deliverFile(filename: String, data: Data, commandID: String?) async throws {
+        await ensurePendingModelSwitchSettled()
         guard let client else {
             throw RemoteClient.ConnectionError.notConnected
         }
@@ -614,7 +611,43 @@ extension ConversationStore {
     }
 
     func markRead() async {
-        _ = try? await client?.call(WireProtocol.mSessionMarkRead, params: ["key": sessionKey])
+        markReadRequestedGeneration &+= 1
+        await flushPendingMarkRead()
+    }
+
+    func flushPendingMarkRead() async {
+        guard !hasStopped, !markReadInFlight else { return }
+        while !hasStopped, markReadConfirmedGeneration < markReadRequestedGeneration {
+            let targetGeneration = markReadRequestedGeneration
+            #if DEBUG
+            let testHook = markReadRequestForTesting
+            #else
+            let testHook: (@MainActor (String) async throws -> Void)? = nil
+            #endif
+            if testHook == nil {
+                guard let client, client.state == .ready else { return }
+            }
+            let key = sessionKey
+            markReadInFlight = true
+            do {
+                if let testHook {
+                    try await testHook(key)
+                } else if let client {
+                    _ = try await client.call(WireProtocol.mSessionMarkRead, params: ["key": key])
+                } else {
+                    markReadInFlight = false
+                    return
+                }
+                markReadInFlight = false
+                guard !hasStopped else { return }
+                if key == sessionKey, markReadConfirmedGeneration < targetGeneration {
+                    markReadConfirmedGeneration = targetGeneration
+                }
+            } catch {
+                markReadInFlight = false
+                return
+            }
+        }
     }
 
     func retry() async {

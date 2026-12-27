@@ -434,6 +434,23 @@ final class SessionListFilteringTests: XCTestCase {
         XCTAssertTrue(none.isEmpty)
     }
 
+    func testApplyToSectionsPreservesWeekdayBucketsAndDropsEmpty() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 12))!
+        let store = SessionListStore(now: { now }, calendar: { calendar })
+        let twoDays = calendar.date(byAdding: .day, value: -2, to: now)!.timeIntervalSince1970
+        let fourDays = calendar.date(byAdding: .day, value: -4, to: now)!.timeIntervalSince1970
+        store.updateSessions([
+            summary(key: "claude:a", runtime: "claude", cwd: "/tmp/P", mtime: twoDays),
+            summary(key: "codex:b", runtime: "codex", cwd: "/tmp/P", mtime: fourDays),
+        ])
+        XCTAssertEqual(store.sections.map(\.id), ["weekday-2", "weekday-7"])
+        let filtered = SessionListFiltering.apply(to: store.sections, runtimes: [.codex], projects: [])
+        XCTAssertEqual(filtered.map(\.id), ["weekday-7"])
+        XCTAssertEqual(filtered.flatMap(\.sessions).map(\.key), ["codex:b"])
+    }
+
     func testDormantIdentitiesExcludedThroughProductionPath() {
         let sessions = [
             summary(key: "kimi:kept", title: "旧", runtime: "kimi"),

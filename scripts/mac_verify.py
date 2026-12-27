@@ -279,6 +279,39 @@ def run_script_scenario(name: str, spec: dict, timeout: float | None) -> dict:
     }
 
 
+
+def _check_runtime_log_exceptions(pids: set[int], start_wall: str, errors: list[str]) -> None:
+    """Fail verification if the spawned Corral process threw AppKit exceptions or SwiftUI frame-storm faults."""
+    if not pids:
+        return
+    pid_clause = " OR ".join(f"processID == {pid}" for pid in sorted(pids))
+    predicate = f'({pid_clause}) AND (messageType >= 16)'
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/log", "show", "--predicate", predicate, "--start", start_wall, "--style", "compact"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception:
+        return
+    if proc.returncode != 0:
+        return
+    counts = {
+        "NSInternalInconsistencyException": 0,
+        "NSEvent.m:": 0,
+        "SOME_OTHER_THREAD_SWALLOWED_AT_LEAST_ONE_EXCEPTION": 0,
+        "action tried to update multiple times per frame": 0,
+    }
+    for line in proc.stdout.splitlines():
+        for key in counts:
+            if key in line:
+                counts[key] += 1
+    for key, cnt in counts.items():
+        if cnt > 0:
+            errors.append(f"runtime-log: {key} occurred {cnt} time(s) during scenario")
+
+
 def run_scenario(name: str, app_path: Path, timeout: float | None, keep_running: bool, dark: bool) -> dict:
     spec = SCENARIOS[name]
     if "script" in spec:
@@ -310,6 +343,7 @@ def run_scenario(name: str, app_path: Path, timeout: float | None, keep_running:
         env[spec["env_report"]] = str(report_path)
 
     before_pids = find_pids_for_binary(str(binary))
+    start_wall = time.strftime("%Y-%m-%d %H:%M:%S")
     started = time.monotonic()
 
     # Launch in background without stealing foreground focus (`open -n -g`).
@@ -371,6 +405,7 @@ def run_scenario(name: str, app_path: Path, timeout: float | None, keep_running:
 
     app_mtime = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(binary.stat().st_mtime))
     errors, pngs = spec["validator"](report_data, {"report_path": report_path})
+    _check_runtime_log_exceptions(spawned_pids, start_wall, errors)
     return {
         "ok": len(errors) == 0,
         "scenario": name,

@@ -42,12 +42,16 @@ nonisolated enum MarkdownCJKNormalizer: Sendable {
         options: AttributedString.MarkdownParsingOptions
     ) -> AttributedString {
         let math = MarkdownMathScanner.extract(from: source)
-        let (normalized, sentinel) = preprocess(math.text)
+        let (withBreaks, breakSentinel) = preprocessLineBreaks(math.text)
+        let (normalized, sentinel) = preprocess(withBreaks, excluding: breakSentinel)
         guard var parsed = try? AttributedString(markdown: normalized, options: options) else {
             return AttributedString(source)
         }
         if let sentinel {
             strip(sentinel, from: &parsed)
+        }
+        if let breakSentinel {
+            replace(breakSentinel, with: "\n", in: &parsed)
         }
         if !math.tokens.isEmpty {
             MarkdownMathScanner.restore(math.tokens, in: &parsed)
@@ -55,14 +59,65 @@ nonisolated enum MarkdownCJKNormalizer: Sendable {
         return parsed
     }
 
-    static func preprocess(_ source: String) -> (text: String, sentinel: Character?) {
+    /// Replaces inline HTML `<br>` / `<br/>` / `<br />` tags (case-insensitive)
+    /// outside fenced code blocks, inline code spans, backslash escapes, and link
+    /// destinations with an unused `Zs` space sentinel so Foundation's GFM table
+    /// parser keeps multi-line cells intact; `replace(_:with:in:)` restores `\n`
+    /// afterward while preserving each cell's `presentationIntent`.
+    static func preprocessLineBreaks(_ source: String) -> (text: String, sentinel: Character?) {
+        guard source.contains("<") else {
+            return (source, nil)
+        }
+        guard let sentinel = sentinelCandidates.first(where: { !source.contains($0) }),
+              let sentinelScalar = sentinel.unicodeScalars.first else {
+            return (source, nil)
+        }
+
+        var outputLines: [String] = []
+        var openFenceChar: Character?
+        var openFenceCount = 0
+        var replacedAny = false
+
+        for rawLine in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            if let fence = parseFenceLine(line) {
+                if openFenceChar == nil {
+                    if !(fence.char == "`" && fence.rest.contains("`")) {
+                        openFenceChar = fence.char
+                        openFenceCount = fence.count
+                    }
+                } else if fence.char == openFenceChar,
+                          fence.count >= openFenceCount,
+                          fence.rest.allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+                    openFenceChar = nil
+                    openFenceCount = 0
+                }
+                outputLines.append(line)
+                continue
+            }
+            if openFenceChar != nil || !line.contains("<") {
+                outputLines.append(line)
+                continue
+            }
+            let (rewritten, changed) = preprocessLineBreaksInLine(line, sentinel: sentinelScalar)
+            if changed { replacedAny = true }
+            outputLines.append(rewritten)
+        }
+
+        guard replacedAny else {
+            return (source, nil)
+        }
+        return (outputLines.joined(separator: "\n"), sentinel)
+    }
+
+    static func preprocess(_ source: String, excluding excludedSentinel: Character? = nil) -> (text: String, sentinel: Character?) {
         guard source.contains("*") || source.contains("~") else {
             return (source, nil)
         }
         guard source.unicodeScalars.contains(where: { isCJK($0) || isCJKPunctuation($0) }) else {
             return (source, nil)
         }
-        guard let sentinel = sentinelCandidates.first(where: { !source.contains($0) }),
+        guard let sentinel = sentinelCandidates.first(where: { $0 != excludedSentinel && !source.contains($0) }),
               let sentinelScalar = sentinel.unicodeScalars.first else {
             return (source, nil)
         }
@@ -123,6 +178,133 @@ nonisolated enum MarkdownCJKNormalizer: Sendable {
                 attributed.removeSubrange(prev..<idx)
             }
             idx = prev
+        }
+    }
+
+    static func replace(
+        _ sentinel: Character,
+        with replacement: String,
+        in attributed: inout AttributedString
+    ) {
+        var idx = attributed.endIndex
+        while idx > attributed.startIndex {
+            let prev = attributed.index(beforeCharacter: idx)
+            if attributed.characters[prev] == sentinel {
+                attributed.characters.replaceSubrange(prev..<idx, with: replacement)
+            }
+            idx = prev
+        }
+    }
+
+    private static func preprocessLineBreaksInLine(
+        _ line: String,
+        sentinel: UnicodeScalar
+    ) -> (String, Bool) {
+        let scalars = Array(line.unicodeScalars)
+        let count = scalars.count
+        var out: [UnicodeScalar] = []
+        out.reserveCapacity(count)
+        var changed = false
+        var i = 0
+
+        while i < count {
+            let s = scalars[i]
+
+            // Backslash escape of ASCII punctuation (including `\<br>`): keep verbatim.
+            if s == "\\", i + 1 < count, isASCIIPunctuation(scalars[i + 1]) {
+                out.append(s)
+                out.append(scalars[i + 1])
+                i += 2
+                continue
+            }
+
+            // Inline code span: keep contents inside matching backtick runs untouched.
+            if s == "`" {
+                var runEnd = i
+                while runEnd < count, scalars[runEnd] == "`" { runEnd += 1 }
+                let tickCount = runEnd - i
+                if let closeEnd = findMatchingBackticks(in: scalars, from: runEnd, count: tickCount) {
+                    out.append(contentsOf: scalars[i..<closeEnd])
+                    i = closeEnd
+                    continue
+                }
+                out.append(contentsOf: scalars[i..<runEnd])
+                i = runEnd
+                continue
+            }
+
+            // Link destination `](...)`: keep URLs untouched.
+            if s == "]", i + 1 < count, scalars[i + 1] == "(" {
+                if let closeParen = findLinkDestinationEnd(in: scalars, openParen: i + 1) {
+                    out.append(contentsOf: scalars[i...closeParen])
+                    i = closeParen + 1
+                    continue
+                }
+            }
+
+            // Inline HTML `<br>`, `<br/>`, `<br />` (case-insensitive).
+            if s == "<", let closeAngle = matchHTMLBreakTagEnd(in: scalars, from: i) {
+                trimTrailingHorizontalSpacesForBreak(&out)
+                out.append(sentinel)
+                changed = true
+                i = closeAngle + 1
+                while i < count, scalars[i] == " " || scalars[i] == "\t" {
+                    i += 1
+                }
+                continue
+            }
+
+            // Other autolink / raw HTML tag `<...>`: copy verbatim.
+            if s == "<", let closeAngle = findAngleTagOrAutolinkEnd(in: scalars, from: i) {
+                out.append(contentsOf: scalars[i...closeAngle])
+                i = closeAngle + 1
+                continue
+            }
+
+            out.append(s)
+            i += 1
+        }
+
+        guard changed else { return (line, false) }
+        var view = String.UnicodeScalarView()
+        view.reserveCapacity(out.count)
+        view.append(contentsOf: out)
+        return (String(view), true)
+    }
+
+    private static func matchHTMLBreakTagEnd(
+        in scalars: [UnicodeScalar],
+        from start: Int
+    ) -> Int? {
+        let n = scalars.count
+        guard start + 3 < n, scalars[start] == "<" else { return nil }
+        let b = scalars[start + 1]
+        let r = scalars[start + 2]
+        guard (b == "b" || b == "B"), (r == "r" || r == "R") else { return nil }
+        var j = start + 3
+        while j < n, scalars[j] == " " || scalars[j] == "\t" { j += 1 }
+        if j < n, scalars[j] == "/" {
+            j += 1
+            while j < n, scalars[j] == " " || scalars[j] == "\t" { j += 1 }
+        }
+        guard j < n, scalars[j] == ">" else { return nil }
+        return j
+    }
+
+    /// Trims ASCII spaces/tabs immediately preceding `<br>` unless they separate a
+    /// Markdown block/table marker (`|`, `-`, `+`, `*`, `>`, `#`, `.`) from content.
+    private static func trimTrailingHorizontalSpacesForBreak(_ out: inout [UnicodeScalar]) {
+        var trimIdx = out.count
+        while trimIdx > 0, out[trimIdx - 1] == " " || out[trimIdx - 1] == "\t" {
+            trimIdx -= 1
+        }
+        guard trimIdx < out.count, trimIdx > 0 else { return }
+        let preceding = out[trimIdx - 1]
+        switch preceding {
+        case "|", "-", "+", "*", ">", "#", ".":
+            return
+        default:
+            out.removeSubrange(trimIdx..<out.count)
         }
     }
 

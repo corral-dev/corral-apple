@@ -22,6 +22,7 @@ nonisolated final class ChatImageAttachment: NSTextAttachment, ChatSourceAttachm
     let naturalSize: CGSize
     let isPlaceholder: Bool
     let animatedData: Data?
+    private let displayScale: CGFloat
     private let openAction: @MainActor () -> Void
     #if os(macOS)
     private var contextMenuProvider: (@MainActor () -> NSMenu?)?
@@ -35,6 +36,7 @@ nonisolated final class ChatImageAttachment: NSTextAttachment, ChatSourceAttachm
         self.ref = ref
         self.alt = alt
         self.animatedData = animatedData
+        self.displayScale = max(displayScale, 1)
         self.openAction = open
         #if os(macOS)
         self.contextMenuProvider = nil
@@ -78,11 +80,78 @@ nonisolated final class ChatImageAttachment: NSTextAttachment, ChatSourceAttachm
     }
 
     #if canImport(UIKit)
+    /// Bounded cache of display-exact, premultiplied sRGB bitmaps sized to the
+    /// rendered `NSTextAttachment` bounds so TextKit 1 tile redraws (`ripc_DrawImage`)
+    /// perform a 1:1 blit instead of CPU Lanczos resampling and color conversion on
+    /// every scroll frame.
+    private nonisolated(unsafe) static let scaledCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 64
+        return cache
+    }()
+
+    static func purgeScaledCache() {
+        scaledCache.removeAllObjects()
+    }
+
+    override func image(
+        forBounds imageBounds: CGRect,
+        textContainer: NSTextContainer?,
+        characterIndex charIndex: Int
+    ) -> UIImage? {
+        guard !isPlaceholder,
+              let source = self.image,
+              imageBounds.width >= 1,
+              imageBounds.height >= 1 else {
+            return self.image
+        }
+        let targetWidth = max(1, imageBounds.width.rounded())
+        let targetHeight = max(1, imageBounds.height.rounded())
+        let scale = displayScale
+        let targetPxW = Int((targetWidth * scale).rounded())
+        let targetPxH = Int((targetHeight * scale).rounded())
+        if let cg = source.cgImage,
+           abs(cg.width - targetPxW) <= 4,
+           abs(cg.height - targetPxH) <= 4,
+           abs(source.scale - scale) < 0.01 {
+            return source
+        }
+        let key = "\(ObjectIdentifier(source).hashValue)|\(targetPxW)x\(targetPxH)@\(Int((scale * 10).rounded()))" as NSString
+        if let cached = Self.scaledCache.object(forKey: key) {
+            return cached
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = !Self.imageHasAlpha(source)
+        format.preferredRange = .standard
+        let renderSize = CGSize(width: targetWidth, height: targetHeight)
+        let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
+        let rendered = renderer.image { _ in
+            source.draw(in: CGRect(origin: .zero, size: renderSize))
+        }
+        let cost = max(1, targetPxW * targetPxH * 4)
+        Self.scaledCache.setObject(rendered, forKey: key, cost: cost)
+        return rendered
+    }
+
+    private static func imageHasAlpha(_ image: UIImage) -> Bool {
+        guard let alphaInfo = image.cgImage?.alphaInfo else { return true }
+        switch alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return false
+        default:
+            return true
+        }
+    }
+
     override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                                    textContainer: NSTextContainer?, proposedLineFragment: CGRect,
                                    position: CGPoint) -> CGRect {
         Self.bounds(for: naturalSize, available: max(1, proposedLineFragment.width))
     }
+    #else
+    static func purgeScaledCache() {}
     #endif
 
     private static func bounds(for natural: CGSize, available: CGFloat) -> CGRect {

@@ -27,6 +27,7 @@ struct CorralQuotasContentView: View {
                 description: Text("quotas.unsupported.body")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.pageCanvas)
         case .subswapNotInstalled:
             ContentUnavailableView {
                 Label("quotas.not_installed.title", systemImage: "gauge.with.dots.needle.0percent")
@@ -49,6 +50,7 @@ struct CorralQuotasContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.pageCanvas)
         case .empty:
             ContentUnavailableView(
                 "quotas.empty.title",
@@ -56,6 +58,7 @@ struct CorralQuotasContentView: View {
                 description: Text("quotas.empty.body")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.pageCanvas)
         case let .failed(message):
             ContentUnavailableView {
                 Label("quotas.error.title", systemImage: "exclamationmark.triangle")
@@ -68,6 +71,7 @@ struct CorralQuotasContentView: View {
                 .buttonStyle(.borderedProminent)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.pageCanvas)
         case let .ready(snapshot):
             ScrollView {
                 SubswapQuotaGrid(snapshot: snapshot, ringSize: ringSize, interaction: .readOnly)

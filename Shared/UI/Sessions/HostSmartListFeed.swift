@@ -1,9 +1,17 @@
 import Foundation
 import Observation
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 @Observable
 final class HostSmartListFeed {
+    static let defaultRecheckInterval: Duration = .seconds(60)
+    static let defaultLifecycleDebounceInterval: TimeInterval = 2.0
+
     let host: HostInfo
     private(set) var snapshot: SmartListSnapshot?
     private(set) var isRefreshing = false
@@ -11,38 +19,66 @@ final class HostSmartListFeed {
 
     @ObservationIgnored private weak var appModel: AppModel?
     @ObservationIgnored private var watchClient: RemoteClient?
+    @ObservationIgnored private var readyHandlerID: UUID?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var initialWatchTask: Task<Void, Never>?
+    @ObservationIgnored private let watchDriver: DurableWatchDriver
+    @ObservationIgnored private var recheckTask: Task<Void, Never>?
     @ObservationIgnored private var unwatchTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var lifecycleObservers: [(NotificationCenter, NSObjectProtocol)] = []
     @ObservationIgnored private var requestRevision = 0
+    @ObservationIgnored private var lastLifecycleRewatchAt: Date?
     @ObservationIgnored private let watchRetryDelays: [Duration]
+    @ObservationIgnored private let recheckInterval: Duration
+    @ObservationIgnored private let lifecycleDebounceInterval: TimeInterval
+    @ObservationIgnored private let cacheDirectoryOverride: URL?
+    @ObservationIgnored private let watchRPC: (RemoteClient) async throws -> SmartListSnapshot
+    @ObservationIgnored private let unwatchRPC: (RemoteClient) async throws -> Void
 
     init(
         host: HostInfo,
-        watchRetryDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(10), .seconds(20)]
+        watchRetryDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(10), .seconds(20)],
+        recheckInterval: Duration = HostSmartListFeed.defaultRecheckInterval,
+        lifecycleDebounceInterval: TimeInterval = HostSmartListFeed.defaultLifecycleDebounceInterval,
+        cacheDirectoryOverride: URL? = nil,
+        watchRPC: @escaping (RemoteClient) async throws -> SmartListSnapshot = { try await $0.smartlistWatch() },
+        unwatchRPC: @escaping (RemoteClient) async throws -> Void = { try await $0.smartlistUnwatch() }
     ) {
         self.host = host
         self.watchRetryDelays = watchRetryDelays
-        self.snapshot = Self.loadCachedSnapshot(hostID: host.hostID)
+        self.watchDriver = DurableWatchDriver(
+            maxRetries: watchRetryDelays.count,
+            delayForAttempt: { attempt in
+                guard !watchRetryDelays.isEmpty else { return .zero }
+                return watchRetryDelays[min(attempt, watchRetryDelays.count - 1)]
+            }
+        )
+        self.recheckInterval = recheckInterval
+        self.lifecycleDebounceInterval = lifecycleDebounceInterval
+        self.cacheDirectoryOverride = cacheDirectoryOverride
+        self.watchRPC = watchRPC
+        self.unwatchRPC = unwatchRPC
+        self.snapshot = Self.loadCachedSnapshot(hostID: host.hostID, baseDirectory: cacheDirectoryOverride)
     }
 
-    private static func cacheURL(hostID: String) -> URL {
+    private static func cacheURL(hostID: String, baseDirectory: URL? = nil) -> URL {
         let safeID = hostID.map { ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")) ? $0 : "_" }
-        return AppStorageLocation.cachesDirectory
+        let root = baseDirectory ?? AppStorageLocation.cachesDirectory
+        return root
             .appendingPathComponent("smartlist", isDirectory: true)
             .appendingPathComponent("snapshot-\(String(safeID)).json", isDirectory: false)
     }
 
-    private static func loadCachedSnapshot(hostID: String) -> SmartListSnapshot? {
-        let url = cacheURL(hostID: hostID)
+    private static func loadCachedSnapshot(hostID: String, baseDirectory: URL? = nil) -> SmartListSnapshot? {
+        let url = cacheURL(hostID: hostID, baseDirectory: baseDirectory)
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(SmartListSnapshot.self, from: data)
     }
 
     private func applySnapshot(_ snap: SmartListSnapshot) {
         snapshot = snap
-        let url = Self.cacheURL(hostID: host.hostID)
+        let url = Self.cacheURL(hostID: host.hostID, baseDirectory: cacheDirectoryOverride)
         Task.detached(priority: .utility) {
             guard let data = try? JSONEncoder().encode(snap) else { return }
             let dir = url.deletingLastPathComponent()
@@ -73,6 +109,12 @@ final class HostSmartListFeed {
         guard !Task.isCancelled, isActive, self.appModel?.client === client else { return }
 
         startWatching(client: client, appModel: appModel)
+        startLifecycleObservers()
+        startRecheckLoop(client: client, appModel: appModel)
+        await runInitialWatch(client: client, appModel: appModel)
+    }
+
+    private func runInitialWatch(client: RemoteClient, appModel: AppModel) async {
         let initTask = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.initialWatch(client: client, appModel: appModel)
@@ -80,6 +122,17 @@ final class HostSmartListFeed {
         initialWatchTask?.cancel()
         initialWatchTask = initTask
         await initTask.value
+    }
+
+    private func triggerRewatch(client: RemoteClient, appModel: AppModel) {
+        guard isActive,
+              watchClient === client,
+              self.appModel?.client === client,
+              self.appModel?.connectedHostID == host.hostID else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runInitialWatch(client: client, appModel: appModel)
+        }
     }
 
     private func setRefreshing(_ active: Bool) {
@@ -100,18 +153,30 @@ final class HostSmartListFeed {
         isActive = false
         setRefreshing(false)
         requestRevision &+= 1
+        watchDriver.cancel()
         initialWatchTask?.cancel()
         initialWatchTask = nil
+        recheckTask?.cancel()
+        recheckTask = nil
         watchTask?.cancel()
         watchTask = nil
-        guard let client = watchClient, let appModel else {
-            watchClient = nil
+        for (center, token) in lifecycleObservers { center.removeObserver(token) }
+        lifecycleObservers.removeAll()
+
+        let client = watchClient
+        watchClient = nil
+        if let readyHandlerID, let client {
+            client.removeReadyHandler(readyHandlerID)
+        }
+        readyHandlerID = nil
+
+        guard let client, let appModel else {
             return
         }
-        watchClient = nil
+        let unwatch = unwatchRPC
         unwatchTask = Task { [weak client, weak appModel] in
             guard let client, let appModel, appModel.client === client else { return }
-            try? await client.smartlistUnwatch()
+            try? await unwatch(client)
         }
     }
 
@@ -119,6 +184,8 @@ final class HostSmartListFeed {
         guard let appModel, let client = smartlistClient else { return }
         if watchClient !== client {
             startWatching(client: client, appModel: appModel)
+            startLifecycleObservers()
+            startRecheckLoop(client: client, appModel: appModel)
         }
         guard !isRefreshing else { return }
         if !silent {
@@ -133,7 +200,9 @@ final class HostSmartListFeed {
                 if !silent { setRefreshing(false) }
                 return
             }
-            if snapshot == nil || response.snapshot.revision >= (snapshot?.revision ?? 0) {
+            if snapshot == nil
+                || response.snapshot.generatedAt >= (snapshot?.generatedAt ?? 0)
+                || response.snapshot.revision >= (snapshot?.revision ?? 0) {
                 applySnapshot(response.snapshot)
             }
             let stillRunning = (response.running ?? false) || response.snapshot.refreshing
@@ -155,19 +224,26 @@ final class HostSmartListFeed {
     private func initialWatch(client: RemoteClient, appModel: AppModel) async {
         requestRevision &+= 1
         let revision = requestRevision
+        let hostID = host.hostID
 
-        for attempt in 0...watchRetryDelays.count {
-            guard !Task.isCancelled, isActive, revision == requestRevision,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
-            do {
-                let snap = try await client.smartlistWatch()
-                guard !Task.isCancelled, isActive, revision == requestRevision,
-                      appModel.client === client,
-                      appModel.connectedHostID == host.hostID else { return }
-                applySnapshot(snap)
+        await watchDriver.run(
+            isStillActive: { [weak self] in
+                guard let self else { return false }
+                return self.isActive && revision == self.requestRevision
+                    && self.appModel?.client === client
+                    && self.appModel?.connectedHostID == hostID
+            },
+            attempt: { [weak self] _ in
+                guard let self else { return }
+                let snap = try await self.watchRPC(client)
+                guard !Task.isCancelled, self.isActive, revision == self.requestRevision,
+                      self.appModel?.client === client,
+                      self.appModel?.connectedHostID == hostID else { return }
+                self.applySnapshot(snap)
                 if snap.refreshing {
-                    setRefreshing(true)
+                    self.setRefreshing(true)
+                } else if self.isRefreshing {
+                    self.setRefreshing(false)
                 }
                 let isReadonly = SessionActionsMenu.isReadonly(access: appModel.connectedAccess)
                 if !isReadonly && Self.needsInitialCatchUp(for: snap) {
@@ -175,15 +251,61 @@ final class HostSmartListFeed {
                         await self?.manualRefresh(force: false, silent: false)
                     }
                 }
-                return
-            } catch {
-                // Transient watch failures self-heal in the background without rendering an error banner.
-                guard attempt < watchRetryDelays.count else { return }
+            }
+        )
+    }
+
+    private func startLifecycleObservers() {
+        guard lifecycleObservers.isEmpty else { return }
+        var sources: [(NotificationCenter, Notification.Name)] = []
+        #if os(macOS)
+        sources += [
+            (.default, NSApplication.didBecomeActiveNotification),
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+        ]
+        #else
+        sources += [
+            (.default, UIApplication.willEnterForegroundNotification),
+            (.default, UIApplication.didBecomeActiveNotification),
+        ]
+        #endif
+        for (center, name) in sources {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleLifecycleRewatch()
+                }
+            }
+            lifecycleObservers.append((center, token))
+        }
+    }
+
+    func handleLifecycleRewatch(now: Date = Date()) {
+        guard isActive, let appModel, let client = smartlistClient, watchClient === client else { return }
+        if let last = lastLifecycleRewatchAt, now.timeIntervalSince(last) < lifecycleDebounceInterval {
+            return
+        }
+        lastLifecycleRewatchAt = now
+        triggerRewatch(client: client, appModel: appModel)
+    }
+
+    private func startRecheckLoop(client: RemoteClient, appModel: AppModel) {
+        recheckTask?.cancel()
+        let interval = recheckInterval
+        let hostID = host.hostID
+        recheckTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
                 do {
-                    try await Task.sleep(for: watchRetryDelays[attempt])
+                    try await Task.sleep(for: interval)
                 } catch {
                     return
                 }
+                guard let self, !Task.isCancelled, self.isActive,
+                      self.watchClient === client,
+                      self.appModel?.client === client,
+                      self.appModel?.connectedHostID == hostID else { return }
+                // Re-issuing `smartlist.watch` is idempotent on the host and heals any silent
+                // subscription loss (plugin restart, missed push, or exhausted initial retry).
+                await self.runInitialWatch(client: client, appModel: appModel)
             }
         }
     }
@@ -194,6 +316,10 @@ final class HostSmartListFeed {
 
     private func startWatching(client: RemoteClient, appModel: AppModel) {
         watchTask?.cancel()
+        if let readyHandlerID, let prevClient = watchClient {
+            prevClient.removeReadyHandler(readyHandlerID)
+        }
+        readyHandlerID = nil
         watchClient = client
         let events = client.subscribe(channel: WireProtocol.chSmartlist)
         let hostID = host.hostID
@@ -203,6 +329,10 @@ final class HostSmartListFeed {
                 guard let self, !Task.isCancelled,
                       self.appModel?.client === client,
                       self.appModel?.connectedHostID == hostID else { break }
+                if event.data["resync"] as? Bool == true {
+                    self.triggerRewatch(client: client, appModel: appModel)
+                    continue
+                }
                 if let raw = event.rawEnvelopeData,
                    let envelope = try? JSONDecoder().decode(SmartListEventEnvelope.self, from: raw) {
                     self.applySnapshot(envelope.d)
@@ -213,6 +343,16 @@ final class HostSmartListFeed {
                     self.setRefreshing(snap.refreshing)
                 }
             }
+        }
+
+        // Re-subscribe on every in-place transport reconnect or event gap (matching HostSessionFeed).
+        let handlerClient = client
+        readyHandlerID = client.addReadyHandler(onEventGap: true) { [weak self] in
+            guard let self, self.isActive, self.watchClient === handlerClient,
+                  let appModel = self.appModel,
+                  appModel.client === handlerClient,
+                  appModel.connectedHostID == hostID else { return }
+            self.triggerRewatch(client: handlerClient, appModel: appModel)
         }
     }
 }

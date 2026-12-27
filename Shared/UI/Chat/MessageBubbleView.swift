@@ -104,7 +104,8 @@ struct MessageBubbleView: View, Equatable {
             && lhs.mediaRevision == rhs.mediaRevision
     }
 
-    /// Capped text still has hidden lines below its fade.
+    /// Capped text still has hidden lines above/below its fades.
+    @State private var hasMoreAbove = false
     @State private var hasMoreBelow = false
     #if os(iOS)
     @State private var isTextOverflowing = false
@@ -252,6 +253,7 @@ struct MessageBubbleView: View, Equatable {
                         fontStyle: .bubbleBody,
                         maxHeight: bubbleTextCap,
                         autoFollowBottom: message.isStreaming,
+                        onMoreAboveChange: { hasMoreAbove = $0 },
                         onMoreBelowChange: { hasMoreBelow = $0 },
                         onOverflowChange: { overflowing in
                             #if os(iOS)
@@ -273,6 +275,9 @@ struct MessageBubbleView: View, Equatable {
                     #if os(macOS)
                     .environment(\.macMessageSelectionID, message.seq)
                     #endif
+                    .overlay(alignment: .top) {
+                        if hasMoreAbove { scrollTopFadeHint }
+                    }
                     .overlay(alignment: .bottom) {
                         if hasMoreBelow { scrollMoreHint }
                     }
@@ -307,6 +312,12 @@ struct MessageBubbleView: View, Equatable {
                 alignment: isUser ? .trailing : .leading
             )
             .background(hasBubble ? bubbleFill : Color.clear, in: bubbleShape)
+            .overlay {
+                if isUser {
+                    bubbleShape.strokeBorder(userBubbleBorder, lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+            }
             #if os(iOS)
             .overlay(alignment: .topTrailing) {
                 if !isUser, isTextOverflowing, let onExpand {
@@ -407,14 +418,51 @@ struct MessageBubbleView: View, Equatable {
     }
     #endif
 
-    /// Sits on the bottom fade: more text scrolls inside this bubble. Hint only —
-    /// never intercepts the inner scroll or text selection.
+    /// Smooth top fade scrim replacing offscreen `CALayer.mask` on capped bubbles.
+    private var scrollTopFadeHint: some View {
+        let baseFill = hasBubble ? bubbleFill : Palette.pageCanvas
+        return LinearGradient(
+            stops: [
+                .init(color: baseFill.opacity(0.98), location: 0.0),
+                .init(color: baseFill.opacity(0.70), location: 0.45),
+                .init(color: baseFill.opacity(0), location: 1.0),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(maxWidth: .infinity)
+        .frame(height: 28 * interfaceScale)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// Smooth bottom fade scrim + chevron indicating more text scrolls inside this bubble.
+    /// Never intercepts inner scrolling or text selection; the scrim prevents the arrow
+    /// from colliding with the last visible line of text.
     private var scrollMoreHint: some View {
-        Image(systemName: "chevron.down")
-            .interfaceFont(.footnote.weight(.bold))
-            .foregroundStyle(isUser ? userForeground.opacity(0.9) : Color.secondary)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        let baseFill = hasBubble ? bubbleFill : Palette.pageCanvas
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down")
+                .interfaceFont(.caption.weight(.bold))
+                .foregroundStyle(isUser ? userForeground.opacity(0.85) : Palette.inkSecondary)
+                .padding(.bottom, 1 * interfaceScale)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 36 * interfaceScale)
+        .background {
+            LinearGradient(
+                stops: [
+                    .init(color: baseFill.opacity(0), location: 0.0),
+                    .init(color: baseFill.opacity(0.78), location: 0.55),
+                    .init(color: baseFill.opacity(0.98), location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     #if os(iOS)
@@ -454,6 +502,14 @@ struct MessageBubbleView: View, Equatable {
             Palette.userBubble
         } else {
             Palette.assistantBubble
+        }
+    }
+
+    private var userBubbleBorder: Color {
+        if colorScheme == .dark {
+            Color(red: 0.863, green: 0.941, blue: 0.910, opacity: 0.11)
+        } else {
+            Color(red: 0.082, green: 0.137, blue: 0.118, opacity: 0.07)
         }
     }
 

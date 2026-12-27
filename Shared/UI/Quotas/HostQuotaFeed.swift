@@ -12,7 +12,9 @@ final class HostQuotaFeed {
 
     @ObservationIgnored private weak var appModel: AppModel?
     @ObservationIgnored private var watchClient: RemoteClient?
+    @ObservationIgnored private var readyHandlerID: UUID?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private let watchDriver = DurableWatchDriver()
     @ObservationIgnored private var unwatchTask: Task<Void, Never>?
     @ObservationIgnored private var requestRevision = 0
 
@@ -72,13 +74,18 @@ final class HostQuotaFeed {
     func deactivate() {
         isActive = false
         requestRevision &+= 1
+        watchDriver.cancel()
         watchTask?.cancel()
         watchTask = nil
-        guard let client = watchClient, let appModel else {
-            watchClient = nil
+        let client = watchClient
+        watchClient = nil
+        if let readyHandlerID, let client {
+            client.removeReadyHandler(readyHandlerID)
+        }
+        readyHandlerID = nil
+        guard let client, let appModel else {
             return
         }
-        watchClient = nil
         unwatchTask = Task { [weak client, weak appModel] in
             guard let client, let appModel, appModel.client === client else { return }
             try? await client.quotasUnwatch()
@@ -129,23 +136,38 @@ final class HostQuotaFeed {
     private func initialWatch(client: RemoteClient, appModel: AppModel) async {
         requestRevision &+= 1
         let revision = requestRevision
-        do {
-            let response = try await client.quotasWatch()
-            guard !Task.isCancelled, revision == requestRevision,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
-            if response.pending == true {
-                return
+        let hostID = host.hostID
+        await watchDriver.run(
+            isStillActive: { [weak self] in
+                guard let self else { return false }
+                return self.isActive && self.requestRevision == revision
+                    && self.appModel?.client === client
+                    && self.appModel?.connectedHostID == hostID
+            },
+            attempt: { [weak self] _ in
+                let response = try await client.quotasWatch()
+                guard let self, !Task.isCancelled, self.isActive, revision == self.requestRevision,
+                      self.appModel?.client === client,
+                      self.appModel?.connectedHostID == hostID else { return }
+                if response.pending == true {
+                    return
+                }
+                self.applyResponse(response)
+            },
+            onFailure: { [weak self] error, kind in
+                guard let self, self.isActive, revision == self.requestRevision,
+                      self.appModel?.client === client,
+                      self.appModel?.connectedHostID == hostID else { return }
+                switch kind {
+                case .retryable(_, willRetry: true):
+                    break
+                case .retryable(_, willRetry: false), .terminal:
+                    if !self.hasVisibleSnapshot {
+                        self.state = .failed(error.localizedDescription)
+                    }
+                }
             }
-            applyResponse(response)
-        } catch {
-            guard !Task.isCancelled, revision == requestRevision,
-                  appModel.client === client,
-                  appModel.connectedHostID == host.hostID else { return }
-            if !hasVisibleSnapshot {
-                state = .failed(error.localizedDescription)
-            }
-        }
+        )
     }
 
     private struct QuotaEventEnvelope: Decodable {
@@ -154,6 +176,10 @@ final class HostQuotaFeed {
 
     private func startWatching(client: RemoteClient, appModel: AppModel) {
         watchTask?.cancel()
+        if let readyHandlerID, let prevClient = watchClient {
+            prevClient.removeReadyHandler(readyHandlerID)
+        }
+        readyHandlerID = nil
         watchClient = client
         let events = client.subscribe(channel: WireProtocol.chQuotas)
         let hostID = host.hostID
@@ -163,12 +189,27 @@ final class HostQuotaFeed {
                 guard let self, !Task.isCancelled,
                       self.appModel?.client === client,
                       self.appModel?.connectedHostID == hostID else { break }
+                if event.data["resync"] as? Bool == true {
+                    Task { @MainActor [weak self] in
+                        await self?.initialWatch(client: client, appModel: appModel)
+                    }
+                    continue
+                }
                 if let raw = event.rawEnvelopeData,
                    let envelope = try? SnapshotCodec.decode(QuotaEventEnvelope.self, from: raw) {
                     self.applyResponse(envelope.d)
                 } else if let response = try? HostQuotaResponse.decode(from: event.data) {
                     self.applyResponse(response)
                 }
+            }
+        }
+
+        readyHandlerID = client.addReadyHandler { [weak self] in
+            guard let self, self.isActive, self.watchClient === client,
+                  self.appModel?.client === client,
+                  self.appModel?.connectedHostID == hostID else { return }
+            Task { @MainActor [weak self] in
+                await self?.initialWatch(client: client, appModel: appModel)
             }
         }
     }

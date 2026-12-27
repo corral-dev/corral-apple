@@ -129,7 +129,11 @@ struct SessionRuntimeFilterRow: View {
                 // No All chip: an empty selection already means every assistant.
                 ForEach(activeRuntimes, id: \.self) { option in
                     // Icon only, large enough to tell apart; the name stays for VoiceOver.
-                    SessionFilterChip(selected: selected.contains(option), flexibleWidth: true) {
+                    SessionFilterChip(
+                        selected: selected.contains(option),
+                        flexibleWidth: true,
+                        borderlessWhenUnselected: true
+                    ) {
                         if let logo = Palette.runtimeLogoName(option.rawValue) {
                             Image(logo)
                                 .resizable()
@@ -205,7 +209,7 @@ struct SessionProjectFilterRow: View {
         HStack(spacing: SessionFilterStyle.moreGap) {
             SessionFilterScrollView {
                 HStack(spacing: SessionFilterStyle.chipSpacing) {
-                    SessionFilterChip(selected: selected.isEmpty) {
+                    SessionFilterChip(selected: selected.isEmpty, borderlessWhenUnselected: true) {
                         Text("sessions.filter.all")
                     } action: {
                         select(.all)
@@ -213,7 +217,7 @@ struct SessionProjectFilterRow: View {
                     .accessibilityLabel(Text("sessions.filter.all"))
                     ForEach(rowOptions, id: \.path) { option in
                         let isSelected = selected.contains(option.path.isEmpty ? .noProject : .project(path: option.path))
-                        SessionFilterChip(selected: isSelected) {
+                        SessionFilterChip(selected: isSelected, borderlessWhenUnselected: true) {
                             projectChipText(for: option)
                         } action: {
                             select(option.path.isEmpty ? .noProject : .project(path: option.path))
@@ -322,6 +326,7 @@ struct SessionProjectPickerSheet: View {
                         isSelected: selected.isEmpty
                     )
                 }
+                .listRowBackground(Palette.elevatedCanvas)
                 ForEach(visibleOptions, id: \.path) { option in
                     Button {
                         select(.project(path: option.path))
@@ -334,6 +339,7 @@ struct SessionProjectPickerSheet: View {
                             isSelected: selected.contains(.project(path: option.path))
                         )
                     }
+                    .listRowBackground(Palette.elevatedCanvas)
                 }
                 if showNoProject {
                     Button {
@@ -345,19 +351,28 @@ struct SessionProjectPickerSheet: View {
                             isSelected: selected.contains(.noProject)
                         )
                     }
+                    .listRowBackground(Palette.elevatedCanvas)
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Palette.pageCanvas)
             .searchable(text: $query, prompt: Text("sessions.filter.project.search"))
             .navigationTitle("sessions.filter.project.title")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("action.done") { dismiss() }
+                ToolbarItem(placement: .corralTrailing) {
+                    if #available(iOS 26.0, *) {
+                        Button(role: .close) { dismiss() }
+                            .tint(.primary)
+                    } else {
+                        Button("action.done") { dismiss() }
+                            .tint(.primary)
+                    }
                 }
             }
         }
-        .tint(.primary)
+        .tint(Palette.accent)
     }
 
     private func select(_ value: SessionProjectFilter) {
@@ -389,7 +404,7 @@ struct SessionProjectPickerSheet: View {
             if isSelected {
                 Image(systemName: "checkmark")
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Palette.accent)
                     .accessibilityHidden(true)
             }
         }
@@ -482,22 +497,43 @@ private struct SessionFilterScrollView<Content: View>: View {
 }
 
 /// Native capsule buttons distinguish selection with a quiet accent tint.
-/// Neither state reserves a trailing icon slot; both remain content-sized.
+/// Secondary rows (e.g. project quick filters) can opt into borderless unselected
+/// labels so stacked filter bars remain visually light while keeping 44pt targets.
 private struct SessionFilterChip<Content: View>: View {
     let selected: Bool
     var flexibleWidth = false
+    var borderlessWhenUnselected = false
     @ViewBuilder let content: () -> Content
     let action: () -> Void
 
+    @ViewBuilder
     var body: some View {
-        button
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .controlSize(.small)
-        .tint(selected ? Palette.accent : Color.secondary)
-        .frame(maxWidth: flexibleWidth ? .infinity : nil)
-        .frame(minHeight: TouchTarget.minimum)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        if borderlessWhenUnselected && !selected {
+            Button(action: action) {
+                HStack(spacing: SessionFilterStyle.chipContentSpacing) {
+                    content()
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Palette.inkSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: !flexibleWidth, vertical: false)
+                .padding(.horizontal, 8)
+                .frame(minWidth: flexibleWidth ? nil : 20, maxWidth: flexibleWidth ? .infinity : nil, minHeight: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .frame(maxWidth: flexibleWidth ? .infinity : nil)
+            .frame(minHeight: TouchTarget.minimum)
+        } else {
+            button
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .tint(selected ? Palette.accent : Color.secondary)
+                .frame(maxWidth: flexibleWidth ? .infinity : nil)
+                .frame(minHeight: TouchTarget.minimum)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 
     private var button: some View {
@@ -506,7 +542,7 @@ private struct SessionFilterChip<Content: View>: View {
                 content()
             }
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(selected ? Color.primary : Color.secondary)
+            .foregroundStyle(selected ? Palette.accent : Palette.inkSecondary)
             .lineLimit(1)
             .fixedSize(horizontal: !flexibleWidth, vertical: false)
             .frame(minWidth: flexibleWidth ? nil : 20, maxWidth: flexibleWidth ? .infinity : nil, minHeight: 24)

@@ -147,6 +147,10 @@ extension MacConversationTable.Coordinator {
         }
         let clipWidth = scroll.contentView.bounds.width
         guard clipWidth > 1 else { return }
+        if abs(scroll.contentView.bounds.minX) > 0.25 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
         if abs(clipWidth - fittedClipWidth) > 0.25 || abs(table.frame.width - clipWidth) > 0.25 {
             fittedClipWidth = clipWidth
             if abs(table.frame.width - clipWidth) > 0.25 {

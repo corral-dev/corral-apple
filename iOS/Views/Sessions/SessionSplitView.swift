@@ -142,6 +142,7 @@ private struct SessionSplitView: View {
                     openCreated: { select($0, focusComposer: true, isCreated: true, driveCompactColumn: true, armBounceGuard: false) },
                     openMode: { select($0, focusComposer: false, initialMode: $1, driveCompactColumn: true, armBounceGuard: false) },
                     openSearchResult: { openSearchResult($0, target: $1) },
+                    acknowledgeRead: { acknowledgeVisibleSessionIfNeeded(key: $0, forceHostSync: true) },
                     showSettings: { showSettings = true },
                     showPairing: onPair,
                     showQuotas: { showQuotas = true },
@@ -161,8 +162,16 @@ private struct SessionSplitView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .environment(terminals)
-        .onChange(of: feed.listStore.appIconBadgeCount, initial: true) { _, _ in
-            syncAppIconBadge()
+        .background {
+            SessionSplitListObservers(
+                listStore: feed.listStore,
+                observesMetadataEpoch: pendingNotificationRequest != nil
+                    || PushRegistrar.shared.pendingRequest(for: host.hostID) != nil,
+                onBadgeChange: syncAppIconBadge,
+                onMetadataEpochChange: {
+                    Task { await resolvePendingNotification() }
+                }
+            )
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -182,11 +191,6 @@ private struct SessionSplitView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .corralPendingNotificationOpen)) { _ in
             Task { await resolvePendingNotification() }
-        }
-        .onChange(of: feed.listStore.metadataEpoch) { _, _ in
-            if pendingNotificationRequest != nil || PushRegistrar.shared.pendingRequest(for: host.hostID) != nil {
-                Task { await resolvePendingNotification() }
-            }
         }
         .onChange(of: preferredCompactColumn) { oldColumn, newColumn in
             NotificationTapTrace.log(
@@ -239,8 +243,14 @@ private struct SessionSplitView: View {
             NavigationStack {
                 HostSettingsView(host: host)
                     .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("action.done") { showSettings = false }
+                        ToolbarItem(placement: .corralTrailing) {
+                            if #available(iOS 26.0, *) {
+                                Button(role: .close) { showSettings = false }
+                                    .tint(.primary)
+                            } else {
+                                Button("action.done") { showSettings = false }
+                                    .tint(.primary)
+                            }
                         }
                     }
             }
@@ -364,6 +374,7 @@ private struct SessionSplitView: View {
                 compactColumnTask = nil
                 programmaticDetailUntil = nil
             }
+            acknowledgeVisibleSessionIfNeeded(key: targetKey, forceHostSync: true)
         } else {
             compactColumnTask?.cancel()
             compactColumnTask = nil
@@ -455,12 +466,17 @@ private struct SessionSplitView: View {
             missingNotificationKey = nil
         }
 
-        switch NotificationReply.resolveTap(found: feed.listStore.session(for: request.sessionKey) != nil) {
+        let cachedMatch = feed.listStore.session(matchingRef: request.sessionKey)
+        switch NotificationReply.resolveTap(found: cachedMatch != nil) {
         case .push:
-            let resolvedKey = feed.listStore.session(for: request.sessionKey)?.key ?? request.sessionKey
+            let resolvedKey = cachedMatch?.key ?? request.sessionKey
             NotificationTapTrace.log("split.resolve.push ticket=\(ticket) key=\(resolvedKey.prefix(16))")
             clearPendingNotificationState(cancelPendingOpen: false)
             if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                if let preferredView = request.preferredView {
+                    let mode: SessionDetailMode = preferredView == .terminal ? .terminal : .chat
+                    SessionDetailModeStore.shared.setMode(mode, for: resolvedKey, hostID: host.hostID)
+                }
                 select(SessionRoute(key: resolvedKey), focusComposer: false)
                 appModel.client?.refreshAfterNotification(hostID: host.hostID, sessionKey: resolvedKey)
             }
@@ -518,7 +534,7 @@ private struct SessionSplitView: View {
                 }
                 return
             }
-            if summary.key != request.sessionKey {
+            if summary.key != request.sessionKey && !CorralID.matches(summary, query: request.sessionKey) {
                 feed.listStore.migrateSession(from: request.sessionKey, to: summary.key)
                 SessionDetailModeStore.shared.promote(oldKey: request.sessionKey, to: summary.key, hostID: host.hostID)
                 terminals.migrate(from: request.sessionKey, to: summary.key)
@@ -527,6 +543,10 @@ private struct SessionSplitView: View {
             feed.listStore.rememberOpened(summary)
             clearPendingNotificationState(cancelPendingOpen: false)
             if registrar.consumePendingOpen(hostID: host.hostID, sessionKey: request.sessionKey) {
+                if let preferredView = request.preferredView {
+                    let mode: SessionDetailMode = preferredView == .terminal ? .terminal : .chat
+                    SessionDetailModeStore.shared.setMode(mode, for: summary.key, hostID: host.hostID)
+                }
                 select(SessionRoute(key: summary.key), focusComposer: false)
             }
         } catch {
@@ -603,10 +623,56 @@ private struct SessionSplitView: View {
         store.bindMetadataStore(listStore)
     }
 
+    private var isDetailVisible: Bool {
+        SessionPresentation.VisibleReadPolicy.isMobileDetailVisible(
+            hasSelection: selection != nil,
+            isRegularWidth: horizontalSizeClass == .regular,
+            isCompactDetailColumn: preferredCompactColumn == .detail,
+            isSceneActive: scenePhase == .active,
+            isCoveredByModal: showSettings || showQuotas || showCoco
+        )
+    }
+
+    private struct VisibleDetailReadTrigger: Equatable {
+        let sessionKey: String
+        let isVisible: Bool
+        let isUnread: Bool
+        let mtime: Double
+        let storeID: ObjectIdentifier
+        let isConnected: Bool
+    }
+
+    private func acknowledgeVisibleSessionIfNeeded(
+        key: String? = nil,
+        forceHostSync: Bool = false
+    ) {
+        guard isDetailVisible else { return }
+        let targetKey = key ?? selection?.key
+        guard let targetKey else { return }
+        let canonicalKey = canonicalSessionKey(for: targetKey)
+        let clearedLocally = feed.listStore.markReadLocally(key: canonicalKey)
+        guard clearedLocally || forceHostSync else { return }
+        if let store = presentation.store,
+           canonicalSessionKey(for: store.sessionKey) == canonicalKey {
+            Task { await store.markRead() }
+        } else if let client = appModel.client, client.state == .ready {
+            Task { _ = try? await client.call(WireProtocol.mSessionMarkRead, params: ["key": canonicalKey]) }
+        }
+    }
+
     @ViewBuilder
     private var detail: some View {
-        if let route = selection, let session = feed.listStore.session(for: route.key),
+        if let route = selection, let session = feed.listStore.observedSession(for: route.key),
            let store = presentation.store {
+            let detailUnread = SessionPresentation.hasUnread(for: session)
+            let readTrigger = VisibleDetailReadTrigger(
+                sessionKey: session.key,
+                isVisible: isDetailVisible,
+                isUnread: detailUnread,
+                mtime: session.mtime,
+                storeID: ObjectIdentifier(store),
+                isConnected: appModel.isConnected(to: host)
+            )
             SessionDetailView(
                 session: session,
                 autoFocusComposer: autoFocusKey == route.key,
@@ -654,10 +720,17 @@ private struct SessionSplitView: View {
             .id(ObjectIdentifier(store))
             .onAppear {
                 feed.listStore.revealSession(session)
-                feed.listStore.markReadLocally(key: session.key)
-                Task { await store.markRead() }
+                acknowledgeVisibleSessionIfNeeded(key: session.key, forceHostSync: true)
             }
-        } else if let route = selection, feed.listStore.session(for: route.key) != nil {
+            .onChange(of: readTrigger, initial: true) { oldValue, newValue in
+                guard newValue.isVisible else { return }
+                if newValue.isUnread {
+                    acknowledgeVisibleSessionIfNeeded(key: newValue.sessionKey, forceHostSync: true)
+                } else if newValue.isConnected && !oldValue.isConnected {
+                    Task { await store.flushPendingMarkRead() }
+                }
+            }
+        } else if let route = selection, feed.listStore.observedSession(for: route.key) != nil {
             // Defensive recovery if presentation.store was dismissed mid-transition
             // while a valid session is still selected.
             Palette.pageCanvas
@@ -903,6 +976,46 @@ struct CorralCommandAction: Equatable {
     func callAsFunction() { perform() }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+}
+
+/// Isolates whole-list observation (`appIconBadgeCount`, and `metadataEpoch` only
+/// while a pending notification tap is resolving) from `SessionSplitView` so
+/// unrelated sidebar watch updates never invalidate the split shell or open chat.
+private struct SessionSplitListObservers: View {
+    let listStore: SessionListStore
+    let observesMetadataEpoch: Bool
+    let onBadgeChange: () -> Void
+    let onMetadataEpochChange: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: listStore.appIconBadgeCount, initial: true) { _, _ in
+                onBadgeChange()
+            }
+            .background {
+                if observesMetadataEpoch {
+                    MetadataEpochObserver(
+                        listStore: listStore,
+                        onChange: onMetadataEpochChange
+                    )
+                }
+            }
+    }
+
+    private struct MetadataEpochObserver: View {
+        let listStore: SessionListStore
+        let onChange: () -> Void
+
+        var body: some View {
+            Color.clear
+                .onChange(of: listStore.metadataEpoch) { _, _ in
+                    onChange()
+                }
+        }
+    }
 }
 
 extension FocusedValues {

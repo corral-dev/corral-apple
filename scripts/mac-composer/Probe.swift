@@ -2,6 +2,45 @@ import AppKit
 import SwiftUI
 import Observation
 
+@MainActor
+private final class ProbeVoicePlugin: VoiceInputPlugin {
+    let id = "probe-voice"
+    let name = "Probe Voice"
+    let version = "1.0"
+    let isAvailable = true
+    var isUserEnabled = true
+    var isEntitled = true
+    var snapshot: VoiceInputSnapshot = VoiceInputSnapshot()
+    var statusSummary: String = "Auto"
+    var startCount = 0
+    var stopCount = 0
+    var cancelCount = 0
+    private var activeOnChange: (@MainActor (VoiceInputSnapshot) -> Void)?
+
+    func warmUp() {}
+    func startDictation(
+        contextSummary: String?,
+        onChange: @escaping @MainActor (VoiceInputSnapshot) -> Void,
+        onCommit: @escaping @MainActor (String) -> Void
+    ) {
+        startCount += 1
+        activeOnChange = onChange
+        snapshot = VoiceInputSnapshot(phase: .listening)
+        onChange(snapshot)
+    }
+    func stopDictation() {
+        stopCount += 1
+        snapshot = VoiceInputSnapshot(phase: .idle)
+    }
+    func cancelDictation() {
+        cancelCount += 1
+        snapshot = VoiceInputSnapshot(phase: .idle)
+        activeOnChange?(snapshot)
+        activeOnChange = nil
+    }
+    func makeSettingsSheet() -> AnyView { AnyView(EmptyView()) }
+}
+
 @Observable @MainActor final class ComposerState {
     var text = ""
     var attachments: [DraftImageAttachment] = []
@@ -11,6 +50,7 @@ import Observation
     var followUps: [String] = []
     var recalls = 0
     var interfaceScale: CGFloat = 1.0
+    var showSiblingComposer = false
 }
 
 struct ComposerScreen: View {
@@ -19,6 +59,14 @@ struct ComposerScreen: View {
         @Bindable var state = state
         VStack {
             Text("Incoming message revision \(state.revision)")
+            if state.showSiblingComposer {
+                ComposerBar(
+                    text: .constant(""),
+                    attachments: .constant([]),
+                    fileAttachments: .constant([]),
+                    onSend: { _, _, _ in }
+                )
+            }
             Spacer()
             ComposerBar(text: $state.text, attachments: $state.attachments,
                         fileAttachments: $state.fileAttachments,
@@ -362,6 +410,172 @@ struct ComposerScreen: View {
                          "Drawing with layout holes must not resize ComposerNSTextView (\(beforeDraw) -> \(editor.frame.size))")
         }
         print("PASS draw-time resize guard (no _postWindowNeedsUpdateConstraints crash, scrolling height preserved)")
+
+        // Regression: streaming voice dictation updates on a stable multi-line draft
+        // must update incrementally without resetting caret to 0 or shifting earlier lines.
+        replaceDraft("第一行固定不变的文字，用来验证语音输入流式增量更新时前面几行绝不抖动。\n第二行：")
+        guard let scrollForVoice = editor.enclosingScrollView, let lmVoice = editor.layoutManager else {
+            fatalError("Missing scrollView or layoutManager")
+        }
+        let firstLineBefore = lmVoice.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        let heightBefore = scrollForVoice.frame.height
+        for step in 1...12 {
+            state.text += "词"
+            pump(host)
+            let expectedEnd = (state.text as NSString).length
+            precondition(editor.selectedRange() == NSRange(location: expectedEnd, length: 0),
+                         "Streaming update \(step) moved caret from end \(expectedEnd) to \(editor.selectedRange())")
+            let firstLineNow = lmVoice.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+            precondition(abs(firstLineNow.minY - firstLineBefore.minY) < 0.1 && abs(firstLineNow.height - firstLineBefore.height) < 0.1,
+                         "Streaming update \(step) shifted line 0 geometry: \(firstLineBefore) -> \(firstLineNow)")
+            precondition(abs(scrollForVoice.frame.height - heightBefore) < 0.5,
+                         "Same-line streaming update \(step) changed composer height: \(heightBefore) -> \(scrollForVoice.frame.height)")
+        }
+        print("PASS streaming voice incremental storage update (0 caret jump, 0 line-0 geometry shift, 0 height thrash)")
+
+        // Regression: microphone button hit target must cover the ENTIRE 32x32 visual box
+        // (including transparent outer corners outside the thin mic glyph), AND an unrelated
+        // sibling ComposerBar disappearing must NEVER cancel an active dictation!
+        let probeVoice = ProbeVoicePlugin()
+        VoiceInputPluginRegistry.shared.register(probeVoice)
+        state.interfaceScale = 1.0
+        state.text = ""
+        host.rootView = AnyView(ComposerScreen(state: state))
+        pump(host)
+        guard let editorScroll = editor.enclosingScrollView else {
+            fatalError("Missing composer scroll view for voice geometry")
+        }
+        let scrollWinRect = editorScroll.convert(editorScroll.bounds, to: nil)
+        // ComposerBar layout at scale 1.0:
+        // - actionRow sits `Space.sm` (8pt) below `textField` with height `sendVisual` (32pt)
+        // - trailing HStack aligns `sendButton` (32pt) to `scrollWinRect.maxX`, followed by
+        //   `trailingActionSpacing` (12pt), then `voiceButton` (32pt) on its left.
+        let voiceWinRect = NSRect(
+            x: scrollWinRect.maxX - 32 - ComposerBar.trailingActionSpacing - 32,
+            y: scrollWinRect.minY - Space.sm - 32,
+            width: 32,
+            height: 32
+        )
+        func sendWindowClick(at point: NSPoint) {
+            let down = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            )!
+            let up = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+            )!
+            NSApp.sendEvent(down)
+            NSApp.sendEvent(up)
+            pump(host)
+        }
+        let testPoints: [(String, NSPoint)] = [
+            ("center", NSPoint(x: voiceWinRect.midX, y: voiceWinRect.midY)),
+            ("top-left inner corner", NSPoint(x: voiceWinRect.minX + 2, y: voiceWinRect.maxY - 2)),
+            ("top-right inner corner", NSPoint(x: voiceWinRect.maxX - 2, y: voiceWinRect.maxY - 2)),
+            ("bottom-left inner corner", NSPoint(x: voiceWinRect.minX + 2, y: voiceWinRect.minY + 2)),
+            ("bottom-right inner corner", NSPoint(x: voiceWinRect.maxX - 2, y: voiceWinRect.minY + 2)),
+            ("left outer slop", NSPoint(x: voiceWinRect.minX - 4, y: voiceWinRect.midY)),
+            ("right outer slop", NSPoint(x: voiceWinRect.maxX + 4, y: voiceWinRect.midY)),
+            ("bottom outer slop", NSPoint(x: voiceWinRect.midX, y: voiceWinRect.minY - 4)),
+            ("top outer slop", NSPoint(x: voiceWinRect.midX, y: voiceWinRect.maxY + 4)),
+        ]
+        for (name, pt) in testPoints {
+            let startsBefore = probeVoice.startCount
+            sendWindowClick(at: pt)
+            precondition(probeVoice.startCount == startsBefore + 1,
+                         "Clicking composer.voice at \(name) (\(pt), rect=\(voiceWinRect)) did NOT trigger startDictation!")
+            sendWindowClick(at: NSPoint(x: voiceWinRect.midX, y: voiceWinRect.midY))
+            precondition(probeVoice.stopCount == startsBefore + 1,
+                         "Stopping composer.voice after \(name) failed")
+        }
+        // Verify sibling ComposerBar unmount NEVER cancels active dictation in the primary pane!
+        state.showSiblingComposer = true
+        host.rootView = AnyView(ComposerScreen(state: state))
+        pump(host)
+        let startBeforeSibling = probeVoice.startCount
+        let cancelBeforeSibling = probeVoice.cancelCount
+        sendWindowClick(at: NSPoint(x: voiceWinRect.midX, y: voiceWinRect.midY))
+        precondition(probeVoice.startCount == startBeforeSibling + 1 && probeVoice.snapshot.isActive,
+                     "Expected active dictation before sibling unmount")
+        state.showSiblingComposer = false
+        host.rootView = AnyView(ComposerScreen(state: state))
+        pump(host)
+        precondition(probeVoice.cancelCount == cancelBeforeSibling && probeVoice.snapshot.isActive,
+                     "Sibling ComposerBar onDisappear must NEVER cancel another pane's active dictation!")
+        sendWindowClick(at: NSPoint(x: voiceWinRect.midX, y: voiceWinRect.midY))
+        print("PASS composer.voice full-rect + 44pt slop hit-testing (9/9 points) and sibling onDisappear isolation")
+
+        // Regression: unmarkText() must sync text back to SwiftUI binding, and submitting
+        // while marked text exists must unmark and clear the native NSTextView cleanly.
+        replaceDraft("")
+        editor.setMarkedText("中文提交", selectedRange: NSRange(location: 4, length: 0),
+                             replacementRange: editor.selectedRange())
+        pump(host)
+        editor.unmarkText()
+        pump(host)
+        precondition(!editor.hasMarkedText() && state.text == "中文提交" && editor.string == "中文提交",
+                     "unmarkText() failed to sync committed text to SwiftUI binding: state=\(state.text) editor=\(editor.string)")
+
+        editor.setMarkedText("尾缀", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
+        pump(host)
+        precondition(editor.hasMarkedText(), "Expected marked text before send button click")
+        let sendsBeforeMarkedSubmit = state.sends
+        let sendWinRect = NSRect(
+            x: scrollWinRect.maxX - 32,
+            y: scrollWinRect.minY - Space.sm - 32,
+            width: 32,
+            height: 32
+        )
+        sendWindowClick(at: NSPoint(x: sendWinRect.midX, y: sendWinRect.midY))
+        precondition(state.sends == sendsBeforeMarkedSubmit + 1,
+                     "Clicking send with active marked text did not submit")
+        precondition(state.text.isEmpty && editor.string.isEmpty && !editor.hasMarkedText(),
+                     "Submitting with active marked text left stale native text: state='\(state.text)' editor='\(editor.string)' marked=\(editor.hasMarkedText())")
+
+        // Regression: focusRequest arriving before the NSTextView is attached to a window
+        // must be fulfilled once viewDidMoveToWindow() runs.
+        let deferredState = ComposerState()
+        let deferredHost = NSHostingView(rootView: AnyView(
+            ComposerBar(
+                text: Binding(get: { deferredState.text }, set: { deferredState.text = $0 }),
+                attachments: Binding(get: { deferredState.attachments }, set: { deferredState.attachments = $0 }),
+                fileAttachments: Binding(get: { deferredState.fileAttachments }, set: { deferredState.fileAttachments = $0 }),
+                focusRequest: 1,
+                onSend: { _, _, _ in }
+            )
+            .padding()
+        ))
+        deferredHost.frame = NSRect(x: 0, y: 0, width: 640, height: 120)
+        pump(deferredHost)
+        let deferredWindow = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 640, height: 160),
+                                      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        deferredWindow.isReleasedWhenClosed = false
+        deferredWindow.contentView = deferredHost
+        deferredWindow.orderBack(nil)
+        defer { deferredWindow.close() }
+        pump(deferredHost)
+        guard let deferredEditor = MacComposerInputAnchor.textView(in: deferredHost) as? ComposerNSTextView else {
+            fatalError("Missing deferred ComposerNSTextView")
+        }
+        precondition(deferredWindow.firstResponder === deferredEditor,
+                     "Deferred focusRequest before window attachment did not focus ComposerNSTextView")
+        print("PASS unmarkText sync, marked-text submit clear, and deferred window-attach focus")
+
+        // Regression: SwiftUI sizeThatFits probes at narrow widths (e.g. 112pt) must NEVER
+        // leave the live NSTextContainer stuck at the probe width while bounds stay wide.
+        replaceDraft("这是一段非常非常长的测试文本，用来验证 SwiftUI sizeThatFits 探测窄宽度后，原生输入框的 textContainer 宽度不会被污染成窄条，依然按完整输入框宽度正常换行显示。")
+        pump(host)
+        let liveWidth = editor.bounds.width
+        precondition(liveWidth > 400, "Expected wide live composer bounds, got \(liveWidth)")
+        _ = editor.measuredContentHeight(forWidth: 112, commitContainerWidth: false)
+        let containerWidthAfterProbe = editor.textContainer?.containerSize.width ?? 0
+        precondition(abs(containerWidthAfterProbe - liveWidth) <= 0.5,
+                     "Narrow sizeThatFits probe clobbered live textContainer width: expected \(liveWidth), got \(containerWidthAfterProbe)")
+        print("PASS narrow sizeThatFits probe preserves live textContainer width (\(liveWidth)pt)")
 
         PaneInteractionProbe.run()
         if inspect {

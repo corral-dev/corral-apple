@@ -1,6 +1,73 @@
 import SwiftUI
 import QuickLook
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
+
+private struct ComposerVoiceActionButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let isRecording: Bool
+    let isDisabled: Bool
+    let meterState: ComposerVoiceMeterState
+    let sendVisual: CGFloat
+    let recordingWidth: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        let isCaptureLive = isRecording && meterState.isCaptureReady
+        let isPreparing = isRecording && !meterState.isCaptureReady
+        let level = isCaptureLive ? CGFloat(min(max(meterState.level, 0), 1)) : 0
+        let energy = isCaptureLive ? CGFloat(pow(min(Double(level) * 2.8, 1.0), 0.48)) : 0
+        let label: LocalizedStringKey = isRecording ? "voice.input.stop" : "voice.input.start"
+        let slop = max(0, (TouchTarget.minimum - sendVisual) / 2)
+        Button(action: action) {
+            Group {
+                if isCaptureLive {
+                    VoiceInputMeter(level: meterState.level, barCount: 7, maxBarHeight: 22)
+                        .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                } else {
+                    Image(systemName: "mic")
+                        .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                }
+            }
+            .interfaceFont(.body.weight(.medium))
+            .foregroundStyle(
+                isCaptureLive
+                    ? Palette.danger
+                    : (isPreparing ? Palette.danger.opacity(0.68) : Color.primary)
+            )
+            .interfaceFrame(width: isCaptureLive ? recordingWidth : sendVisual, height: sendVisual)
+            .background {
+                Capsule(style: .continuous)
+                    .fill(
+                        Palette.danger.opacity(
+                            isCaptureLive
+                                ? 0.16 + 0.12 * energy
+                                : (isPreparing ? 0.10 : 0)
+                        )
+                    )
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: energy)
+            }
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isCaptureLive)
+            // Expand the Button's own frame to 44pt (with full-rect contentShape) and
+            // cancel layout inflation outside the Button so macOS AppKit hit-tests all
+            // 44x44pt around the thin mic glyph instead of clipping to 32x32.
+            .interfacePadding(slop)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .interfacePadding(-slop)
+        .disabled(isDisabled)
+        .accessibilityIdentifier("composer.voice")
+        .accessibilityLabel(Text(label))
+        #if os(macOS)
+        .help(Text(label))
+        #endif
+    }
+}
 
 struct DraftImageAttachment: Identifiable, Equatable {
     let id: UUID
@@ -77,6 +144,7 @@ struct ComposerBar: View {
     @State private var showFileImporter = false
     @State private var didAutoFocus = false
     @State private var macFocusTrigger = 0
+    @State private var macClearTrigger = 0
     @State private var recall = ComposerHistory()
     @State private var quickLookURL: URL?
     #if os(iOS)
@@ -85,19 +153,13 @@ struct ComposerBar: View {
     @State private var openingImageID: UUID?
     @State private var previewFailed = false
     @State private var attachmentError: String?
-    @State private var isDictatingHere = false
-    @State private var dictationPrefix = ""
-    @State private var dictationSnapshot = VoiceInputSnapshot()
-    @State private var dictationSessionToken: UInt64 = 0
-    @State private var voiceStopBaselineText: String?
+    @State private var voiceErrorMessage: String?
+    @State private var voiceOwnerID = UUID()
     @State private var showVoiceSetupSheet = false
-    @State private var pendingVoiceSubmit: PendingVoiceSubmit?
-
-    private enum PendingVoiceSubmit {
-        case send
-        case followUp
-    }
     @State private var showModelPicker = false
+
+    private var voiceCoordinator: ComposerVoiceSessionCoordinator { .shared }
+    private var isDictatingHere: Bool { voiceCoordinator.isDictating(ownerID: voiceOwnerID) }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.composerRecedes) private var recedes
 
@@ -263,6 +325,27 @@ struct ComposerBar: View {
                     .foregroundStyle(Palette.danger)
             }
 
+            if let voiceErrorMessage {
+                HStack(spacing: Space.xs * interfaceScale) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .interfaceFont(.caption)
+                        .foregroundStyle(Palette.danger)
+                    Text(verbatim: voiceErrorMessage)
+                        .interfaceFont(.caption)
+                        .foregroundStyle(Palette.danger)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    Button {
+                        self.voiceErrorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10 * interfaceScale, weight: .semibold))
+                            .foregroundStyle(Palette.inkTertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
             textField
                 .interfaceFrame(maxWidth: .infinity, alignment: .topLeading)
                 .contentShape(Rectangle())
@@ -308,7 +391,9 @@ struct ComposerBar: View {
             textColor: NSColor(Palette.inkPrimary),
             accessibilityLabel: String(localized: "composer.placeholder"),
             focusTrigger: macFocusTrigger,
+            clearTrigger: macClearTrigger,
             maxLines: Self.maxInputLines,
+            isDictating: isDictatingHere,
             onSubmit: {
                 if hasActiveCompletions, onAcceptCompletion?() == true { return }
                 sendDraft()
@@ -331,7 +416,7 @@ struct ComposerBar: View {
                 if hasActiveCompletions {
                     onDismissCompletion?()
                 } else if isDictatingHere {
-                    cancelVoiceDictation()
+                    cancelVoiceDictation(reason: "escape")
                 }
             }
         )
@@ -384,15 +469,18 @@ struct ComposerBar: View {
     @ViewBuilder
     private var attachButton: some View {
         #if os(macOS)
+        let slop = max(0, (TouchTarget.minimum - Self.sendVisual) / 2)
         Button {
             showFileImporter = true
         } label: {
             Image(systemName: "plus")
                 .interfaceFont(.title2.weight(.medium))
                 .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
+                .interfacePadding(slop)
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
+        .interfacePadding(-slop)
         .help(Text("composer.attach"))
         .accessibilityLabel(Text("composer.attach"))
         #else
@@ -414,11 +502,18 @@ struct ComposerBar: View {
 
     private var actionRow: some View {
         HStack(alignment: .center, spacing: Space.xs * interfaceScale) {
+            #if os(macOS)
+            attachButton
+            .foregroundStyle(canAttachMore ? Color.primary : Color.secondary.opacity(0.45))
+            .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
+            .disabled(!canAttachMore)
+            #else
             attachButton
             .foregroundStyle(canAttachMore ? Color.primary : Color.secondary.opacity(0.45))
             .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
             .modifier(ComposerHitTarget(visual: Self.sendVisual))
             .disabled(!canAttachMore)
+            #endif
 
             if let resolvedModelParts {
                 modelControl(parts: resolvedModelParts)
@@ -533,8 +628,7 @@ struct ComposerBar: View {
                 label
             }
             .buttonStyle(.plain)
-            .disabled(isBusy || isSwitchingModel)
-            .opacity(isSwitchingModel ? 0.55 : 1)
+            .disabled(isBusy)
             .popover(isPresented: $showModelPicker, arrowEdge: modelPopoverArrowEdge) {
                 ComposerModelPickerPopover(
                     catalog: catalog,
@@ -565,44 +659,16 @@ struct ComposerBar: View {
     }
 
     private var voiceButton: some View {
-        let isRecording = isDictatingHere
-        let level = isRecording ? CGFloat(min(max(dictationSnapshot.rmsLevel, 0), 1)) : 0
-        let energy = isRecording ? CGFloat(pow(min(Double(level) * 2.8, 1.0), 0.48)) : 0
-        let label: LocalizedStringKey = isRecording ? "voice.input.stop" : "voice.input.start"
-        return Button {
-            toggleVoiceDictation()
-        } label: {
-            Group {
-                if isRecording {
-                    VoiceInputMeter(level: dictationSnapshot.rmsLevel, barCount: 7, maxBarHeight: 22)
-                        .transition(.opacity.combined(with: .scale(scale: 0.6)))
-                } else {
-                    Image(systemName: "mic")
-                        .transition(.opacity.combined(with: .scale(scale: 0.6)))
-                }
-            }
-            .interfaceFont(.body.weight(.medium))
-            .foregroundStyle(isRecording ? Palette.danger : Color.primary)
-            .interfaceFrame(width: isRecording ? Self.voiceRecordingWidth : Self.sendVisual, height: Self.sendVisual)
-            .background {
-                // Soft tinted capsule: recording reads as red without a loud solid disc,
-                // and the level only deepens the tint inside the control's own bounds.
-                Capsule(style: .continuous)
-                    .fill(Palette.danger.opacity(isRecording ? 0.16 + 0.12 * energy : 0))
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: energy)
-            }
-            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82), value: isRecording)
-        }
-        .buttonStyle(PressableButtonStyle())
-        .modifier(ComposerHitTarget(visual: Self.sendVisual))
-        .disabled(isBusy && !isRecording)
-        .accessibilityIdentifier("composer.voice")
-        .accessibilityLabel(Text(label))
-        #if os(macOS)
-        .help(Text(label))
-        #endif
+        ComposerVoiceActionButton(
+            isRecording: isDictatingHere,
+            isDisabled: isBusy && !isDictatingHere,
+            meterState: voiceCoordinator.meter,
+            sendVisual: Self.sendVisual,
+            recordingWidth: Self.voiceRecordingWidth,
+            action: toggleVoiceDictation
+        )
         .onChange(of: VoiceInputPluginRegistry.shared.composerToggleRequest) { _, _ in
-            guard !recedes else { return }
+            guard voiceCoordinator.shouldHandleToggleShortcut(ownerID: voiceOwnerID, recedes: recedes) else { return }
             toggleVoiceDictation()
         }
         .task {
@@ -612,121 +678,42 @@ struct ComposerBar: View {
             AccountPluginRegistry.shared.plugin.makeUpgradeSheet()
         }
         .onDisappear {
-            cancelVoiceDictation()
+            cancelVoiceDictation(reason: "onDisappear")
         }
+    }
+
+    private func notifyVoiceInterrupted(_ message: String) {
+        voiceErrorMessage = message
+        #if os(macOS)
+        NSSound.beep()
+        #elseif os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        #endif
     }
 
     private func toggleVoiceDictation() {
-        let registry = VoiceInputPluginRegistry.shared
-        guard registry.isEnabled else { return }
-        let plugin = registry.plugin
-        if isDictatingHere {
-            // Immediately restore the mic icon with zero spinner while letting any
-            // in-flight trailing words settle silently in the background.
-            pendingVoiceSubmit = nil
-            voiceStopBaselineText = text
-            isDictatingHere = false
-            dictationSnapshot = VoiceInputSnapshot()
-            plugin.stopDictation()
-            return
-        }
-        pendingVoiceSubmit = nil
-        guard plugin.isEntitled else {
-            showVoiceSetupSheet = true
-            return
-        }
-        dictationSessionToken &+= 1
-        let token = dictationSessionToken
-        voiceStopBaselineText = nil
-        dictationPrefix = text
-        isDictatingHere = true
-        dictationSnapshot = VoiceInputSnapshot(phase: .connecting)
-        plugin.startDictation(
-            contextSummary: nil,
-            onChange: { snap in
-                guard dictationSessionToken == token else { return }
-                let previousText = dictationSnapshot.combinedText
-                guard isDictatingHere else {
-                    if !snap.isActive {
-                        pendingVoiceSubmit = nil
-                        voiceStopBaselineText = nil
-                    }
-                    return
-                }
-                dictationSnapshot = snap
-                let stillRecording = snap.phase == .connecting || snap.phase == .listening
-                isDictatingHere = stillRecording
-                guard stillRecording else {
-                    if !snap.isActive {
-                        pendingVoiceSubmit = nil
-                    }
-                    return
-                }
-                if snap.combinedText != previousText {
-                    text = mergedVoiceDraft(prefix: dictationPrefix, spoken: snap.combinedText)
-                }
+        voiceErrorMessage = nil
+        let outcome = voiceCoordinator.toggle(
+            ownerID: voiceOwnerID,
+            getText: { text },
+            setText: { text = $0 },
+            onSubmitReady: { mode in performSubmit(mode) },
+            onInterrupted: { detail in
+                notifyVoiceInterrupted(detail ?? String(localized: "voice.input.stop"))
             },
-            onCommit: { finalText in
-                guard dictationSessionToken == token else { return }
-                let baseline = voiceStopBaselineText
-                voiceStopBaselineText = nil
-                let wasStillRecording = isDictatingHere
-                isDictatingHere = false
-                dictationSnapshot = VoiceInputSnapshot()
-                if !finalText.isEmpty, wasStillRecording || baseline == nil || text == baseline {
-                    let merged = mergedVoiceDraft(prefix: dictationPrefix, spoken: finalText)
-                    // Never roll back already-displayed text to a strict shorter prefix on background commit.
-                    if wasStillRecording || baseline == nil || merged.count >= text.count || !text.hasPrefix(merged) {
-                        text = merged
-                    }
-                }
-                if let mode = pendingVoiceSubmit {
-                    pendingVoiceSubmit = nil
-                    performSubmit(mode)
-                }
+            onCaptureReady: {
+                #if os(iOS)
+                HapticFeedback.shared.emit(.committed)
+                #endif
             }
         )
-    }
-
-    private func cancelVoiceDictation() {
-        pendingVoiceSubmit = nil
-        voiceStopBaselineText = nil
-        dictationSessionToken &+= 1
-        let wasActive = isDictatingHere
-        isDictatingHere = false
-        dictationSnapshot = VoiceInputSnapshot()
-        if wasActive || VoiceInputPluginRegistry.shared.plugin.snapshot.isActive {
-            VoiceInputPluginRegistry.shared.plugin.cancelDictation()
+        if outcome == .needsUpgrade {
+            showVoiceSetupSheet = true
         }
     }
 
-    private func mergedVoiceDraft(prefix: String, spoken: String) -> String {
-        guard !spoken.isEmpty else { return prefix }
-        let trimmedPrefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPrefix.isEmpty else { return spoken }
-        guard !prefix.hasSuffix(" "), !prefix.hasSuffix("\n"),
-              let lastScalar = prefix.unicodeScalars.last,
-              let firstScalar = spoken.unicodeScalars.first else {
-            return prefix + spoken
-        }
-        let needsSpace = !Self.isCJKOrPunctuation(lastScalar) && !Self.isCJKOrPunctuation(firstScalar)
-        return needsSpace ? "\(prefix) \(spoken)" : "\(prefix)\(spoken)"
-    }
-
-    private static func isCJKOrPunctuation(_ scalar: UnicodeScalar) -> Bool {
-        if CharacterSet.punctuationCharacters.contains(scalar) || CharacterSet.whitespacesAndNewlines.contains(scalar) {
-            return true
-        }
-        switch scalar.value {
-        case 0x3000...0x30FF, // CJK symbols, Hiragana, Katakana
-             0x3400...0x4DBF, // CJK Unified Ideographs Extension A
-             0x4E00...0x9FFF, // CJK Unified Ideographs
-             0xF900...0xFAFF, // CJK Compatibility Ideographs
-             0xFF00...0xFFEF: // Fullwidth forms
-            return true
-        default:
-            return false
-        }
+    private func cancelVoiceDictation(reason: String) {
+        voiceCoordinator.cancelIfOwned(by: voiceOwnerID, reason: reason)
     }
 
     /// Send, or stop while the assistant runs and nothing is drafted.
@@ -736,6 +723,7 @@ struct ComposerBar: View {
         let label: LocalizedStringKey = stop ? "composer.stop" : "composer.send"
         let identifier: String = stop ? "composer.stop" : "composer.send"
         let fill: Color = active ? Palette.accent : Color(.quaternarySystemFill)
+        let slop = max(0, (TouchTarget.minimum - Self.sendVisual) / 2)
         return Button {
             if stop { stopTurn() } else { sendDraft() }
         } label: {
@@ -750,9 +738,11 @@ struct ComposerBar: View {
                 .foregroundStyle(active ? Palette.onAccent : Color.secondary)
                 .interfaceFrame(width: Self.sendVisual, height: Self.sendVisual)
                 .background(Circle().fill(fill))
+                .interfacePadding(slop)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
-        .modifier(ComposerHitTarget(visual: Self.sendVisual))
+        .interfacePadding(-slop)
         .disabled(!active)
         .accessibilityIdentifier(identifier)
         #if os(macOS)
@@ -809,7 +799,7 @@ struct ComposerBar: View {
                             .truncationMode(.middle)
                         Text(verbatim: item.formattedSize)
                             .interfaceFont(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                 }
                 .interfacePadding(.horizontal, Space.sm)
@@ -1061,44 +1051,24 @@ struct ComposerBar: View {
         submitDraft(.followUp)
     }
 
-    private func submitDraft(_ mode: PendingVoiceSubmit) {
-        if isDictatingHere {
-            // If the composer already has text or attachments, send immediately (0ms)
-            // and retire dictation without letting cancel callbacks overwrite the draft.
-            if ComposerSendPolicy.canSend(
-                text: text,
-                attachmentCount: totalAttachmentCount,
-                isBusy: isBusy
-            ) {
-                pendingVoiceSubmit = nil
-                voiceStopBaselineText = nil
-                dictationSessionToken &+= 1
-                isDictatingHere = false
-                dictationSnapshot = VoiceInputSnapshot()
-                VoiceInputPluginRegistry.shared.plugin.cancelDictation()
-                performSubmit(mode)
-                return
-            }
-            // Composer is still empty (user tapped Send right after speaking before text arrived):
-            // restore mic icon immediately and auto-send as soon as the final transcript commits.
-            pendingVoiceSubmit = mode
-            voiceStopBaselineText = text
-            isDictatingHere = false
-            dictationSnapshot = VoiceInputSnapshot()
-            let plugin = VoiceInputPluginRegistry.shared.plugin
-            plugin.stopDictation()
-            if !plugin.snapshot.isActive, let pending = pendingVoiceSubmit {
-                pendingVoiceSubmit = nil
-                isDictatingHere = false
-                dictationSnapshot = VoiceInputSnapshot()
-                performSubmit(pending)
-            }
+    private func submitDraft(_ mode: ComposerVoiceSessionCoordinator.PendingSubmit) {
+        voiceErrorMessage = nil
+        let canSendNow = ComposerSendPolicy.canSend(
+            text: text,
+            attachmentCount: totalAttachmentCount,
+            isBusy: isBusy
+        )
+        guard voiceCoordinator.prepareSubmitIfOwned(
+            by: voiceOwnerID,
+            mode: mode,
+            canSendNow: canSendNow
+        ) else {
             return
         }
         performSubmit(mode)
     }
 
-    private func performSubmit(_ mode: PendingVoiceSubmit) {
+    private func performSubmit(_ mode: ComposerVoiceSessionCoordinator.PendingSubmit) {
         guard let taken = takeSubmittedDraft() else { return }
         switch mode {
         case .send:
@@ -1125,6 +1095,8 @@ struct ComposerBar: View {
         // Clear through the active native input transaction while retaining
         // the field and its keyboard, including confirmed IME composition.
         NativeComposerEditing.clearSubmittedText(text)
+        #elseif os(macOS)
+        macClearTrigger &+= 1
         #endif
         text = ""
         attachments = []
@@ -1382,6 +1354,8 @@ extension EnvironmentValues {
 }
 
 /// Expand the control to a 44-point hit target without changing layout height.
+/// Apply inside a `Button`'s `label:` so the button's own press/click recognizer
+/// owns the entire `32pt` visual box and surrounding `44pt` hit area.
 private struct ComposerHitTarget: ViewModifier {
     @Environment(\.interfaceScale) private var interfaceScale
     var visual: CGFloat
@@ -1389,6 +1363,7 @@ private struct ComposerHitTarget: ViewModifier {
     func body(content: Content) -> some View {
         let slop = max(0, (TouchTarget.minimum - visual) / 2)
         content
+            .contentShape(Rectangle())
             .interfacePadding(slop)
             .contentShape(Rectangle())
             .interfacePadding(-slop)
@@ -1402,6 +1377,28 @@ private struct ComposerMaterial: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
 
+    private var rimGradient: LinearGradient {
+        if colorScheme == .dark {
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(0.16),
+                    Color.white.opacity(0.07),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(0.85),
+                    Palette.inkPrimary.opacity(0.085),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+    }
+
     @ViewBuilder
     func body(content: Content) -> some View {
         let stroked = Group {
@@ -1413,11 +1410,15 @@ private struct ComposerMaterial: ViewModifier {
                 content.background(.regularMaterial, in: shape)
             }
         }
-        stroked.overlay {
-            shape.strokeBorder(
-                Palette.inkPrimary.opacity(colorScheme == .dark ? 0.11 : 0.08),
-                lineWidth: 0.5
+        stroked
+            .overlay {
+                shape.strokeBorder(rimGradient, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.26 : 0.055),
+                radius: 14,
+                y: 4
             )
-        }
     }
 }

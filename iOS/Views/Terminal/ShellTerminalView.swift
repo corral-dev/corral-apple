@@ -683,8 +683,12 @@ final class ShellTerminalHost: SwiftTerm.TerminalView, TerminalStreamSink, Termi
     func rangeChanged(source: SwiftTerm.TerminalView, startY: Int, endY: Int) {}
 
     func requestOpenLink(source: SwiftTerm.TerminalView, link: String, params: [String: String]) {
-        guard let url = URL(string: link), let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme) else { return }
+        guard let url = URL(string: link), let scheme = url.scheme?.lowercased() else { return }
+        if scheme == "corral" {
+            NotificationCenter.default.post(name: .corralOpenURL, object: url)
+            return
+        }
+        guard ["http", "https"].contains(scheme) else { return }
         UIApplication.shared.open(url)
     }
 

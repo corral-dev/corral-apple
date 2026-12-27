@@ -8,9 +8,11 @@ private enum PlannerWebScheme {
 
 private final class PlannerBundleSchemeHandler: NSObject, WKURLSchemeHandler {
     private let rootURL: URL?
+    private let diagramsURL: URL?
 
     override init() {
         self.rootURL = Bundle.main.resourceURL?.appendingPathComponent("PlanRunner", isDirectory: true)
+        self.diagramsURL = Bundle.main.resourceURL?.appendingPathComponent("ChatDiagrams", isDirectory: true)
         super.init()
     }
 
@@ -25,8 +27,17 @@ private final class PlannerBundleSchemeHandler: NSObject, WKURLSchemeHandler {
         } else if relPath.hasPrefix("/") {
             relPath.removeFirst()
         }
-        let targetURL = rootURL.appendingPathComponent(relPath).standardizedFileURL
-        guard targetURL.path.hasPrefix(rootURL.standardizedFileURL.path),
+        let baseURL: URL
+        let subPath: String
+        if relPath.hasPrefix("_diagrams/"), let diagramsURL {
+            baseURL = diagramsURL
+            subPath = String(relPath.dropFirst("_diagrams/".count))
+        } else {
+            baseURL = rootURL
+            subPath = relPath
+        }
+        let targetURL = baseURL.appendingPathComponent(subPath).standardizedFileURL
+        guard targetURL.path.hasPrefix(baseURL.standardizedFileURL.path),
               let data = try? Data(contentsOf: targetURL)
         else {
             urlSchemeTask.didFailWithError(NSError(domain: "PlannerWebView", code: 404))
@@ -240,9 +251,10 @@ struct PlannerSheetView: View {
     var body: some View {
         NavigationStack {
             ZStack {
+                Palette.pageCanvas.ignoresSafeArea()
                 if let errorMessage, snapshotJSON == nil {
                     ContentUnavailableView(
-                        "Plan Unavailable",
+                        "planner.unavailable",
                         systemImage: "exclamationmark.triangle",
                         description: Text(errorMessage)
                     )
@@ -258,20 +270,23 @@ struct PlannerSheetView: View {
             .toolbar {
                 if plans.count > 1 {
                     ToolbarItem(placement: .automatic) {
-                        Picker("Plan", selection: $selectedPlanId) {
+                        Picker("planner.title", selection: $selectedPlanId) {
                             ForEach(plans) { plan in
                                 Text(plan.title).tag(plan.planId)
                             }
                         }
                         .pickerStyle(.menu)
+                        .tint(.primary)
                     }
                 }
                 ToolbarItem(placement: .corralTrailing) {
                     if #available(iOS 26.0, macOS 26.0, *) {
                         Button(role: .close) { dismiss() }
+                            .tint(.primary)
                     } else {
                         Button("action.dismiss", systemImage: "xmark") { dismiss() }
                             .labelStyle(.iconOnly)
+                            .tint(.primary)
                     }
                 }
             }
@@ -285,7 +300,7 @@ struct PlannerSheetView: View {
     }
 
     private var currentPlanTitle: String {
-        plans.first(where: { $0.planId == selectedPlanId })?.title ?? "Plan"
+        plans.first(where: { $0.planId == selectedPlanId })?.title ?? String(localized: "planner.title")
     }
 
     private func pollSnapshotLoop() async {

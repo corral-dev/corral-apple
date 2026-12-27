@@ -26,6 +26,7 @@ struct MacWindowWidthReader: NSViewRepresentable {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self)
             guard let window else { return }
+            applyWindowBackground(to: window)
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(windowDidResize),
@@ -33,6 +34,22 @@ struct MacWindowWidthReader: NSViewRepresentable {
                 object: window
             )
             report()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            if let window {
+                applyWindowBackground(to: window)
+            }
+        }
+
+        private func applyWindowBackground(to window: NSWindow) {
+            // Align the detail titlebar & canvas backing to `PageCanvas` at the
+            // NSWindow layer so the left sidebar keeps native translucent glass,
+            // the right top bar stays seamless, and native titlebar double-click
+            // zoom is never intercepted by SwiftUI views.
+            window.backgroundColor = NSColor(named: "PageCanvas") ?? NSColor(Palette.pageCanvas)
+            window.viewsNeedDisplay = true
         }
 
         @objc private func windowDidResize() {
